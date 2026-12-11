@@ -1,0 +1,53 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+MODULE IO.Fmt;
+
+(* n DIV 10 rounded toward zero, for n <= 0. *)
+PROCEDURE DecimalQuotient(n: INTEGER): INTEGER;
+VAR q: INTEGER;
+BEGIN
+  q := n DIV 10;
+  IF n MOD 10 # 0 THEN q := q + 1 END;
+  RETURN q
+END DecimalQuotient;
+
+(* The last decimal digit of n, for n <= 0. *)
+PROCEDURE DecimalDigit(n: INTEGER): INTEGER;
+VAR r: INTEGER;
+BEGIN
+  r := n MOD 10;
+  IF r # 0 THEN r := 10 - r END;
+  RETURN r
+END DecimalDigit;
+
+(* Writes value as ASCII decimal at the start of dst and returns the byte count, or -1 with dst
+   unchanged if dst is too small. The digits are taken from the non-positive magnitude, because
+   negating the minimum INTEGER traps. *)
+PROCEDURE Decimal*(VAR dst: ARRAY OF BYTE; value: INTEGER): INTEGER;
+VAR rest, size, at, used: INTEGER; negative: BOOLEAN;
+BEGIN
+  negative := value < 0;
+  IF negative THEN rest := value ELSE rest := -value END;
+  size := 1;
+  IF negative THEN size := 2 END;
+  WHILE rest <= -10 DO
+    size := size + 1;
+    rest := DecimalQuotient(rest)
+  END;
+
+  used := -1;
+  IF size <= LEN(dst) THEN
+    IF negative THEN rest := value ELSE rest := -value END;
+    at := size - 1;
+    REPEAT
+      dst[at] := 48 + DecimalDigit(rest);
+      at := at - 1;
+      rest := DecimalQuotient(rest)
+    UNTIL rest = 0;
+    IF negative THEN dst[0] := 45 END;
+    used := size
+  END;
+  RETURN used
+END Decimal;
+END IO.Fmt.

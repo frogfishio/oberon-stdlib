@@ -1,0 +1,49 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+MODULE Text.ASCII;
+
+PROCEDURE IsAlpha*(ch: CHAR): BOOLEAN;
+BEGIN
+  RETURN ((ch >= 41X) & (ch <= 5AX)) OR ((ch >= 61X) & (ch <= 7AX))
+END IsAlpha;
+
+PROCEDURE IsDigit*(ch: CHAR): BOOLEAN;
+BEGIN
+  RETURN (ch >= 30X) & (ch <= 39X)
+END IsDigit;
+
+PROCEDURE IsSpace*(ch: CHAR): BOOLEAN;
+BEGIN
+  RETURN (ch = 20X) OR ((ch >= 09X) & (ch <= 0DX))
+END IsSpace;
+
+PROCEDURE Convert(src: ARRAY OF CHAR; VAR dst: ARRAY OF CHAR;
+                  first: INTEGER; shift: INTEGER): INTEGER;
+VAR count, i, code, used: INTEGER;
+BEGIN
+  count := 0;
+  WHILE (count < LEN(src)) & (src[count] # 0X) DO count := count + 1 END;
+  used := -1;
+  IF count < LEN(dst) THEN
+    FOR i := 0 TO count - 1 DO
+      code := ORD(src[i]);
+      IF (code >= first) & (code <= first + 25) THEN code := code + shift END;
+      dst[i] := CHR(code)
+    END;
+    dst[count] := 0X;
+    used := count
+  END;
+  RETURN used
+END Convert;
+
+PROCEDURE Lower*(src: ARRAY OF CHAR; VAR dst: ARRAY OF CHAR): INTEGER;
+BEGIN
+  RETURN Convert(src, dst, 65, 32)
+END Lower;
+
+PROCEDURE Upper*(src: ARRAY OF CHAR; VAR dst: ARRAY OF CHAR): INTEGER;
+BEGIN
+  RETURN Convert(src, dst, 97, -32)
+END Upper;
+END Text.ASCII.

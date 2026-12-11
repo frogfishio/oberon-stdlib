@@ -1,0 +1,16 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+MODULE Binary;
+PROCEDURE ReadU16BE*(src: ARRAY OF BYTE; VAR pos: INTEGER; VAR value: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN; start: INTEGER;
+BEGIN
+  start := pos;
+  ok := (start >= 0) & (start <= LEN(src) - 2);
+  IF ok THEN
+    value := src[start] * 256 + src[start + 1];
+    pos := start + 2
+  END;
+  RETURN ok
+END ReadU16BE;
+END Binary.

@@ -1,0 +1,37 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+MODULE IO.Memory;
+
+PROCEDURE Read*(src: ARRAY OF BYTE; VAR pos: INTEGER; VAR dst: ARRAY OF BYTE): INTEGER;
+VAR start, count, i: INTEGER;
+BEGIN
+  start := pos; count := -1;
+  IF (start >= 0) & (start <= LEN(src)) THEN
+    count := LEN(src) - start;
+    IF count > LEN(dst) THEN count := LEN(dst) END;
+    FOR i := 0 TO count - 1 DO dst[i] := src[start + i] END;
+    pos := start + count
+  END;
+  RETURN count
+END Read;
+
+PROCEDURE Write*(VAR dst: ARRAY OF BYTE; VAR pos: INTEGER;
+                 src: ARRAY OF BYTE; count: INTEGER): INTEGER;
+VAR start, written, i: INTEGER;
+BEGIN
+  start := pos; written := -1;
+  IF (start >= 0) & (start <= LEN(dst)) & (count >= 0) & (count <= LEN(src)) THEN
+    written := LEN(dst) - start;
+    IF written > count THEN written := count END;
+    (* Copy backwards so src and dst may designate the same whole array. *)
+    i := written;
+    WHILE i > 0 DO
+      i := i - 1;
+      dst[start + i] := src[i]
+    END;
+    pos := start + written
+  END;
+  RETURN written
+END Write;
+END IO.Memory.

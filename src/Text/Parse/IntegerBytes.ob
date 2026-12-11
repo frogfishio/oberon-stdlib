@@ -1,0 +1,49 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+MODULE Text.Parse;
+
+(* Parses an optionally signed decimal INTEGER from the first count bytes of src (ASCII).
+   Returns Ok (0), MissingDigits (1), InvalidDigit (2) or Overflow (3); count outside
+   0 .. LEN(src) is InvalidDigit. On Ok, value is set and errorAt is -1; otherwise value is
+   unchanged and errorAt is the index where parsing stopped. *)
+PROCEDURE IntegerBytesPrefix*(src: ARRAY OF BYTE; count: INTEGER;
+                              VAR value: INTEGER; VAR errorAt: INTEGER): INTEGER;
+CONST Ok = 0; MissingDigits = 1; InvalidDigit = 2; Overflow = 3;
+      Cutoff = -922337203685477580;
+VAR i, digit, last, status, acc: INTEGER; negative: BOOLEAN;
+BEGIN
+  i := 0; status := Ok; negative := FALSE;
+  IF (count < 0) OR (count > LEN(src)) THEN status := InvalidDigit
+  ELSIF count = 0 THEN status := MissingDigits
+  ELSE
+    negative := src[0] = 45;
+    IF negative OR (src[0] = 43) THEN i := 1 END
+  END;
+
+  IF (status = Ok) & (i = count) THEN status := MissingDigits END;
+  (* Accumulate below zero so the minimum INTEGER fits. *)
+  acc := 0;
+  last := 7;
+  IF negative THEN last := 8 END;
+  WHILE (i < count) & (status = Ok) DO
+    digit := src[i] - 48;
+    IF (digit < 0) OR (digit > 9) THEN status := InvalidDigit
+    ELSIF (acc < Cutoff) OR ((acc = Cutoff) & (digit > last)) THEN status := Overflow
+    ELSE
+      acc := acc * 10 - digit;
+      i := i + 1
+    END
+  END;
+
+  errorAt := i;
+  IF status = Ok THEN
+    IF negative THEN value := acc ELSE value := -acc END;
+    errorAt := -1
+  END;
+  RETURN status
+END IntegerBytesPrefix;
+
+PROCEDURE IntegerBytes*(src: ARRAY OF BYTE; VAR value: INTEGER; VAR errorAt: INTEGER): INTEGER;
+BEGIN RETURN IntegerBytesPrefix(src, LEN(src), value, errorAt) END IntegerBytes;
+END Text.Parse.

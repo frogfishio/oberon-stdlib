@@ -1,0 +1,42 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+MODULE Text.Parse;
+
+(* Parses an optionally signed decimal INTEGER from src, up to its first 0X or its end.
+   Returns Ok (0), MissingDigits (1), InvalidDigit (2) or Overflow (3). On Ok, value is set and
+   errorAt is -1; otherwise value is unchanged and errorAt is the index where parsing stopped. *)
+PROCEDURE Integer*(src: ARRAY OF CHAR; VAR value: INTEGER; VAR errorAt: INTEGER): INTEGER;
+CONST Ok = 0; MissingDigits = 1; InvalidDigit = 2; Overflow = 3;
+      Cutoff = -922337203685477580;
+VAR i, first, digit, last, status, acc: INTEGER; negative: BOOLEAN;
+BEGIN
+  i := 0; negative := FALSE;
+  IF LEN(src) > 0 THEN
+    negative := src[0] = 2DX;
+    IF negative OR (src[0] = 2BX) THEN i := 1 END
+  END;
+
+  first := i; acc := 0; status := Ok;
+  last := 7;
+  IF negative THEN last := 8 END;
+  (* Accumulate below zero so the minimum INTEGER fits. *)
+  WHILE (i < LEN(src)) & (status = Ok) & (src[i] # 0X) DO
+    digit := ORD(src[i]) - 48;
+    IF (digit < 0) OR (digit > 9) THEN status := InvalidDigit
+    ELSIF (acc < Cutoff) OR ((acc = Cutoff) & (digit > last)) THEN status := Overflow
+    ELSE
+      acc := acc * 10 - digit;
+      i := i + 1
+    END
+  END;
+  IF (status = Ok) & (i = first) THEN status := MissingDigits END;
+
+  errorAt := i;
+  IF status = Ok THEN
+    IF negative THEN value := acc ELSE value := -acc END;
+    errorAt := -1
+  END;
+  RETURN status
+END Integer;
+END Text.Parse.

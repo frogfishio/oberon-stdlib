@@ -1,0 +1,158 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+MODULE Text.Strings;
+
+PROCEDURE Length*(src: ARRAY OF CHAR): INTEGER;
+VAR i: INTEGER;
+BEGIN
+  i := 0;
+  WHILE (i < LEN(src)) & (src[i] # 0X) DO i := i + 1 END;
+  RETURN i
+END Length;
+
+PROCEDURE CharAt*(src: ARRAY OF CHAR; index: INTEGER; VAR value: CHAR): BOOLEAN;
+VAR i: INTEGER; ok: BOOLEAN;
+BEGIN
+  ok := (index >= 0) & (index < LEN(src));
+  IF ok THEN
+    i := 0;
+    WHILE (i < index) & (src[i] # 0X) DO i := i + 1 END;
+    ok := (i = index) & (src[i] # 0X);
+    IF ok THEN value := src[i] END
+  END;
+  RETURN ok
+END CharAt;
+
+PROCEDURE CopyRange(src: ARRAY OF CHAR; start: INTEGER; count: INTEGER;
+                    VAR dst: ARRAY OF CHAR): INTEGER;
+VAR i, used: INTEGER;
+BEGIN
+  used := -1;
+  IF count < LEN(dst) THEN
+    FOR i := 0 TO count - 1 DO dst[i] := src[start + i] END;
+    dst[count] := 0X;
+    used := count
+  END;
+  RETURN used
+END CopyRange;
+
+PROCEDURE Substr*(src: ARRAY OF CHAR; start: INTEGER; count: INTEGER;
+                  VAR dst: ARRAY OF CHAR): INTEGER;
+VAR length, used: INTEGER;
+BEGIN
+  used := -1;
+  IF (start >= 0) & (count >= 0) & (count < LEN(dst)) THEN
+    length := Length(src);
+    IF (start <= length) & (count <= length - start) THEN
+      used := CopyRange(src, start, count, dst)
+    END
+  END;
+  RETURN used
+END Substr;
+
+PROCEDURE Space(code: INTEGER): BOOLEAN;
+BEGIN
+  RETURN (code = 32) OR ((code >= 9) & (code <= 13))
+END Space;
+
+PROCEDURE LeftBoundary(src: ARRAY OF CHAR; length: INTEGER): INTEGER;
+VAR first: INTEGER;
+BEGIN
+  first := 0;
+  WHILE (first < length) & Space(ORD(src[first])) DO first := first + 1 END;
+  RETURN first
+END LeftBoundary;
+
+PROCEDURE RightBoundary(src: ARRAY OF CHAR; first: INTEGER; length: INTEGER): INTEGER;
+VAR last: INTEGER;
+BEGIN
+  last := length;
+  WHILE (last > first) & Space(ORD(src[last - 1])) DO last := last - 1 END;
+  RETURN last
+END RightBoundary;
+
+PROCEDURE Trim*(src: ARRAY OF CHAR; VAR dst: ARRAY OF CHAR): INTEGER;
+VAR first, last, length: INTEGER;
+BEGIN
+  length := Length(src);
+  first := LeftBoundary(src, length);
+  last := RightBoundary(src, first, length);
+  RETURN CopyRange(src, first, last - first, dst)
+END Trim;
+
+PROCEDURE TrimLeft*(src: ARRAY OF CHAR; VAR dst: ARRAY OF CHAR): INTEGER;
+VAR first, length: INTEGER;
+BEGIN
+  length := Length(src);
+  first := LeftBoundary(src, length);
+  RETURN CopyRange(src, first, length - first, dst)
+END TrimLeft;
+
+PROCEDURE TrimRight*(src: ARRAY OF CHAR; VAR dst: ARRAY OF CHAR): INTEGER;
+VAR last: INTEGER;
+BEGIN
+  last := RightBoundary(src, 0, Length(src));
+  RETURN CopyRange(src, 0, last, dst)
+END TrimRight;
+
+PROCEDURE Concat*(left: ARRAY OF CHAR; right: ARRAY OF CHAR;
+                  VAR dst: ARRAY OF CHAR): INTEGER;
+VAR leftLength, rightLength, capacity, i, used: INTEGER;
+BEGIN
+  leftLength := Length(left);
+  rightLength := Length(right);
+  capacity := LEN(dst) - 1;
+  used := -1;
+  IF (leftLength <= capacity) & (rightLength <= capacity - leftLength) THEN
+    (* Copy the right operand backwards so dst can be the same array. *)
+    i := rightLength;
+    WHILE i > 0 DO
+      i := i - 1;
+      dst[leftLength + i] := right[i]
+    END;
+    FOR i := 0 TO leftLength - 1 DO dst[i] := left[i] END;
+    used := leftLength + rightLength;
+    dst[used] := 0X
+  END;
+  RETURN used
+END Concat;
+
+PROCEDURE MatchesAt(src: ARRAY OF CHAR; needle: ARRAY OF CHAR;
+                    start: INTEGER; count: INTEGER): BOOLEAN;
+VAR i: INTEGER;
+BEGIN
+  i := 0;
+  WHILE (i < count) & (src[start + i] = needle[i]) DO i := i + 1 END;
+  RETURN i = count
+END MatchesAt;
+
+PROCEDURE Find*(src: ARRAY OF CHAR; needle: ARRAY OF CHAR): INTEGER;
+VAR count, limit, start: INTEGER; found: BOOLEAN;
+BEGIN
+  count := Length(needle);
+  limit := Length(src) - count;
+  start := 0; found := FALSE;
+  WHILE (start <= limit) & ~found DO
+    found := MatchesAt(src, needle, start, count);
+    IF ~found THEN start := start + 1 END
+  END;
+  IF ~found THEN start := -1 END;
+  RETURN start
+END Find;
+
+PROCEDURE StartsWith*(src: ARRAY OF CHAR; prefix: ARRAY OF CHAR): BOOLEAN;
+VAR count: INTEGER;
+BEGIN
+  count := Length(prefix);
+  RETURN (count <= Length(src)) & MatchesAt(src, prefix, 0, count)
+END StartsWith;
+
+PROCEDURE EndsWith*(src: ARRAY OF CHAR; suffix: ARRAY OF CHAR): BOOLEAN;
+VAR count, start: INTEGER;
+BEGIN
+  count := Length(suffix);
+  start := Length(src) - count;
+  RETURN (start >= 0) & MatchesAt(src, suffix, start, count)
+END EndsWith;
+END Text.Strings.

@@ -1,0 +1,11 @@
+[package]
+name = "@oberon/stdlib"
+version = "0.1.0"
+dialect = "oberon/07z"
+encoding = "source/utf8"
+description = "The Oberon-07z standard library: binary encoding, number formatting and parsing, in-memory I/O and text helpers."
+keywords = ["oberon", "oberon-07z", "stdlib", "standard-library"]
+readme = "README.md"
+license = "MIT"
+license-files = ["LICENSE"]
+files = ["src/**", "README.md", "LICENSE"]

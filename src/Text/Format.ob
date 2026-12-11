@@ -1,0 +1,21 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+MODULE Text.Format;
+IMPORT Fmt := IO.Fmt;
+
+(* Writes value in decimal followed by 0X and returns the digit count, or -1 with dst unchanged if
+   dst cannot hold the digits and the terminator. *)
+PROCEDURE Integer*(VAR dst: ARRAY OF CHAR; value: INTEGER): INTEGER;
+VAR digits: ARRAY 20 OF BYTE; count, i, used: INTEGER;
+BEGIN
+  count := Fmt.Decimal(digits, value);
+  used := -1;
+  IF (count >= 0) & (count < LEN(dst)) THEN
+    FOR i := 0 TO count - 1 DO dst[i] := CHR(digits[i]) END;
+    dst[count] := 0X;
+    used := count
+  END;
+  RETURN used
+END Integer;
+END Text.Format.

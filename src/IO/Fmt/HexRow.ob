@@ -1,0 +1,43 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+MODULE IO.Fmt;
+
+(* Writes one hexdump row: an eight-digit offset, a colon, then " hh" for each of the first count
+   bytes of src, and a line feed. Returns the byte count, or -1 with dst unchanged when an argument
+   is out of range (offset outside 0 .. 0FFFFFFFFH, count outside 0 .. 16 or LEN(src)) or dst is
+   too small. A count of zero writes nothing and returns 0. *)
+PROCEDURE HexPrefix*(offset: INTEGER; count: INTEGER; src: ARRAY OF BYTE; VAR dst: ARRAY OF BYTE): INTEGER;
+VAR i, at, shift, size, used: INTEGER; high, low: BYTE;
+BEGIN
+  used := -1;
+  IF (offset >= 0) & (offset <= 4294967295) & (count >= 0) & (count <= LEN(src)) & (count <= 16) THEN
+    IF count = 0 THEN used := 0
+    ELSE
+      size := 10 + 3 * count;
+      IF size <= LEN(dst) THEN
+        at := 0; shift := 16777216;
+        WHILE shift > 0 DO
+          HexByte(offset DIV shift MOD 256, high, low);
+          dst[at] := high; dst[at + 1] := low;
+          at := at + 2; shift := shift DIV 256
+        END;
+        dst[at] := 58; at := at + 1;
+        FOR i := 0 TO count - 1 DO
+          HexByte(src[i], high, low);
+          dst[at] := 32; dst[at + 1] := high; dst[at + 2] := low;
+          at := at + 3
+        END;
+        dst[at] := 10;
+        used := size
+      END
+    END
+  END;
+  RETURN used
+END HexPrefix;
+
+PROCEDURE HexRow*(offset: INTEGER; src: ARRAY OF BYTE; VAR dst: ARRAY OF BYTE): INTEGER;
+BEGIN
+  RETURN HexPrefix(offset, LEN(src), src, dst)
+END HexRow;
+END IO.Fmt.
