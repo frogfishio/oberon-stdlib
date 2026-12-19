@@ -41,5 +41,5 @@ PR09 supplies byte FF in both an argument and INVALID_UTF8. The client checks
 Unrepresentable, the prior value, the argument count and unrelated valid lookups.
 
 ```sh
-bosun console std=$CAPTAIN/std debug=$OBERON_DEBUG release=$OBERON_RELEASE gritpack=$GRITPACK scratch=$TMPDIR
+bosun console debug=$OBERON_DEBUG release=$OBERON_RELEASE gritpack=$GRITPACK scratch=$TMPDIR
 ```

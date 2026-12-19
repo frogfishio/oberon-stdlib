@@ -80,9 +80,9 @@ separately and supplies deterministic backpressure.
 Run both profiles from the repository root. The `host` entry also runs the alternate status profile through the network status control.
 
 ```sh
-bosun udp std=$CAPTAIN/std debug=$OBERON_DEBUG release=$OBERON_RELEASE \
+bosun udp debug=$OBERON_DEBUG release=$OBERON_RELEASE \
   gritpack=$GRITPACK scratch=$TMPDIR
-bosun networkStatuses std=$CAPTAIN/std debug=$OBERON_DEBUG release=$OBERON_RELEASE \
+bosun networkStatuses debug=$OBERON_DEBUG release=$OBERON_RELEASE \
   gritpack=$GRITPACK rustc=$RUSTC scratch=$TMPDIR
 ```
 

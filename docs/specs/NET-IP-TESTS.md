@@ -3,7 +3,7 @@
 From the repository root, run both pinned native clients with each compiler.
 
 ```sh
-bosun ip std=$CAPTAIN/std debug=$OBERON_DEBUG release=$OBERON_RELEASE \
+bosun ip debug=$OBERON_DEBUG release=$OBERON_RELEASE \
   gritpack=$GRITPACK scratch=$TMPDIR
 ```
 

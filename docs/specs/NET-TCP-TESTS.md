@@ -3,7 +3,7 @@
 From the repository root, run with permission to use local IPv4 and IPv6 sockets.
 
 ```sh
-bosun tcp std=$CAPTAIN/std debug=$OBERON_DEBUG release=$OBERON_RELEASE \
+bosun tcp debug=$OBERON_DEBUG release=$OBERON_RELEASE \
   gritpack=$GRITPACK scratch=$TMPDIR
 ```
 
@@ -58,9 +58,9 @@ targeted suites and all seven alternate-status network suites.
   exclusive and shared listeners cannot mix in either order.
 
 ```sh
-bosun tcp std=$CAPTAIN/std debug=$OBERON_DEBUG release=$OBERON_RELEASE \
+bosun tcp debug=$OBERON_DEBUG release=$OBERON_RELEASE \
   gritpack=$GRITPACK scratch=$TMPDIR
-bosun networkStatuses std=$CAPTAIN/std debug=$OBERON_DEBUG release=$OBERON_RELEASE \
+bosun networkStatuses debug=$OBERON_DEBUG release=$OBERON_RELEASE \
   gritpack=$GRITPACK rustc=$RUSTC scratch=$TMPDIR
 ```
 

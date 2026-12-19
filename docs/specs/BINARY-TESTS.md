@@ -130,7 +130,7 @@ array with unused capacity has a smaller extent.
 From the repository root run the suite with both compilers:
 
 ```sh
-bosun binary std=$CAPTAIN/std debug=$OBERON_DEBUG release=$OBERON_RELEASE \
+bosun binary debug=$OBERON_DEBUG release=$OBERON_RELEASE \
   gritpack=$GRITPACK scratch=$TMPDIR
 ```
 

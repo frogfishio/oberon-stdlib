@@ -37,7 +37,7 @@ Linux x86-64, 17 December 2026. Compiler SHA-256
 passed both profiles of `bosun files`.
 
 ```sh
-bosun files std=$CAPTAIN/std debug=$OBERON_DEBUG release=$OBERON_RELEASE \
+bosun files debug=$OBERON_DEBUG release=$OBERON_RELEASE \
   gritpack=$GRITPACK rustc=$RUSTC scratch=$TMPDIR
 ```
 

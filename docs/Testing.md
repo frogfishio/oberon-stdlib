@@ -7,50 +7,72 @@ to the library itself.
 
 All of these run on Linux x86-64 (glibc 2.31 or later):
 
-| Tool | Version | What it is for | How to get it |
-|---|---|---|---|
-| Gritpack | 1.2.90 or later | resolves the stdlib and the test clients | [gritpack.org](https://gritpack.org) |
-| Bosun | 1.0.0 | runs the tasks in [bosun.capt](../bosun.capt) | `gritpack install bosun 1.0.0` |
-| Captain | 1.0.0 | runs each suite's `tests/<suite>/check.capt` | `gritpack install captain 1.0.0` |
-| Captain std | the same build as Captain | the Captain modules the suites import: `Std::FileTree`, `Std::TextUtilities`, `Std::TextLists`, `Std::JsonEncoding`, `Std::Utc` | see below |
-| Oberon compiler | 1.0.0 | builds and runs the native test clients | the Oberon 1.0.0 release |
-| rustc | any stable | the `files` and `transfer` suites build a small reference client | [rustup.rs](https://rustup.rs) |
-| cc | clang 18 | the `directories` suite links a small C helper | your distribution's `clang-18` package |
+| Tool | Version | What it is for |
+|---|---|---|
+| Gritpack | 1.2.90 or later | installs the tools below, and resolves the stdlib and the test clients |
+| Bosun | 1.0.1 or later | runs the tasks in [bosun.capt](../bosun.capt) |
+| Captain | 1.0.1 or later | runs each suite's `tests/<suite>/check.capt` |
+| Oberon compiler | 1.0.0 | builds and runs the native test clients |
+| rustc | any stable | the `files` and `transfer` suites build a small reference client |
+| cc | clang 18 | the `directories` suite links a small C helper |
 
-**Captain std.** The suites need Captain's `lib/std` folder from the same
-build as your Captain. Pass it as `std=`. It is not part of the Gritpack
-package.
+Captain 1.0.1 has its `Std` modules built in, so there is nothing else to
+fetch. Captain and Bosun 1.0.0 can't run these tests.
 
-**Compilers.** Each suite builds its clients twice: once with the `debug=`
-compiler and once with the `release=` compiler. If you only have the released
-`oberon`, pass it for both.
+## Installing the tools
+
+Get Gritpack from [gritpack.org](https://gritpack.org). Then install Captain
+and Bosun from its public hub:
+
+```sh
+gritpack license show captain@1.0.1
+gritpack license show bosun@1.0.1
+gritpack install captain 1.0.1 --accept-license
+gritpack install bosun 1.0.1 --accept-license
+```
+
+Both packages need their licence accepted once. The first two commands show
+it; `--accept-license` accepts it.
+
+Gritpack puts `captain` and `bosun` in its `bin` directory. That directory,
+and `gritpack` itself, must be on your `PATH`: Bosun starts `captain` by
+name, and the compiler starts `gritpack` by name.
+
+Install the Oberon compiler from the Oberon 1.0.0 release, `rustc` from
+[rustup.rs](https://rustup.rs), and `clang-18` from your distribution.
 
 ## Running them
 
-Run these from the root of this repository. Use absolute paths. `scratch=`
-must be an empty directory you can write to.
+Run these from the root of this repository. Give every tool as an absolute
+path to the file itself, not to a symbolic link: the suites refuse links.
+`scratch=` must be an empty directory you can write to.
 
 ```sh
-bosun check std=$CAPTAIN_STD
+bosun check
 ```
 
 `check` compiles every suite and runs the fixture models. It needs no
 compiler.
 
 ```sh
-bosun text std=$CAPTAIN_STD debug=$OBERON release=$OBERON \
-  gritpack=$(command -v gritpack) scratch=$PWD/.scratch
+OBERON=$(readlink -f "$(command -v oberon)")
+GRITPACK=$(readlink -f "$(command -v gritpack)")
+bosun text debug=$OBERON release=$OBERON gritpack=$GRITPACK scratch=$PWD/.scratch
 ```
 
 That runs one suite. `bosun list` names them all.
 
 ```sh
-bosun test std=$CAPTAIN_STD debug=$OBERON release=$OBERON \
-  gritpack=$(command -v gritpack) rustc=$(command -v rustc) cc=$(command -v clang-18) \
+bosun test debug=$OBERON release=$OBERON gritpack=$GRITPACK \
+  rustc=$(readlink -f "$(command -v rustc)") cc=$(readlink -f "$(command -v clang-18)") \
   scratch=$PWD/.scratch
 ```
 
 That runs every suite.
+
+**Compilers.** Each suite builds its clients twice: once with the `debug=`
+compiler and once with the `release=` compiler. If you only have the released
+`oberon`, pass it for both.
 
 ## Reading the result
 

@@ -3,7 +3,7 @@
 Run the public clients from the repository root with each compiler.
 
 ```sh
-bosun bits std=$CAPTAIN/std debug=$OBERON_DEBUG release=$OBERON_RELEASE \
+bosun bits debug=$OBERON_DEBUG release=$OBERON_RELEASE \
   gritpack=$GRITPACK scratch=$TMPDIR
 ```
 
