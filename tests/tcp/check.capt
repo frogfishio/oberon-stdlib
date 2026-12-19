@@ -2,8 +2,8 @@
 ;; loopback. The client opens its own listeners on ephemeral ports of
 ;; 127.0.0.1 and ::1 and talks to itself; the suite only builds and runs it.
 ;;
-;; The client also uses the Frames module of the oberon-examples package
-;; beside the stdlib, copied into the suite's sources as check.py copies it.
+;; The client also uses the suite's own Frames module (src/Frames.ob), a small
+;; length-prefixed framing layer over Binary, Buf and Bytes.
 ;; It is built once, unoptimized with heap statistics. No fixture models.
 ;;
 ;;   native stdlib: P scratch: S gritpack: G [compiler: C]
@@ -15,9 +15,6 @@ use Oberon::Suite.
 
 inside workspace: Suite::Workspace -> Result[Text] [
   try Suite::addBoth workspace: workspace.
-  examples := try Suite::parent path: (workspace stdlib).
-  try Suite::copy workspace: workspace root: examples relative: "oberon-examples/frames/src/Frames.ob"
-    to: ((Suite::suiteName workspace: workspace) append: "/src/Frames.ob").
   try Suite::bindImports workspace: workspace
     requiring: #( "Main", "Frames", "Net.TCP", "Net.IP", "Host.Net", "Host.Events" ).
   (workspace compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: "passed, without a compiler" } ].

@@ -1,6 +1,6 @@
 ;; Process.Children acceptance gate: the independent model of launch
 ;; validation, timeouts and outcomes, then the native client of
-;; oberon-ecosystem/specifications/PROCESS-CHILDREN-TESTS.md (PX01-PX20),
+;; docs/specs/PROCESS-CHILDREN-TESTS.md (PX01-PX20),
 ;; driven over its barrier protocol while the harness reads Linux /proc.
 ;;
 ;; The client (src/Main.ob, built with the hosted heap and --heap-stats) is

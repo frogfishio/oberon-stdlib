@@ -1,0 +1,32 @@
+{
+  "settings": {
+    "limit": 16,
+    "input": "name=café\r\nport=443\nenabled=true",
+    "expected": {"name":"café","port":443,"enabled":true},
+    "errors": [
+      ["name=first\nport=80\nname=second", "Duplicate", 3, 0],
+      ["name=café\r\nport=90x0", "InvalidDigit", 2, 7],
+      ["name=café\nport=\n", "MissingDigits", 2, 5],
+      ["port=65536", "PortRange", 1, 5],
+      ["port=0", "PortRange", 1, 5],
+      ["enabled=False", "InvalidBoolean", 1, 8],
+      ["name=first\nno delimiter", "Malformed", 2, 12],
+      ["other=1", "UnknownKey", 1, 0],
+      ["name=123456789012\nport=42", "TooLong", 1, 16],
+      ["name=a\u0000b", "Nul", 1, 6],
+      ["port=42\n", "MissingName", 0, -1]
+    ]
+  },
+  "hexdump": [
+    ["", ""],
+    ["ff", "00000000: ff\n"],
+    ["000102030405060708090a0b0c0d0e0f", "00000000: 00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f\n"],
+    ["000102030405060708090a0b0c0d0e0f00ff", "00000000: 00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f\n00000010: 00 ff\n"]
+  ],
+  "frames": {
+    "limit": 8,
+    "payloads": ["414243", "", "00ff"],
+    "wire": "00034142430000000200ff",
+    "boundaries": [0, 5, 7, 11]
+  }
+}
