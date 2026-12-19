@@ -20,28 +20,43 @@ CONST InvalidMark* = 9; TooDeep* = 10;
 TYPE Marker* = RECORD id, level, stamp: INTEGER END;
 
 PROCEDURE Mark*(VAR h: Handle; VAR m: Marker): INTEGER;
-VAR p: State; k, status: INTEGER;
+VAR p: State; f: Frame; k, status: INTEGER;
 BEGIN
   p := Lookup(h);
   IF p = NIL THEN status := Closed
-  ELSIF p.depth = MaxMarks THEN status := TooDeep
+  ELSIF p.bounded & (p.depth = MaxMarks) THEN status := TooDeep
   ELSIF p.serial = MaxIdentity THEN status := IdentityExhausted
   ELSE
-    INC(p.serial); k := p.depth;
-    p.stamp[k] := p.serial; p.base[k] := p.used;
-    p.gen[k + 1] := p.serial; p.depth := k + 1;
-    m.id := p.id; m.level := k; m.stamp := p.serial; status := Ok
+    k := p.depth;
+    IF k >= ChunkSize THEN f := FrameAt(p.more, k DIV ChunkSize, TRUE) END;
+    IF (k >= ChunkSize) & (f = NIL) THEN status := NoMemory
+    ELSE
+      INC(p.serial);
+      IF k < ChunkSize THEN p.first.stamp[k] := p.serial; p.first.base[k] := p.used
+      ELSE
+        f.levels.stamp[k MOD ChunkSize] := p.serial;
+        f.levels.base[k MOD ChunkSize] := p.used
+      END;
+      p.depth := k + 1;
+      m.id := p.id; m.level := k; m.stamp := p.serial; status := Ok
+    END
   END
 RETURN status END Mark;
 
 PROCEDURE Rewind*(VAR h: Handle; m: Marker): INTEGER;
-VAR p: State; status: INTEGER;
+VAR p: State; f: Frame; status: INTEGER;
 BEGIN
   p := Lookup(h);
   IF p = NIL THEN status := Closed
-  ELSIF (m.id # p.id) OR (m.level >= p.depth) OR (p.stamp[m.level] # m.stamp) THEN
+  ELSIF (m.id # p.id) OR (m.level >= p.depth) OR (Generation(p, m.level + 1) # m.stamp) THEN
     status := InvalidMark
-  ELSE p.used := p.base[m.level]; p.depth := m.level; status := Ok
+  ELSE
+    IF m.level < ChunkSize THEN p.used := p.first.base[m.level]
+    ELSE
+      f := FrameAt(p.more, m.level DIV ChunkSize, FALSE);
+      p.used := f.levels.base[m.level MOD ChunkSize]
+    END;
+    p.depth := m.level; status := Ok
   END
 RETURN status END Rewind;
 END Arena.

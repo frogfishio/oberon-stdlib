@@ -7,7 +7,7 @@
 ;;                        heap is refused and nothing is left behind
 ;;   two-page control     Budget.ob without the refused Open, at 32K
 ;;   injected refusals    Main.ob at 2M, with every NEW in the stdlib copy
-;;                        rewritten to ask Refusal.Now() first (11 sites)
+;;                        rewritten to ask Refusal.Now() first (12 sites)
 ;; Every run must exit 0, leave no live record, keep `original` and add no
 ;; entry beside `original` and `tree`.
 ;;
@@ -20,9 +20,8 @@ use Std::FileTree.
 use Std::TextUtilities.
 
 ;; How many NEW sites the stdlib has. A change makes the suite fail until the
-;; injection is reviewed for the new site. 11 since Process.Children.Start
-;; (the injected client checks Exhausted, no spawn and successful reuse).
-newSites -> i32 [ ret 11. ].
+;; injection is reviewed for the new site. 12 including Arena mark chunk growth.
+newSites -> i32 [ ret 12. ].
 
 ;; One build and run of the client in a fresh directory `dir`.
 once workspace: Suite::Workspace label: Text heap: Text optimised: bool dir: Text -> Result[i32] [

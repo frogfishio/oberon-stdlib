@@ -117,7 +117,7 @@ Import `F := IO.Fmt`. Write ASCII into caller arrays without a terminator. Count
 
 Explicit record refusal gives `IO.Failed` with `Files.NoMemory` before any host open. BeginReplace reports Open and NotPublished.
 
-Import `F := IO.Files`. Choose bounded whole-file calls for retained BYTES or STRING. Their Report records the primary stage and reason, closeReason, cleanupReason, publication and errorAt separately. Inspect Unknown publication before any retry. FinishReplace provides atomic visibility without guaranteeing durability after power loss. FinishDurable adds durability.
+Import `F := IO.Files`. Choose bounded whole-file calls for retained BYTES or STRING. Their Report records the primary stage and reason, closeReason, cleanupReason, publication and errorAt separately. Inspect Unknown publication before any retry. FinishReplace provides atomic visibility without guaranteeing durability after power loss. FinishDurable requests file and directory sync. See the [runnable example](Examples.md#publish-a-file-with-explicit-sync).
 
 For a bounded file copy declare `r: F.CopyReport`. The source is read progressively, including through a final symlink. The destination entry is replaced atomically, including a destination symlink. Same-path and hard-link copies read the opened file and install a new entry. Other links keep their original contents. Cross-filesystem copies stage beside the destination. There is no metadata preservation, snapshot of concurrent changes, no-clobber option or durability guarantee.
 
@@ -181,12 +181,16 @@ Import `D := IO.Directories`. Use existing parents. Inspect the final entry with
 
 ## IO.Lines
 
+Choose the budget by reader. IO.Memory.Lines and IO.Files.Lines reserve 4096 payload bytes and 512 read-ahead bytes per reader so an unterminated input cannot grow their scratch. The memory reader also retains the source. Each returned STRING owns a separate snapshot. At the first excess payload byte both adapters report TooLong once with ErrorAt 4096 and preserve the last string. Keep calling NextText to discard the remaining bytes through LF or EOF and read the next line. Resume the same file reader on WouldBlock.
+
+For larger lines, declare `scratch: ARRAY 8192 OF BYTE` for an 8192-byte payload budget, or choose another size. Use IO.Lines.Next for bytes or [IO.Lines.Text.NextText](#iolinestext) for retained text. Keep the same scanner and scratch throughout the stream. Refill the input chunk only on NeedInput. Process the unread suffix after Ready or TooLong before reading again.
+
 Import `L := IO.Lines`. Preserve scratch across refills and keep it disjoint from the input chunk. Supply the remaining range before refilling. A final chunk seals its suffix, so repeat final TRUE with the updated range. Line numbers start at one. LF and CRLF terminate lines, a lone CR is data and an unterminated last line is emitted at EOF.
 
 | Operation | Example | Contract |
 |---|---|---|
 | `IO.Lines.Reset` | `L.Reset(scan)` | Initialize before the first call or abandon a stream and restart numbering. |
-| `IO.Lines.Next` | `L.Next(scan, chunk, pending, final, scratch, line)` | On Ready use line.part in scratch before the next scan. TooLong emits an empty part once and skips to LF. Only these outcomes replace line. NeedInput requests refill. End finishes. Check InvalidRange, InvalidState and NumberOverflow before continuing. |
+| `IO.Lines.Next` | `L.Next(scan, chunk, pending, final, scratch, line)` | On Ready use line.part in scratch before the next scan. TooLong emits an empty part once. Subsequent calls discard through LF or EOF. Only these outcomes replace line. NeedInput requests refill. End finishes. Check InvalidRange, InvalidState and NumberOverflow before continuing. |
 
 ## IO.Lines.Text
 

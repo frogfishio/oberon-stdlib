@@ -19,13 +19,17 @@ module Oberon::UDPCheck.
 
 use Oberon::Suite.
 
-;; The two refusals only the bounded provider gives on demand.
+;; The bounded provider distinguishes delegation from local refusal.
 useProvider workspace: Suite::Workspace -> Result[i32] [
   main := (Suite::suiteName workspace: workspace) append: "/src/Main.ob".
   try Suite::edit workspace: workspace relative: main from: "(* Provider-only size check *)"
     with: "ASSERT(UDP.SendTo(a, second, large, 0, LEN(large)) = UDP.TooLarge);".
   try Suite::edit workspace: workspace relative: main from: "(* Provider-only backpressure check *)"
     with: "ASSERT(UDP.SendTo(a, second, src, 1, 1) = IO.WouldBlock);".
+  try Suite::edit workspace: workspace relative: main from: "(* Provider-only IPv4 limit *)"
+    with: "ASSERT(UDP.SendTo(socket, local, data, 0, 65507) = IO.WouldBlock);".
+  try Suite::edit workspace: workspace relative: main from: "(* Provider-only IPv6 limit *)"
+    with: "ASSERT(UDP.SendTo(socket, local, data, 0, 65527) = IO.WouldBlock);".
   ret Suite::copy workspace: workspace root: (workspace suite) relative: "profile/UDP.ob"
     to: ((Suite::stdlibName workspace: workspace) append: "/src/HostUDP.ob").
 ].

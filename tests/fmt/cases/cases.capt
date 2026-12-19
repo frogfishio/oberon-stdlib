@@ -93,6 +93,7 @@ model case: Case -> Result[Text] [
   width := try number text: (case width).
   align := try number text: (case align).
   extra := try number text: (case extra).
+  ;; Shared cases use the direct STRING budget. Wider builder cases run in Main.ob.
   ((width < 0) | (width > 4096)) ifTrue: [ ret Ok { v: "InvalidWidth" } ].
   ((align < 0) | (align > 2)) ifTrue: [ ret Ok { v: "InvalidAlign" } ].
   ((case kind) = "text") ifTrue: [
@@ -392,8 +393,15 @@ export casesModule cases: List[Case] -> Result[Text] [
       real := try realLiteral text: (case arg).
       stmt := stmt push: (((("H.SetReal(c, " append: real) append: ", ") append: (integerLiteral text: (case extra))) append: ");").
     ].
+    ;; F27 differs only for the positive widths. Both builder probes have
+    ;; at most 64 bytes. The maximum INTEGER also exceeds Text.Repeat's bound.
+    requested := try number text: (case width).
+    appendStatus := (case want).
+    (requested > 4096) ifTrue: [
+      appendStatus := (requested > 2305843009213693951) ifTrue: [ "TooLarge" ] ifFalse: [ "NoSpace" ].
+    ].
     stmt := stmt push: ((status includes: (case want))
-      ifTrue: [ ("H.Fails(c, s, F." append: (case want)) append: ")" ]
+      ifTrue: [ (#( "H.Fails(c, s, F.", (case want), ", F.", appendStatus, ")" ) join: "") ]
       ifFalse: [ ("H.Ok(c, s, " append: (literal text: (case want))) append: ")" ]).
     body := body push: ("  " append: (stmt join: " ")).
     (((body count) = 12) | (i = ((cases count) - 1))) ifTrue: [

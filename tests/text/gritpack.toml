@@ -7,4 +7,4 @@ description = "Everyday Text operations, line splitting and the encoded-size bou
 files = ["src/**"]
 
 [dependencies]
-"@oberon/stdlib" = "=1.0.0-rc.3"
+"@oberon/stdlib" = "=1.0.0-rc.4"

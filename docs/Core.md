@@ -57,15 +57,18 @@ A live `Arena.Handle` owns all storage. A copy aliases the same owner. Release o
 
 | Call | Example and result |
 |---|---|
-| `Arena.Open` | `Arena.Open(h, 8192)` reserves two 4096-byte pages. Capacity is exact from zero through `Arena.MaxBytes` (1 MiB). A live handle gives `Arena.Busy`, invalid capacity gives `Arena.InvalidCapacity`, and exhausting `Arena.MaxOpen` (128 owners) gives `Arena.NoSlots`. |
+| `Arena.Open` | `Arena.Open(h, 8192)` reserves two 4096-byte pages. Choose any nonnegative byte budget whose rounded page storage fits INTEGER and the available heap. The usable capacity is exact. A live handle gives `Arena.Busy`, an invalid size gives `Arena.InvalidCapacity`. |
+| `Arena.OpenBounded` | `Arena.OpenBounded(h, 8192)` opts into the original budgets. Above `Arena.MaxBytes` (1 MiB) it returns `Arena.InvalidCapacity`. With at least `Arena.MaxOpen` (128) live owners across both modes it returns `Arena.NoSlots`. Ordinary Open remains independent of these limits. |
 | `Arena.Capacity`, `Arena.Used`, `Arena.Available` | Immediately after opening, `Arena.Capacity(h)` is 8192, `Arena.Used(h)` is zero and `Arena.Available(h)` is 8192. Closed handles return −1. |
 | `Arena.Keep`, `Arena.Length` | `Arena.Keep(h, a, 2, 2, b)` copies two bytes. `Arena.Length(h, b)` returns 2 or −1 for a stale, foreign or invalid block or closed owner. |
-| `Arena.Mark` | `Arena.Mark(h, m)` remembers the current allocation boundary. At `Arena.MaxMarks` (16 active marks), another mark gives `Arena.TooDeep`. |
+| `Arena.Mark` | `Arena.Mark(h, m)` remembers the current allocation boundary. The first 16 levels are inline. Further levels grow in groups of 16. Allocation failure returns `Arena.NoMemory` without consuming a stamp or changing m, depth or data. Only OpenBounded returns `Arena.TooDeep` at `Arena.MaxMarks` (16). |
 | `Arena.Alloc` | `Arena.Alloc(h, 8, tmp)` issues eight zeroed bytes, even after reuse. Alloc and Keep accept a zero count. |
 | `Arena.Write`, `Arena.Fill` | `Arena.Write(h, tmp, 0, a, 0, 4)` writes the four bytes of a. `Arena.Fill(h, tmp, 4, 4, 32)` pads with spaces. |
 | `Arena.Copy`, `Arena.CopyOut` | `Arena.Copy(h, b, 0, 2, tmp, 0)` moves data within one owner, allowing overlap. `Arena.CopyOut(h, tmp, 0, 4, dst, 0)` gives the caller an independent copy. |
 | `Arena.Rewind` | `Arena.Rewind(h, m)` retires tmp, m and all later blocks and marks. Earlier b remains valid. Earlier writes are not rolled back. Reused or foreign markers give `Arena.InvalidMark`. |
 | `Arena.Reset`, `Arena.Release` | `Arena.Reset(h)` invalidates all blocks and marks while retaining capacity. `Arena.Release(h)` frees storage and invalidates every alias. |
+
+Rewind and Reset retain mark storage for reuse. Release frees it with the payload. Code sizing arrays from the compatibility constants must check its own bounds or use OpenBounded.
 
 Check status-returning calls against `Arena.Ok`. Refusal leaves state and outputs intact. A closed owner gives `Arena.Closed`, stale or foreign blocks give `Arena.InvalidBlock`, invalid spans give `Arena.InvalidRange`, and allocations beyond remaining capacity give `Arena.Full`. Open returns `Arena.NoMemory` if it cannot reserve the state or every page. It releases partial storage and consumes no identity. Open, Mark and Reset can refuse with `Arena.IdentityExhausted` to prevent reusing an identity.
 

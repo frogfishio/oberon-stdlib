@@ -1,4 +1,4 @@
-;; Run the native Mark/Rewind clients, as tests/arena-mark/check.py runs them.
+;; Run the native Mark/Rewind clients.
 ;;
 ;; The workspace holds the stdlib as `stdlib` and this suite's package as
 ;; `client`, as check.py names them. Every client is built unoptimized and
@@ -109,7 +109,6 @@ range data: Octets start: i64 count: i64 -> Result[Octets] [
 capacity -> i64 [ ret (page * 2) + 50. ].
 slots -> i32 [ ret 16. ].
 markSlots -> i32 [ ret 8. ].
-maxMarks -> i32 [ ret 16. ].
 seed -> i64 [ ret 20261219. ].
 steps -> i64 [ ret 450. ].
 
@@ -189,7 +188,6 @@ alloc model: Model slot: i32 count: i64 -> Result[Outcome] [
 ].
 
 mark model: Model slot: i32 -> Result[Outcome] [
-  (((model open) count) = maxMarks) ifTrue: [ ret outcome model: model status: "TooDeep" ].
   order := (((model issued) count) as: i64) + 1.
   item := Item { order: order, start: 0, count: 0, used: (model used), live: true }.
   ret outcome model: Model { data: (model data), used: (model used), issued: ((model issued) push: item),

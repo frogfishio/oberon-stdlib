@@ -1,16 +1,28 @@
-# Standard library · 1.0.0-rc.3
+# Standard library · RC4 preparation
 
 The [1.0 completion plan](STDLIB-1.0.md) records the proposed release scope, decisions and acceptance gates. This file tracks the next implementation tasks.
 
 ## Publication prerequisites
 
+Use the [RC4 review](RC4.md) to distinguish working evidence, freeze requirements and release checks.
+
+- [x] Close the [P1 limit register](LIMITS.md). The wider line and formatting paths passed. The release owner accepted the [indexed Arena trade-offs](LIMITS.md#alien-comparison-review) for RC4.
+- [ ] Pair the exact Oberon and stdlib 1.0.0 capsules under refreshed governing pins before public release. Use v5r6 archives and Gritpack 1.2.90+.
+
 - [x] Resolve B1–B7. IO.Files wraps Size, Seek, Truncate, Sync, Remove, Rename and durable replacement (FinishDurable over InstallDurable). IO.Directories wraps Remove.
 - [x] Resolve Host.Children and implement and run the Process.Children client. Host.Children is compiler-provided; the process suite drives the client through every PX case and passes with both compilers.
-- [ ] Complete [public delivery](STDLIB-1.0.md#10-release-evidence) after the release-scope decisions. Check the published digest and replay installation and restore.
+- [x] Reconcile installed API coverage, examples and links. The working package passed private installation and frozen restore on both build 244 compilers.
+- [x] Prepare RC4 with the new version, 35 exact client pins, README, toolchain identities and capsule digest.
+- [ ] Freeze the reviewed revision after joint pin approval.
+- [ ] Qualify the frozen candidate and complete public delivery following [release evidence](STDLIB-1.0.md#10-release-evidence). Keep private and public installation results separate.
+
+## 1.1 research
+
+- [ ] Evaluate [typed, generation-checked record tokens](../oberon-bench/ARENA-LOOKUP.md) after 1.0. Preserve recoverable stale-handle results and the current trapping rules for stale pointers. Keep the indexed owner tree for RC4. No new compiler dependency or syntax is approved.
 
 ## Implemented foundations
 
-- [x] Recover from explicit NEW refusal in Arena, Path, IO.Files, IO.Files.Lines and IO.Directories. See the [regression suite](tests/new-refusal/check.capt).
+- [x] Recover from explicit NEW refusal in Arena, Path, IO.Files, IO.Files.Lines, IO.Directories and Process.Children. See the [regression suite](tests/new-refusal/check.capt).
 
 - [x] Add bounded [IO.Files.Copy](docs/IO.md#iofiles) with separate source and destination reports, atomic replacement and discard on overflow.
 
@@ -19,7 +31,7 @@ The [1.0 completion plan](STDLIB-1.0.md) records the proposed release scope, dec
 - [x] Complete all signed widths, single-byte fields and strict unsigned and ZigZag varints. See the [acceptance matrix](../oberon-ecosystem/specifications/BINARY-TESTS.md).
 - [x] Extend integer parsing and formatting to UINT64 and explicit bases. Follow the [integer conversion plan](STDLIB-1.0.md#2-integer-conversions).
   Text covers both integer domains. The host-free suite exercises both with the compiler-provided RC pair. Retain the bounded Text.Unsigned API for byte fields.
-- [x] Add [IO.Relay](../oberon-ecosystem/specifications/IO-RELAY.md) for bounded Copy, CopyN and Discard. The relay-tcp example drives the same pump across all three jobs.
+- [x] Add [IO.Relay](docs/IO.md#iorelay) for bounded Copy, CopyN and Discard. The earlier relay-tcp example drove the same pump across all three jobs.
 - [x] Run the negative compile probes of [proposal 0004](../oberon-ecosystem/proposals/0004-io-providers.md) case E: an omitted ReadSome, a wrong mode, a same-layout distinct state and a stored borrowed array.
 
 Use the [historical review](../oberon-ecosystem/STDLIB-REVIEW-2026-12-18.md) for evidence and the [module guide](README.md) for the current API. Checked items have review or regression evidence. Preserve existing calls. Use compiler-provided modules for checked host operations.
@@ -60,16 +72,16 @@ PROCEDURE TakeU32BE*(src: ARRAY OF BYTE; VAR remaining: Bytes.Range;
 ## Optional follow-ups
 
 - [ ] Faithful Atan2 that carries the residual of y/x. The current bound is under 2 ulp. See [elementary functions](../oberon-ecosystem/specifications/MATH.md#elementary-functions).
-- [ ] Ask the compiler for a Math.Sqrt intrinsic and a REAL to INTEGER bit view. Both would change speed only, not results.
+- [ ] Evaluate a Math.Sqrt intrinsic if profiling justifies it. The compiler has the REAL and UINT64 bit view. Bits.FromReal and Bits.ToReal remain an isolated experiment outside the RC4 surface.
 - [ ] Exact-result fast path for Text.Real parsing. Admit it only with bit-identical corpus results and a benchmark. See [Text.Real](../oberon-ecosystem/specifications/CONVERSIONS-REAL.md).
 
 ## P2 · release discipline
 
-- [x] Check the [module guide](README.md#modules) against all exports, compare published headers and run the unchanged 0.1.0 client.
+- [x] Check the [module guide](README.md#modules) against all exports, retain all 441 RC3 signatures and run the unchanged 0.1.0 client.
 - [x] **1.0 requirement:** worst-case linear substring search in Bytes, Text and Text.Strings (see [STDLIB-1.0 §10](STDLIB-1.0.md#10-release-evidence)).
-- [x] **1.0 requirement (C10):** a runnable `--heap none` client for every module advertised as heap-free. See the [module inventory](README.md#heap-free-modules) and [native checks](../oberon-ecosystem/TESTING.md#heap-free-coverage-c10).
+- [x] **1.0 requirement (C10):** a runnable `--heap none` client for every module advertised as heap-free. See the [module inventory](README.md#heap-free-modules) and [native checks](tests/heap-free/check.capt).
 - [x] Benchmark large repeated-prefix misses in Bytes and Text, short-read allocation and file lookup before changing algorithms. Record compiler hash, heap mode, peak memory, sizes and median timings. Require the same answers on both builds.
-- [x] Run [native checks](../oberon-ecosystem/TESTING.md) and reference applications on both builds. All 33 suites pass, process included.
+- [x] Review [Bosun](bosun.capt) results for the working tree. All 33 suites have passing records, including process. The frozen replay remains open above.
 
 ## Residiuum · P10
 

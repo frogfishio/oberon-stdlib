@@ -8,7 +8,7 @@ VAR h, alias: A.Handle; m0, m1, kept: A.Marker; a, b, c: A.Block;
     src: ARRAY 2 OF BYTE;
 BEGIN
   ASSERT(A.MaxMarks = 2);
-  ASSERT(A.Open(h, 8) = A.Ok); alias := h;
+  ASSERT(A.OpenBounded(h, 8) = A.Ok); alias := h;
   ASSERT(A.Keep(h, src, 0, 1, a) = A.Ok);
   ASSERT(A.Mark(h, m0) = A.Ok);                    (* serial 2 *)
   ASSERT(A.Keep(h, src, 0, 1, b) = A.Ok);

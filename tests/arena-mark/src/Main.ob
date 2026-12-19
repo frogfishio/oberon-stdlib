@@ -99,7 +99,7 @@ PROCEDURE Depth;
 VAR h: A.Handle; marks: ARRAY A.MaxMarks + 1 OF A.Marker; b, keep: A.Block;
     src: ARRAY 4 OF BYTE; i: INTEGER;
 BEGIN
-  ASSERT(A.Open(h, 4096) = A.Ok);
+  ASSERT(A.OpenBounded(h, 4096) = A.Ok);
   FOR i := 0 TO A.MaxMarks - 1 DO
     ASSERT(A.Mark(h, marks[i]) = A.Ok); ASSERT(A.Keep(h, src, 0, 1, b) = A.Ok)
   END;
@@ -119,7 +119,30 @@ BEGIN
   ASSERT(A.Release(h) = A.Ok)
 END Depth;
 
+PROCEDURE Deep;
+VAR h: A.Handle; marks: ARRAY 513 OF A.Marker; stale: A.Marker;
+    b: ARRAY 513 OF A.Block; fresh: A.Block; i: INTEGER;
+BEGIN
+  ASSERT(A.Open(h, LEN(b)) = A.Ok);
+  FOR i := 0 TO LEN(b) - 1 DO
+    ASSERT(A.Mark(h, marks[i]) = A.Ok); ASSERT(A.Alloc(h, 1, b[i]) = A.Ok)
+  END;
+  stale := marks[512];
+  ASSERT(A.Rewind(h, marks[A.MaxMarks]) = A.Ok);
+  ASSERT(A.Used(h) = A.MaxMarks);
+  FOR i := A.MaxMarks TO LEN(b) - 1 DO
+    ASSERT(A.Mark(h, marks[i]) = A.Ok); ASSERT(A.Alloc(h, 1, fresh) = A.Ok);
+    ASSERT(A.Length(h, b[i]) = -1)
+  END;
+  ASSERT(A.Rewind(h, stale) = A.InvalidMark);
+  ASSERT(A.Length(h, b[A.MaxMarks - 1]) = 1);
+  FOR i := LEN(b) - 1 TO 0 BY -1 DO
+    ASSERT(A.Rewind(h, marks[i]) = A.Ok); ASSERT(A.Used(h) = i)
+  END;
+  ASSERT(A.Release(h) = A.Ok)
+END Deep;
+
 PROCEDURE main(): INTEGER;
-BEGIN Nested; Owners; Depth
+BEGIN Nested; Owners; Depth; Deep
 RETURN 0 END main;
 END Main.

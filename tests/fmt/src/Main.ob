@@ -28,6 +28,46 @@ BEGIN
   ASSERT((F.TextField(letters, s, result) = F.Ok) & (result = letters))
 END Widest;
 
+PROCEDURE WideBuilders;
+VAR s: F.Style; b: B.Builder; out, saved, snap: STRING; width, bytes: INTEGER;
+BEGIN
+  FOR width := 4095 TO 4097 DO
+    H.Style(s, width, F.Center, "🙂"); bytes := (width - 1) * 4 + 2;
+    out := "prior";
+    IF width <= F.MaxWidth THEN
+      ASSERT(F.TextField("é", s, out) = F.Ok); ASSERT(Text.UTF8Length(out) = bytes)
+    ELSE
+      ASSERT(F.TextField("é", s, out) = F.InvalidWidth); ASSERT(out = "prior")
+    END;
+    ASSERT(B.Init(b, bytes)); ASSERT(B.Append(b, "!")); saved := B.Snapshot(b);
+    ASSERT(F.AppendText(b, "é", s) = F.NoSpace);
+    ASSERT((B.Available(b) = bytes - 1) & (B.Snapshot(b) = saved));
+    B.Reset(b); ASSERT(F.AppendText(b, "é", s) = F.Ok);
+    snap := B.Snapshot(b);
+    ASSERT((LEN(snap) = width) & (B.Available(b) = 0));
+    ASSERT((snap[0] = "🙂") & (snap[(width - 1) DIV 2] = "é") & (snap[width - 1] = "🙂"));
+    B.Reset(b); ASSERT((saved = "!") & (LEN(snap) = width))
+  END;
+  H.Style(s, 4097, F.Right, "0");
+  ASSERT(F.Int(123456, 10, s, out) = F.InvalidWidth);
+  ASSERT(B.Init(b, 4097)); ASSERT(F.AppendInt(b, -42, 10, s) = F.Ok);
+  snap := B.Snapshot(b); ASSERT((snap[0] = "-") & (snap[1] = "0") & (snap[4096] = "2"));
+  B.Reset(b); ASSERT(F.AppendFixed(b, 12.5, 2, s) = F.Ok);
+  ASSERT((B.Length(b) = 4097) & (B.Available(b) = 0));
+  saved := B.Snapshot(b);
+  s.width := 9223372036854775807;
+  ASSERT(F.Fixed(12.5, 2, s, out) = F.InvalidWidth); ASSERT(out = "prior");
+  ASSERT(F.AppendFixed(b, 12.5, 2, s) = F.TooLarge);
+  s.fill := "🙂";
+  ASSERT(F.AppendText(b, "", s) = F.TooLarge);
+  ASSERT(F.AppendInt(b, 1, 10, s) = F.TooLarge);
+  s.width := 2305843009213693951;
+  ASSERT(F.AppendText(b, "", s) = F.NoSpace);
+  ASSERT(F.AppendInt(b, 1, 10, s) = F.NoSpace);
+  ASSERT(F.AppendFixed(b, 12.5, 2, s) = F.NoSpace);
+  ASSERT((B.Snapshot(b) = saved) & (snap[0] = "-") & (B.Available(b) = 0))
+END WideBuilders;
+
 PROCEDURE Hex;   (* F11 and F17 round trip *)
 VAR s: F.Style; result: STRING; base, i, value, back, at: INTEGER;
 BEGIN
@@ -109,7 +149,7 @@ END Bulk;
 
 PROCEDURE main*(): INTEGER;
 BEGIN
-  Styles; Widest; Hex; Repair; Report; Saved;
+  Styles; Widest; WideBuilders; Hex; Repair; Report; Saved;
   Cases.Run;
   ASSERT(H.count > 250);
   Bulk(1000); Bulk(10000); Bulk(100000);

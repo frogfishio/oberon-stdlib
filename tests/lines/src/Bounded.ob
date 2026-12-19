@@ -24,10 +24,49 @@ BEGIN
   RETURN saved
 END Retained;
 
+(* A caller chooses 8192 bytes, independently of the adapter budgets.
+   Refill only on NeedInput. Reuse the same input and scratch throughout. *)
+PROCEDURE WideText;
+VAR scan: L.Scanner; line: L.Line; p: Bytes.Range;
+    input: ARRAY 1024 OF BYTE; scratch: ARRAY 8192 OF BYTE;
+    value, saved: STRING; at, status, i, j: INTEGER;
+BEGIN
+  L.Reset(scan); value := "before";
+  FOR i := 0 TO LEN(input) - 1 DO input[i] := 97 END;
+  FOR j := 1 TO 8 DO
+    p.start := 0; p.count := LEN(input);
+    status := LT.NextText(scan, input, p, FALSE, scratch, line, value, at);
+    ASSERT((status = L.NeedInput) & (p.count = 0) & (value = "before"))
+  END;
+  input[0] := 13; p.start := 0; p.count := 1;
+  ASSERT(LT.NextText(scan, input, p, FALSE, scratch, line, value, at) = L.NeedInput);
+  input[0] := 10; input[1] := 98; p.start := 0; p.count := 2;
+  ASSERT(LT.NextText(scan, input, p, FALSE, scratch, line, value, at) = L.Ready);
+  ASSERT((line.number = 1) & (line.ending = L.CRLF) & (p.count = 1));
+  ASSERT((LEN(value) = 8192) & (value[8191] = "a")); saved := value;
+  ASSERT(LT.NextText(scan, input, p, FALSE, scratch, line, value, at) = L.NeedInput);
+  FOR i := 0 TO LEN(input) - 1 DO input[i] := 98 END;
+  FOR j := 1 TO 8 DO
+    p.start := 0; p.count := LEN(input);
+    status := LT.NextText(scan, input, p, FALSE, scratch, line, value, at);
+    IF j < 8 THEN ASSERT(status = L.NeedInput)
+    ELSE ASSERT((status = L.TooLong) & (line.number = 2) & (at = 8192))
+    END;
+    ASSERT((p.count = 0) & (value = saved))
+  END;
+  input[0] := 99; input[1] := 13; input[2] := 10;
+  input[3] := 111; input[4] := 107; p.start := 0; p.count := 5;
+  ASSERT(LT.NextText(scan, input, p, TRUE, scratch, line, value, at) = L.Ready);
+  ASSERT((line.number = 3) & (line.ending = L.Unterminated) & (value = "ok"));
+  ASSERT((at = -1) & (scratch[2] = 98) & (saved[2] = "a") & (saved[8191] = "a"));
+  ASSERT(LT.NextText(scan, input, p, TRUE, scratch, line, value, at) = L.End)
+END WideText;
+
 PROCEDURE BoundedText;
 VAR scan: L.Scanner; line: L.Line; p: Bytes.Range; value: STRING;
     input: ARRAY 7 OF BYTE; scratch: ARRAY 2 OF BYTE; at, status: INTEGER;
 BEGIN
+  WideText;
   ASSERT(Retained() = "café");
   L.Reset(scan); value := "keep"; p.start := -1; p.count := 7;
   status := LT.NextText(scan, input, p, TRUE, scratch, line, value, at);

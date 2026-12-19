@@ -104,7 +104,11 @@ Initialize a Text.Builder.Builder with a UTF-8 byte budget. This limits the resu
 | `Text.Builder.AppendBool` | `B.AppendBool(b, TRUE)` | Adds "true" |
 | `Text.Builder.AppendLine` | `B.AppendLine(b, "OK")` | Adds "OK" plus LF atomically |
 
-Use Text.Fmt.Style for scalar widths. Set width from 0 to F.MaxWidth (4096), align to F.Left, F.Center or F.Right, and fill to one CHAR (0X selects space). Wider values remain whole. Status F.Ok commits one field. InvalidWidth, InvalidAlign, InvalidBase, InvalidPrecision, NonFinite, TooLarge or NoSpace preserve the prior result or builder. Fixed precision ranges from 0 to F.MaxPlaces (18). A padded field can fit in scalar width and still exceed the builder's byte budget.
+Use Text.Fmt.Style for minimum widths in Unicode scalars. Align to F.Left, F.Center or F.Right and fill with one CHAR (0X selects space). Longer values remain whole. Fixed precision ranges from 0 to F.MaxPlaces (18).
+
+Direct STRING calls TextField, Int and Fixed accept widths from zero to F.MaxWidth (4096). That bounds added padding to 16,384 UTF-8 bytes without a caller budget. For larger widths use AppendText, AppendInt or AppendFixed with a Text.Builder. For example, at width 4097, padding "é" with "🙂" requires 4096 four-byte fills and two content bytes. A fresh builder with 16,386 available bytes fits exactly. One byte less returns F.NoSpace before creating the padding. Take a snapshot for an independent STRING.
+
+Negative widths always return InvalidWidth. Widths above MaxWidth return InvalidWidth only on direct calls. Builders check representable field size (TooLarge) before available UTF-8 bytes (NoSpace). Check F.Ok before consuming the field. All status failures preserve the previous result, builder and snapshots. Implicit allocation can still trap if the process heap is exhausted.
 
 | Operation | Example | Result |
 |---|---|---|

@@ -97,8 +97,13 @@ data set: Text -> List[File] [
   t := t push: (file name: "exact" content: (((repeat octets: (Octets fromUtf8: "a") times: 512)
     append: (repeat octets: (Octets fromUtf8: "b") times: 512)) append: (Octets fromUtf8: "c"))).
   t := t push: (file name: "split" content: (xs append: (Octets fromUtf8: "\r\ny"))).
-  t := t push: (file name: "limits" content: (((repeat octets: (Octets fromUtf8: "x") times: 4096)
-    append: (Octets fromUtf8: "\r\n")) append: (repeat octets: (Octets fromUtf8: "y") times: 4096))).
+  ;; CR after 4095 payload bytes ends a 512-byte read. One excess
+  ;; byte on line three must leave the final unterminated line intact.
+  edges := Octets fromUtf8: "".
+  #( 4095, 4096, 4097 ) forEach: [ :n |
+    edges := (edges append: (repeat octets: (Octets fromUtf8: "x") times: n)) append: (Octets fromUtf8: "\r\n").
+  ].
+  t := t push: (file name: "limits" content: (edges append: (repeat octets: (Octets fromUtf8: "y") times: 4096))).
   t := t push: (file name: "huge" content: (((Octets fromUtf8: "a\n")
     append: (repeat octets: (Octets fromUtf8: "x") times: 1000000)) append: (hex text: "0aff0a620a"))).
   (sizes set: "") forEach: [ :size |

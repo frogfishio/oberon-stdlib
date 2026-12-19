@@ -67,6 +67,9 @@ BEGIN
     j := 0;
     WHILE (j < 2) & ~Matches(j, slots[i].family, address, port) DO INC(j) END;
     IF j = 2 THEN code := HostFailed
+    (* At the protocol boundaries make delegation visible. TooLarge here
+       would hide a missing size check in Net.UDP. Never copy this payload. *)
+    ELSIF count >= 65507 THEN code := HostAgain
     ELSIF count > 32 THEN code := HostTooLarge
     ELSIF slots[j].size = 2 THEN code := HostAgain
     ELSE

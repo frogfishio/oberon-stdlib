@@ -7,4 +7,4 @@ description = "Managed STRING UINT64 conversions: Text.ParseUInt, FromUInt and t
 files = ["src/**"]
 
 [dependencies]
-"@oberon/stdlib" = "=1.0.0-rc.3"
+"@oberon/stdlib" = "=1.0.0-rc.4"

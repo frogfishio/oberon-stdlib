@@ -6,66 +6,185 @@ IMPORT Bytes;
 CONST Ok* = 0; Closed* = 1; Busy* = 2; InvalidCapacity* = 3;
       NoSlots* = 4; IdentityExhausted* = 5; InvalidRange* = 6;
       Full* = 7; InvalidBlock* = 8; NoMemory* = 12;
+      (* Compatibility budgets for OpenBounded only. *)
       MaxOpen* = 128; MaxMarks* = 16; PageBytes = 4096; MaxPages = 256;
       MaxBytes* = PageBytes * MaxPages;
+      ChunkSize = 16; MaxInt = 9223372036854775807;
       MaxIdentity = 9223372036854775807;
 
 TYPE Handle* = RECORD slot, id: INTEGER END;
      (* level is the mark depth at issue, epoch the generation of that level. *)
      Block* = RECORD id, level, epoch, start, count: INTEGER END;
-     Page = POINTER TO RECORD data: ARRAY PageBytes OF BYTE END;
-     (* Every byte at or beyond clean is zero: pages start zeroed and
-        all writes stay below the highest extent ever issued. *)
-     State = POINTER TO RECORD
+     Page = POINTER TO PageNode;
+     PageNode = RECORD data: ARRAY PageBytes OF BYTE; even, odd: Page END;
+     Levels = RECORD stamp, base: ARRAY ChunkSize OF INTEGER END;
+     Frame = POINTER TO FrameNode;
+     FrameNode = RECORD levels: Levels; even, odd: Frame END;
+     State = POINTER TO Owner;
+     Owner = RECORD
        id, used, clean, capacity: INTEGER;
        (* serial issues every generation and mark stamp. It only grows. *)
-       serial, depth: INTEGER;
-       gen: ARRAY MaxMarks + 1 OF INTEGER;
-       stamp, base: ARRAY MaxMarks OF INTEGER;
-       pages: ARRAY MaxPages OF Page
+       serial, depth, epoch: INTEGER;
+       bounded: BOOLEAN;
+       first: Levels; more: Frame;
+       pages: Page;
+       even, odd: State
      END;
 
-VAR slots: ARRAY MaxOpen OF State; last: INTEGER;
+VAR roots: ARRAY 32 OF State; last, active: INTEGER;
 
+(* Each root consumes five low identity bits. Each subsequent edge
+   consumes one more, so distinct positive 63-bit ids can share at most
+   58 edges. Entries are the index nodes. No capacity limit or tombstones. *)
 PROCEDURE Lookup(h: Handle): State;
-VAR p: State;
+VAR p: State; key: INTEGER;
 BEGIN
-  IF (h.id > 0) & (h.slot >= 0) & (h.slot < MaxOpen) THEN
-    p := slots[h.slot];
-    IF (p # NIL) & (p.id # h.id) THEN p := NIL END
-  END
-RETURN p END Lookup;
+  p := roots[h.slot]; key := h.id DIV LEN(roots);
+  WHILE (p # NIL) & (p.id # h.id) DO
+    IF ODD(key) THEN p := p.odd ELSE p := p.even END;
+    key := key DIV 2
+  END;
+  RETURN p
+END Lookup;
 
-PROCEDURE Open*(VAR h: Handle; capacity: INTEGER): INTEGER;
-VAR p: State; slot, i, status: INTEGER;
+PROCEDURE Insert(VAR link: State; key: INTEGER; p: State);
 BEGIN
-  IF Lookup(h) # NIL THEN status := Busy
-  ELSIF (capacity < 0) OR (capacity > MaxBytes) THEN status := InvalidCapacity
-  ELSIF last = MaxIdentity THEN status := IdentityExhausted
-  ELSE
-    WHILE (slot < MaxOpen) & (slots[slot] # NIL) DO INC(slot) END;
-    IF slot = MaxOpen THEN status := NoSlots
-    ELSE
-      NEW(p);
-      IF p = NIL THEN status := NoMemory
-      ELSE
-        status := Ok; i := 0;
-        WHILE (status = Ok) & (i < (capacity + PageBytes - 1) DIV PageBytes) DO
-          NEW(p.pages[i]);
-          IF p.pages[i] = NIL THEN status := NoMemory ELSE INC(i) END
-        END;
-        IF status # Ok THEN
-          WHILE i > 0 DO DEC(i); FREE(p.pages[i]) END;
-          FREE(p)
-        ELSE
-          p.capacity := capacity; p.serial := 1; p.gen[0] := 1;
-          INC(last); p.id := last; slots[slot] := p;
-          h.slot := slot; h.id := last
-        END
+  IF link = NIL THEN link := p
+  ELSIF ODD(key) THEN Insert(link.odd, key DIV 2, p)
+  ELSE Insert(link.even, key DIV 2, p)
+  END
+END Insert;
+
+(* Any descendant has the prefix needed at this position. Detach a leaf
+   before moving it up so no surviving entry or payload changes identity. *)
+PROCEDURE DetachLeaf(VAR link: State): State;
+VAR leaf: State;
+BEGIN
+  IF link.even # NIL THEN leaf := DetachLeaf(link.even)
+  ELSIF link.odd # NIL THEN leaf := DetachLeaf(link.odd)
+  ELSE leaf := link; link := NIL
+  END;
+  RETURN leaf
+END DetachLeaf;
+
+PROCEDURE RemoveState(VAR link: State; key, id: INTEGER): State;
+VAR p, leaf: State;
+BEGIN
+  p := link;
+  IF p # NIL THEN
+    IF p.id = id THEN
+      leaf := DetachLeaf(link);
+      IF leaf # p THEN
+        leaf.even := p.even; leaf.odd := p.odd; link := leaf
+      END
+    ELSIF ODD(key) THEN p := RemoveState(p.odd, key DIV 2, id)
+    ELSE p := RemoveState(p.even, key DIV 2, id)
+    END
+  END;
+  RETURN p
+END RemoveState;
+
+(* Dense one-based keys. Strip the low bit on each edge until the
+   leading one remains. Of 1..n, n DIV 2 keys are even, the rest
+   except the root are odd. No separate directory allocation. *)
+PROCEDURE BuildPages(VAR link: Page; n: INTEGER): BOOLEAN;
+VAR page: Page; ok: BOOLEAN;
+BEGIN
+  ok := TRUE;
+  IF n > 0 THEN
+    NEW(page); ok := page # NIL;
+    IF ok THEN
+      link := page;
+      IF n > 1 THEN
+        ok := BuildPages(page.even, n DIV 2) & BuildPages(page.odd, (n - 1) DIV 2)
       END
     END
   END
-RETURN status END Open;
+RETURN ok END BuildPages;
+
+PROCEDURE DropPages(VAR link: Page);
+BEGIN
+  IF link # NIL THEN
+    DropPages(link.even); DropPages(link.odd); FREE(link)
+  END
+END DropPages;
+
+PROCEDURE PageAt(p: State; pos: INTEGER): Page;
+VAR page: Page; key: INTEGER;
+BEGIN
+  page := p.pages; key := pos DIV PageBytes + 1;
+  WHILE key > 1 DO
+    IF ODD(key) THEN page := page.odd ELSE page := page.even END;
+    key := key DIV 2
+  END
+RETURN page END PageAt;
+
+(* Levels 0..ChunkSize-1 are inline. Thereafter a dense prefix of
+   chunks remains allocated across rewinds. Only Mark grows it, and
+   only its final link can be absent. *)
+PROCEDURE FrameAt(VAR link: Frame; key: INTEGER; grow: BOOLEAN): Frame;
+VAR f: Frame;
+BEGIN
+  IF key = 1 THEN
+    f := link;
+    IF (f = NIL) & grow THEN
+      NEW(f); IF f # NIL THEN link := f END
+    END
+  ELSIF ODD(key) THEN f := FrameAt(link.odd, key DIV 2, grow)
+  ELSE f := FrameAt(link.even, key DIV 2, grow)
+  END
+RETURN f END FrameAt;
+
+PROCEDURE DropFrames(VAR link: Frame);
+BEGIN
+  IF link # NIL THEN
+    DropFrames(link.even); DropFrames(link.odd); FREE(link)
+  END
+END DropFrames;
+
+PROCEDURE Generation(p: State; level: INTEGER): INTEGER;
+VAR f: Frame; stamp, k: INTEGER;
+BEGIN
+  IF level = 0 THEN stamp := p.epoch
+  ELSE
+    k := level - 1;
+    IF k < ChunkSize THEN stamp := p.first.stamp[k]
+    ELSE f := FrameAt(p.more, k DIV ChunkSize, FALSE); stamp := f.levels.stamp[k MOD ChunkSize]
+    END
+  END
+RETURN stamp END Generation;
+
+PROCEDURE OpenOwner(VAR h: Handle; capacity: INTEGER; bounded: BOOLEAN): INTEGER;
+VAR p: State; n, status: INTEGER;
+BEGIN
+  IF Lookup(h) # NIL THEN status := Busy
+  ELSIF (capacity < 0) OR (capacity > MaxInt - (PageBytes - 1))
+        OR (bounded & (capacity > MaxBytes)) THEN status := InvalidCapacity
+  ELSIF last = MaxIdentity THEN status := IdentityExhausted
+  ELSIF bounded & (active >= MaxOpen) THEN status := NoSlots
+  ELSE
+    NEW(p);
+    IF p = NIL THEN status := NoMemory
+    ELSE
+      n := capacity DIV PageBytes;
+      IF capacity MOD PageBytes # 0 THEN INC(n) END;
+      IF ~BuildPages(p.pages, n) THEN
+        DropPages(p.pages); FREE(p); status := NoMemory
+      ELSE
+        p.capacity := capacity; p.serial := 1; p.epoch := 1; p.bounded := bounded;
+        INC(last); INC(active); p.id := last;
+        h.slot := last MOD LEN(roots); h.id := last;
+        Insert(roots[h.slot], last DIV LEN(roots), p); status := Ok
+      END
+    END
+  END
+RETURN status END OpenOwner;
+
+PROCEDURE Open*(VAR h: Handle; capacity: INTEGER): INTEGER;
+RETURN OpenOwner(h, capacity, FALSE) END Open;
+
+PROCEDURE OpenBounded*(VAR h: Handle; capacity: INTEGER): INTEGER;
+RETURN OpenOwner(h, capacity, TRUE) END OpenBounded;
 
 PROCEDURE Capacity*(h: Handle): INTEGER;
 VAR p: State; n: INTEGER;
@@ -94,26 +213,24 @@ BEGIN
   p := Lookup(h);
   IF p = NIL THEN status := Closed
   ELSIF p.serial = MaxIdentity THEN status := IdentityExhausted
-  ELSE INC(p.serial); p.gen[0] := p.serial; p.depth := 0; p.used := 0; status := Ok
+  ELSE INC(p.serial); p.epoch := p.serial; p.depth := 0; p.used := 0; status := Ok
   END
 RETURN status END Reset;
 
 PROCEDURE Release*(VAR h: Handle): INTEGER;
-VAR p: State; i, status: INTEGER;
+VAR p: State; status: INTEGER;
 BEGIN
   p := Lookup(h);
   IF p = NIL THEN status := Closed
   ELSE
-    slots[h.slot] := NIL; h.id := 0;
-    FOR i := 0 TO (p.capacity + PageBytes - 1) DIV PageBytes - 1 DO
-      FREE(p.pages[i])
-    END;
-    FREE(p); status := Ok
+    p := RemoveState(roots[h.slot], h.id DIV LEN(roots), h.id);
+    DEC(active); h.id := 0; h.slot := 0;
+    DropFrames(p.more); DropPages(p.pages); FREE(p); status := Ok
   END
 RETURN status END Release;
 
 PROCEDURE Valid(p: State; b: Block): BOOLEAN;
-RETURN (p # NIL) & (p.id = b.id) & (b.level <= p.depth) & (p.gen[b.level] = b.epoch)
+RETURN (p # NIL) & (p.id = b.id) & (b.level <= p.depth) & (Generation(p, b.level) = b.epoch)
        & Bytes.ValidRange(p.used, b.start, b.count)
 END Valid;
 
@@ -134,11 +251,12 @@ BEGIN
 RETURN n END Chunk;
 
 PROCEDURE Store(p: State; pos: INTEGER; src: ARRAY OF BYTE; start, count: INTEGER);
-VAR n: INTEGER;
+VAR n: INTEGER; page: Page;
 BEGIN
   WHILE count > 0 DO
     n := Chunk(pos, count);
-    ASSERT(Bytes.Copy(src, start, n, p.pages[pos DIV PageBytes].data, pos MOD PageBytes));
+    page := PageAt(p, pos);
+    ASSERT(Bytes.Copy(src, start, n, page.data, pos MOD PageBytes));
     INC(start, n); INC(pos, n); DEC(count, n)
   END
 END Store;
@@ -147,7 +265,7 @@ PROCEDURE Set(p: State; pos, count: INTEGER; value: BYTE);
 VAR n, i, at: INTEGER; page: Page;
 BEGIN
   WHILE count > 0 DO
-    n := Chunk(pos, count); page := p.pages[pos DIV PageBytes]; at := pos MOD PageBytes;
+    n := Chunk(pos, count); page := PageAt(p, pos); at := pos MOD PageBytes;
     FOR i := at TO at + n - 1 DO page.data[i] := value END;
     INC(pos, n); DEC(count, n)
   END
@@ -162,7 +280,7 @@ BEGIN
   IF to < from THEN
     WHILE count > 0 DO
       n := Chunk(to, Chunk(from, count));
-      a := p.pages[from DIV PageBytes]; b := p.pages[to DIV PageBytes];
+      a := PageAt(p, from); b := PageAt(p, to);
       IF a = b THEN ASSERT(Bytes.Move(a.data, from MOD PageBytes, n, to MOD PageBytes))
       ELSE ASSERT(Bytes.Copy(a.data, from MOD PageBytes, n, b.data, to MOD PageBytes))
       END;
@@ -176,7 +294,7 @@ BEGIN
       IF back < n THEN n := back END;
       IF count < n THEN n := count END;
       DEC(from, n); DEC(to, n); DEC(count, n);
-      a := p.pages[from DIV PageBytes]; b := p.pages[to DIV PageBytes];
+      a := PageAt(p, from); b := PageAt(p, to);
       IF a = b THEN ASSERT(Bytes.Move(a.data, from MOD PageBytes, n, to MOD PageBytes))
       ELSE ASSERT(Bytes.Copy(a.data, from MOD PageBytes, n, b.data, to MOD PageBytes))
       END
@@ -187,7 +305,7 @@ END Shift;
 (* Publish a block over [used, used + count) after its bytes are in place. *)
 PROCEDURE Issue(p: State; count: INTEGER; VAR b: Block);
 BEGIN
-  b.id := p.id; b.level := p.depth; b.epoch := p.gen[p.depth];
+  b.id := p.id; b.level := p.depth; b.epoch := Generation(p, p.depth);
   b.start := p.used; b.count := count;
   INC(p.used, count);
   IF p.used > p.clean THEN p.clean := p.used END
@@ -264,7 +382,7 @@ RETURN status END Copy;
 
 PROCEDURE CopyOut*(h: Handle; b: Block; offset, count: INTEGER;
                    VAR dst: ARRAY OF BYTE; dstStart: INTEGER): INTEGER;
-VAR p: State; pos, within, chunk, status: INTEGER;
+VAR p: State; page: Page; pos, within, chunk, status: INTEGER;
 BEGIN
   p := Lookup(h);
   IF p = NIL THEN status := Closed
@@ -276,7 +394,8 @@ BEGIN
     WHILE count > 0 DO
       within := pos MOD PageBytes; chunk := PageBytes - within;
       IF chunk > count THEN chunk := count END;
-      ASSERT(Bytes.Copy(p.pages[pos DIV PageBytes].data, within, chunk, dst, dstStart));
+      page := PageAt(p, pos);
+      ASSERT(Bytes.Copy(page.data, within, chunk, dst, dstStart));
       INC(dstStart, chunk); INC(pos, chunk); DEC(count, chunk)
     END;
     status := Ok

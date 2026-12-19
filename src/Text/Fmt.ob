@@ -15,6 +15,9 @@ CONST
   InvalidPrecision* = 4; NonFinite* = 5; TooLarge* = 6; NoSpace* = 7;
   Right* = 0; Left* = 1; Center* = 2;
   MaxWidth* = 4096; MaxPlaces* = R.MaxPlaces;
+  (* Direct results have no caller budget. Builders supply available bytes. *)
+  Direct = -1;
+  MaxScalars = 2305843009213693951;  (* same expansion bound as Text.Repeat *)
   MaxInt = 9223372036854775807;
   MaxFinite = 1.7976931348623157E+308;
 
@@ -32,10 +35,10 @@ PROCEDURE Hex*(value: INTEGER): STRING;
 BEGIN RETURN Text.FromIntBase(value, 16)
 END Hex;
 
-PROCEDURE CheckStyle(style: Style): INTEGER;
+PROCEDURE CheckStyle(style: Style; room: INTEGER): INTEGER;
 VAR status: INTEGER;
 BEGIN
-  IF (style.width < 0) OR (style.width > MaxWidth) THEN status := InvalidWidth
+  IF (style.width < 0) OR ((room = Direct) & (style.width > MaxWidth)) THEN status := InvalidWidth
   ELSIF (style.align < Right) OR (style.align > Center) THEN status := InvalidAlign
   ELSE status := Ok
   END;
@@ -45,8 +48,8 @@ END CheckStyle;
 (* Pad content to style.width scalars. A right-aligned number with fill 0
    keeps a leading minus sign in front of the zeros. Sizes are checked by
    subtraction before anything is built. *)
-PROCEDURE Layout(content: STRING; numeric: BOOLEAN; style: Style; VAR field: STRING): INTEGER;
-VAR pad, before, after, padBytes, status: INTEGER; fill: CHAR;
+PROCEDURE Layout(content: STRING; numeric: BOOLEAN; style: Style; room: INTEGER; VAR field: STRING): INTEGER;
+VAR pad, before, after, unit, bytes, padBytes, status: INTEGER; fill: CHAR;
     left, right, rest: STRING; ok: BOOLEAN;
 BEGIN
   status := Ok;
@@ -54,10 +57,17 @@ BEGIN
   IF pad < 0 THEN pad := 0 END;
   fill := style.fill;
   IF fill = 0X THEN fill := " " END;
-  padBytes := pad * U.Width(ORD(fill));             (* at most MaxWidth * 4 *)
-  IF Text.UTF8Length(content) > MaxInt - padBytes THEN status := TooLarge
-  ELSIF pad = 0 THEN field := content
+  unit := U.Width(ORD(fill));
+  IF pad > MaxInt DIV unit THEN status := TooLarge
   ELSE
+    padBytes := pad * unit;
+    bytes := Text.UTF8Length(content);
+    IF (bytes > MaxInt - padBytes) OR (style.width > MaxScalars) THEN status := TooLarge
+    ELSIF (room # Direct) & (bytes + padBytes > room) THEN status := NoSpace
+    END
+  END;
+  IF (status = Ok) & (pad = 0) THEN field := content
+  ELSIF status = Ok THEN
     IF style.align = Right THEN before := pad; after := 0
     ELSIF style.align = Left THEN before := 0; after := pad
     ELSE before := pad DIV 2; after := pad - before
@@ -74,20 +84,20 @@ BEGIN
   RETURN status
 END Layout;
 
-PROCEDURE IntContent(value, base: INTEGER; style: Style; VAR field: STRING): INTEGER;
+PROCEDURE IntContent(value, base: INTEGER; style: Style; room: INTEGER; VAR field: STRING): INTEGER;
 VAR status: INTEGER;
 BEGIN
-  status := CheckStyle(style);
+  status := CheckStyle(style, room);
   IF (status = Ok) & ((base < 2) OR (base > 36)) THEN status := InvalidBase END;
-  IF status = Ok THEN status := Layout(Text.FromIntBase(value, base), TRUE, style, field) END;
+  IF status = Ok THEN status := Layout(Text.FromIntBase(value, base), TRUE, style, room, field) END;
   RETURN status
 END IntContent;
 
-PROCEDURE FixedContent(value: REAL; places: INTEGER; style: Style; VAR field: STRING): INTEGER;
+PROCEDURE FixedContent(value: REAL; places: INTEGER; style: Style; room: INTEGER; VAR field: STRING): INTEGER;
 VAR bytes: ARRAY R.FixedMaxBytes OF BYTE; chars: ARRAY R.FixedMaxBytes + 1 OF CHAR;
     status, n, i: INTEGER;
 BEGIN
-  status := CheckStyle(style);
+  status := CheckStyle(style, room);
   IF status = Ok THEN
     IF (places < 0) OR (places > MaxPlaces) THEN status := InvalidPrecision
     ELSIF (value # value) OR (ABS(value) > MaxFinite) THEN status := NonFinite
@@ -97,16 +107,16 @@ BEGIN
     n := R.FixedBytes(bytes, value, places); ASSERT(n >= 0);
     FOR i := 0 TO n - 1 DO chars[i] := CHR(bytes[i]) END;
     chars[n] := 0X;
-    status := Layout(STR(chars), TRUE, style, field)
+    status := Layout(STR(chars), TRUE, style, room, field)
   END;
   RETURN status
 END FixedContent;
 
-PROCEDURE TextContent(value: STRING; style: Style; VAR field: STRING): INTEGER;
+PROCEDURE TextContent(value: STRING; style: Style; room: INTEGER; VAR field: STRING): INTEGER;
 VAR status: INTEGER;
 BEGIN
-  status := CheckStyle(style);
-  IF status = Ok THEN status := Layout(value, FALSE, style, field) END;
+  status := CheckStyle(style, room);
+  IF status = Ok THEN status := Layout(value, FALSE, style, room, field) END;
   RETURN status
 END TextContent;
 
@@ -122,7 +132,7 @@ END Commit;
 PROCEDURE TextField*(value: STRING; style: Style; VAR result: STRING): INTEGER;
 VAR field: STRING; status: INTEGER;
 BEGIN
-  status := TextContent(value, style, field);
+  status := TextContent(value, style, Direct, field);
   IF status = Ok THEN result := field END;
   RETURN status
 END TextField;
@@ -130,7 +140,7 @@ END TextField;
 PROCEDURE Int*(value, base: INTEGER; style: Style; VAR result: STRING): INTEGER;
 VAR field: STRING; status: INTEGER;
 BEGIN
-  status := IntContent(value, base, style, field);
+  status := IntContent(value, base, style, Direct, field);
   IF status = Ok THEN result := field END;
   RETURN status
 END Int;
@@ -138,7 +148,7 @@ END Int;
 PROCEDURE Fixed*(value: REAL; places: INTEGER; style: Style; VAR result: STRING): INTEGER;
 VAR field: STRING; status: INTEGER;
 BEGIN
-  status := FixedContent(value, places, style, field);
+  status := FixedContent(value, places, style, Direct, field);
   IF status = Ok THEN result := field END;
   RETURN status
 END Fixed;
@@ -147,7 +157,7 @@ PROCEDURE AppendText*(VAR b: B.Builder; value: STRING; style: Style): INTEGER;
 VAR field: STRING; status: INTEGER;
 BEGIN
   field := "";
-  status := TextContent(value, style, field);
+  status := TextContent(value, style, B.Available(b), field);
   RETURN Commit(b, status, field)
 END AppendText;
 
@@ -155,7 +165,7 @@ PROCEDURE AppendInt*(VAR b: B.Builder; value, base: INTEGER; style: Style): INTE
 VAR field: STRING; status: INTEGER;
 BEGIN
   field := "";
-  status := IntContent(value, base, style, field);
+  status := IntContent(value, base, style, B.Available(b), field);
   RETURN Commit(b, status, field)
 END AppendInt;
 
@@ -163,7 +173,7 @@ PROCEDURE AppendFixed*(VAR b: B.Builder; value: REAL; places: INTEGER; style: St
 VAR field: STRING; status: INTEGER;
 BEGIN
   field := "";
-  status := FixedContent(value, places, style, field);
+  status := FixedContent(value, places, style, B.Available(b), field);
   RETURN Commit(b, status, field)
 END AppendFixed;
 END Text.Fmt.

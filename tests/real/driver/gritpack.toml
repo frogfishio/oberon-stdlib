@@ -7,4 +7,4 @@ description = "Replays the Text.Real oracle corpus from a record file (test only
 files = ["src/**"]
 
 [dependencies]
-"@oberon/stdlib" = "=1.0.0-rc.3"
+"@oberon/stdlib" = "=1.0.0-rc.4"

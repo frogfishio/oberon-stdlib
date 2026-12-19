@@ -42,18 +42,31 @@ each heap-free addition in the client.
 ## Allocation refusal
 
 Check the result of every acquisition. Explicit `NEW` can return `NIL`.
-A refused `Arena.Open` returns `Arena.NoMemory` and leaves the handle unchanged.
+If storage is refused, `Arena.Open`, `Arena.OpenBounded` and `Arena.Mark` return
+`Arena.NoMemory` with the previous state and outputs intact.
 A refused path component returns `Path.NoMemory` and preserves the previous result.
 File and directory acquisitions return `IO.Failed` with the module's `NoMemory`
 reason. Check `IO.Files.Lines.FileReason` for a line reader. Close an existing
-walk after a failed descent. Implicit allocation failures can still trap.
+walk after a failed descent. A refused child allocation returns
+`Process.Children.Exhausted` before spawning. Implicit allocation failures can still trap.
 
-Rebuild libraries and clients together for compiler archive revision v5r4.
+Rebuild libraries and clients together for compiler archive revision v5r6.
+Use Gritpack 1.2.90 or later across a shared state directory. Isolate older
+tools in a separate store.
+
+## Migrating from RC3
+
+- Rebuild dependent archives for v5r6 and update the exact dependency and lock together. An RC3 lock continues to select RC3.
+- [Arena.Open](docs/Core.md#arena) now accepts caller-sized budgets and grows the owner index and mark storage. Choose Arena.OpenBounded to retain the old capacity, owner admission and nesting checks. Check Arena.NoMemory when opening or adding a mark.
+- [Text.Fmt](docs/Text.md#building-and-laying-out-output) builder calls accept widths above 4096. Enforce a separate application width policy if needed. Direct STRING calls retain MaxWidth.
+- [Line readers](docs/IO.md#iolines) keep the 4096-byte convenience budget. Use caller scratch for larger lines.
+- [File operations](docs/IO.md#iofiles) now include explicit positioning, sync and durable replacement. [Process.Children](docs/Platform.md#processchildren) adds checked child ownership and waiting.
 
 ## Install
 
 Use the Oberon compiler with built-in SYSTEM and Host modules and Gritpack
-1.2.87 with Taxis. Both examples use the same dependency. The first also
+1.2.90 with Taxis. This candidate is @oberon/stdlib 1.0.0-rc.4. Pin the exact version in a registry that carries it. An existing RC3 lock restores the earlier package.
+Both examples use the same dependency. The first also
 works with the public 0.1.0 release. The second requires a release containing
 IO.Files and IO.Console.
 
@@ -81,7 +94,7 @@ END Main.
 ```
 
 ```sh
-gritpack add @oberon/stdlib
+gritpack add @oberon/stdlib =1.0.0-rc.4
 gritpack verify
 oberon build . --heap none -o demo
 ./demo
@@ -142,6 +155,7 @@ not affect callers of the published 0.1.0 API.
 | [`IO.Transfer`](docs/Signatures.md#iotransfer) | One exact-transfer state machine (Begin, Resume, Next, Step, Finish, Cancel, Limit) shared by every provider. Resumable after WouldBlock with the unsent suffix kept. Heap-free. |
 | [`IO.Relay`](docs/Signatures.md#iorelay) | Bounded Copy, CopyN and Discard between caller-owned providers. Retains only coordinates. Heap-free. |
 | [`IO.Console`](docs/Signatures.md#ioconsole) | Print UTF-8, send diagnostics to stderr and transfer byte ranges. Scripted provider available. |
+| [`Process.Children`](docs/Signatures.md#processchildren) | Start a direct child with explicit arguments, wait with a timeout, signal and reap it. [Example](docs/Examples.md#run-and-collect-a-child) |
 | [`Process`](docs/Signatures.md#process) | User arguments, invocation name and environment lookup. Scripted provider available. |
 | [`Path`](docs/Signatures.md#path) | Clean, join, inspect and relativize POSIX and Windows paths on any host. |
 | [`IO.Directories`](docs/Signatures.md#iodirectories) | Create, ensure, check existence, inspect metadata, remove one empty directory, list and walk with limits. |
@@ -161,7 +175,7 @@ not affect callers of the published 0.1.0 API.
 | [`Text.Parse`](docs/Signatures.md#textparse) | Signed INTEGER in decimal or bases 2–36, and strict BOOLEAN parsing from CHAR arrays, exact byte arrays or selected byte fields. |
 | [`Text.Real`](docs/Signatures.md#textreal) | Binary64 REAL text: correctly rounded `ParseField` (and a streaming `Scanner`), shortest round-trip `FormatBytes` (`MaxBytes` 24) and exact `FixedBytes` (0–18 places). Heap-free, portable. Text.Parse statuses. |
 | [`Text.Unsigned`](docs/Signatures.md#textunsigned) | UINT64 in bases 2–36: `ParseField` and bounded `FormatBytes` (`MaxBytes` 64). Heap-free. Uses portable SYSTEM. |
-| [`Arena`](docs/Signatures.md#arena) | Bounded regions with checked handles and blocks, zeroed reservation (`Alloc`), `Fill`, overlap-safe `Copy`, nested `Mark`/`Rewind` scopes and reset. |
+| [`Arena`](docs/Signatures.md#arena) | Caller-sized regions with checked handles and blocks, zeroed reservation (`Alloc`), `Fill`, overlap-safe `Copy`, nested `Mark`/`Rewind` scopes and reset. |
 | [`Bits`](docs/Signatures.md#bits) | Bit operations on integer words. |
 | [`Bits.U64`](docs/Signatures.md#bitsu64) | Native unsigned 64-bit words: checked and modular arithmetic, bit-view conversions. Uses portable SYSTEM. |
 | [`Math`](docs/Signatures.md#math) | Checked integer arithmetic, real conversions and elementary functions. |
@@ -838,12 +852,22 @@ use `INTEGER`. Binary uses `UINT64` for the full unsigned 64-bit range.
 
 ## Current limits
 
-Use caller storage for bounded buffers. Process reads arguments and the environment. Child process execution is unavailable. File replacement offers atomic visibility on success. It does not promise crash durability. File size queries on open handles, seek, truncate, sync, removal and general rename remain outside this API.
+Use caller storage for bounded buffers. [Process.Children](docs/Platform.md#processchildren)
+manages direct children on Linux. The caller must collect each one with Wait.
+Process pools and job pipes belong in Workers.
+
+[File operations](docs/IO.md#iofiles) include open-file size, positioning,
+truncation, sync, entry removal and atomic rename. FinishReplace provides
+atomic visibility. Use FinishDurable to request file and parent directory
+sync. If the report says Published after a directory sync failure, the new
+file is visible and persistence is uncertain. Never retry publication on
+that signal. Directories.Remove accepts only an empty directory.
 
 ## Running the tests
 
-Every suite is `tests/<suite>/check.capt`, run by [Bosun](bosun.capt) with
-Captain build 1000 or later. `bosun check` compiles every suite and runs the
+Run these commands in a source checkout. The package omits the tests and
+`bosun.capt`. Each `tests/<suite>/check.capt` runs through Bosun with
+Captain build 1000 and Gritpack 1.2.90 or later for capture leases. `bosun check` compiles every suite and runs the
 fixture models; a suite's task builds and runs its native clients with both
 compilers:
 

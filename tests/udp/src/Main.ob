@@ -66,6 +66,7 @@ VAR data: ARRAY 65528 OF BYTE; socket: UDP.Socket; local, zero: IP.Endpoint;
     addr, copy: IP.Address; octets: IP.Octets; i: INTEGER;
 BEGIN
   Open(socket, "127.0.0.1", local);
+  (* Provider-only IPv4 limit *)
   ASSERT(UDP.SendTo(socket, local, data, 0, 65508) = UDP.TooLarge);
   IP.EndpointAddress(local, addr); ASSERT(IP.MakeEndpoint(addr, 0, zero));
   ASSERT(UDP.SendTo(socket, zero, data, 0, 1) = IO.InvalidRange);
@@ -76,6 +77,7 @@ BEGIN
   ASSERT(~IP.FromOctets(5, octets, copy)); ASSERT(IP.Equal(copy, addr));
   ASSERT(UDP.Close(socket) = IO.Ok);
   Open(socket, "::1", local);
+  (* Provider-only IPv6 limit *)
   ASSERT(UDP.SendTo(socket, local, data, 0, 65528) = UDP.TooLarge);
   ASSERT(UDP.Close(socket) = IO.Ok)
 END Limits;

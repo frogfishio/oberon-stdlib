@@ -7,4 +7,4 @@ description = "Heap-free UINT64 field parsing and bounded byte formatting in eve
 files = ["src/**"]
 
 [dependencies]
-"@oberon/stdlib" = "=1.0.0-rc.3"
+"@oberon/stdlib" = "=1.0.0-rc.4"

@@ -32,6 +32,46 @@ These calls use Process statuses. On Process.Ok the caller receives a retained S
 | `Process.ProgramName` | `Process.ProgramName(s)` | Invocation spelling when available. Do not assume an absolute executable path. |
 | `Process.Environment` | `Process.Environment("HOME", s)` | Missing differs from an empty value. Empty names, NUL and equals signs give InvalidName. |
 
+## Process.Children
+
+Import `P := Process.Children`. Use a hosted heap on Linux. See the
+[runnable example](Examples.md#run-and-collect-a-child) and [signatures](Signatures.md#processchildren).
+
+Give Start an executable path and a count of arguments. The path becomes
+argument zero. Only the first `n` entries of `args` follow it. A relative path
+resolves in the current directory. There is no PATH lookup or shell expansion.
+Start inherits the standard streams and gives the child an **empty environment**.
+Use StartWith to choose the streams and pass explicit environment entries.
+The environment count must fit the array. Empty names, duplicate names and
+embedded NUL are invalid.
+
+**One successful start requires one successful Wait.** A copied Child aliases
+the same registry entry. Active reports ownership even if the child has exited.
+Wait with a zero timeout polls. Pending leaves the child and previous outcome
+intact. Retain the handle after any unsuccessful wait, including after a stop
+request. Only Wait returning Ok collects the child and retires every copy.
+An abandoned child can retain an OS handle, a zombie and one registry record.
+Lookup scans the live children.
+
+| Operation | Example | Contract |
+|---|---|---|
+| `Process.Children.Start` | `P.Start(c, path, args, n)` | Ok creates one owned child. Busy preserves a live child. Bad counts, empty paths and embedded NUL give Invalid. |
+| `Process.Children.StartWith` | `P.StartWith(c, path, args, n, env, m, setup)` | Supply m distinct NAME=value entries. Empty values and additional equals signs are valid. Set input, output and error to Inherit (default) or Discard. |
+| `Process.Children.Active` | `P.Active(c)` | TRUE until collection, even after exit. |
+| `Process.Children.Wait` | `P.Wait(c, ms, result)` | Zero polls. Accept through Time.MaxWaitMillis. Pending or failure preserves the outcome. Inactive covers zero, collected and stale owners. |
+| `Process.Children.Terminate` | `P.Terminate(c)` | Request SIGTERM on Linux. A child can ignore it. |
+| `Process.Children.Kill` | `P.Kill(c)` | Request SIGKILL on Linux. Neither stop request reaps or affects grandchildren. |
+| `Process.Children.Kind` | `P.Kind(result)` | None before collection, then Exited, Signalled or Unknown. |
+| `Process.Children.Code` | `P.Code(result)` | Linux exit byte or signal number. None and Unknown give −1. |
+| `Process.Children.Succeeded` | `P.Succeeded(result)` | TRUE only for Exited with code zero. |
+
+Check the launch status before inspecting the outcome. Busy preserves the
+existing owner. Missing, Denied, Unexecutable, TooLarge, Exhausted, Unsupported
+and Failed create no new child. A refused explicit allocation returns Exhausted
+before spawning. An implicit allocation can still trap. A successful launch
+can end with exit code 127. If Linux has already discarded the exit status,
+Wait returns Ok with Unknown. Only Succeeded confirms a normal zero exit.
+
 ## Time
 
 Duration holds nonnegative nanoseconds. Timestamp holds signed Unix nanoseconds. Use Instant values from a single monotonic timeline for deadlines. Boolean calls preserve outputs on FALSE. The clock is a caller-owned value. A copy of a simulated clock advances independently.

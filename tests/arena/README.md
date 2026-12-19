@@ -26,7 +26,8 @@ All positions are zero-based byte offsets. Counts and query results are INTEGER.
 
 | Call | Behavior |
 |---|---|
-| `Open(VAR h, capacity)` | Acquire a fresh owner and backing for 0 through `MaxBytes` bytes. A live owner returns `Busy`. Other failures are `InvalidCapacity`, `IdentityExhausted`, and `NoSlots`, checked in that order. Failure leaves h unchanged. |
+| Open(VAR h, capacity) | Reserve the full byte budget. Busy, InvalidCapacity, IdentityExhausted and NoMemory leave h unchanged. |
+| OpenBounded(VAR h, capacity) | As Open with the original MaxBytes, MaxOpen and MaxMarks budgets. Check NoSlots after identity exhaustion and before allocating. |
 | `Used(h)`, `Capacity(h)` | Current retained payload and configured budget. Both return -1 for an inactive handle. |
 | `Keep(VAR h, src, start, count, VAR b)` | Copy an array range into a fresh block. Check the owner, input range and remaining payload before writing. `InvalidRange` and `Full` leave both the previous block variable and all retained storage unchanged. Retry with a valid range or copy out retained data before resetting. |
 | `Length(h, b)` | Block length in bytes or -1 for inactive, expired, foreign or uninitialized inputs. |
@@ -45,11 +46,11 @@ An inactive owner returns `Closed` for every status operation. CopyOut, Write, F
 
 One logical owner must release each successful open. Assigning a handle shares the current position, budget and epoch. Release through any alias retires all aliases. Reopening one variable gives that variable alone a new identity. Assigning a block copies its private identity and coordinates. It cannot pin storage. Neither assignment nor scope exit closes an arena. Do not overwrite the only owner while active.
 
-A fixed module table supports `MaxOpen` (128) live owners per instance. Open scans that table and reserves a control record with 256 page references and enough 4,096-byte pages for the requested capacity, up to `MaxBytes` (1,048,576). The final page's unused tail cannot be allocated. The outer heap also pays for metadata, alignment and record tracking. Exhaustion of the process heap during NEW is a language trap. The recoverable `Full` result concerns only the caller's inner byte budget.
+Open reserves one owner and one page record per 4096 bytes rounded up. The final page tail is inaccessible. Owner records link into an index keyed by live identity. Page records double as directory nodes. Mark stores 16 levels inline, then adds chunks of 16 as needed. OpenBounded opts into the original budgets. Every owner counts toward admission for OpenBounded. The outer heap pays for metadata, alignment and record tracking. Explicit allocation refusal returns NoMemory. Full refers to the caller’s payload budget.
 
-Each Keep uses no arena-side metadata beyond the existing used counter. A caller-owned Block holds five INTEGER fields, including identity, scope level and generation. Mark and Rewind (src/Arena/Mark.ob, suite arena-mark) open and retire nested scopes; see ARENA.md. Empty blocks consume no payload or arena-side allocation. Copying costs O(count). Lookup and Reset are O(1), and Release is linear in allocated pages. Reset and Release do not guarantee secure erasure. Only bytes belong here. Keep host handles and separately owned resources outside the arena.
+Each Keep uses no arena-side metadata beyond the existing used counter. A caller-owned Block holds five INTEGER fields, including identity, scope level and generation. Mark and Rewind (src/Arena/Mark.ob, suite arena-mark) open and retire nested scopes; see ARENA.md. Empty blocks consume no payload or arena-side allocation. Owner lookup consumes at most 58 edges. Reset changes the root generation and counters. Copy work includes one logarithmic lookup per page span per side. Release walks all pages and mark chunks. Reset and Release do not guarantee secure erasure. Only bytes belong here. Keep host handles and separately owned resources outside the arena.
 
-Open identities are monotonic and never recycled. Reset advances an epoch independent of the owner identity. Neither counter wraps. Queries verify the live owner through the table before accessing its state. The API assumes the current single-threaded execution model. Serialize access to each module instance, including its shared slot table. Keep the owner alive through any outstanding work.
+Open identities are monotonic and never recycled. Reset advances an epoch independent of the owner identity. Neither counter wraps. Queries verify the live owner through the table before accessing its state. The API assumes the current single-threaded execution model. Serialize access to each module instance, including its shared owner index. Keep the owner alive through any outstanding work.
 
 ## Native evidence
 
@@ -65,7 +66,7 @@ Each step reports the compiler's SHA-256 and builds a disposable Gritpack worksp
 - M24–M25 use a temporary module copy with one slot and two possible identities. An 8 KiB process heap forces storage reuse. Tests reject stale aliases and blocks after reopening, verify failed Reset preserves access, and refuse further opens without wraparound.
 - M26 copies bytes and decodes a managed STRING that survives Reset, Release and overwriting the copy.
 - M27 retains 100,000 empty ranges under a zero-byte limit. The original empty block remains valid until release.
-- Additional cases fill the owner table, open the maximum byte budget and read and write across page boundaries.
+- Additional cases exercise 513 live owners, 513 nested marks, budgets around 1 MiB and a 4 MiB + 3 byte request across page boundaries.
 - A1–A10 cover Available, zeroed Alloc over fresh and dirty pages, Fill, overlapping Copy in both directions and every refusal. See the [acceptance cases](../../../oberon-ecosystem/specifications/ARENA-TESTS.md).
 - A 400-operation replay, generated from seeded samples (seed reported), checked against an independent model of the contract and compiled as Model.ob.
 - `frame/Main.ob` reserves, initializes and fills a reply frame (F1–F4).

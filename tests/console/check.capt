@@ -290,6 +290,7 @@ platform workspace: Suite::Workspace -> Result[Text] [
   ;; Arguments, one of them not UTF-8, and exactly this environment.
   bad := try Octets fromHex: "ff".
   environment := #( (variable name: "Δ" value: (Octets fromUtf8: "a=b\nc")),
+    (variable name: "INVALID_UTF8" value: bad),
     (variable name: "MODE" value: (Octets fromUtf8: "UPPER")),
     (variable name: "Mode" value: (Octets fromUtf8: "mixed")) ).
   o := child workspace: workspace program: program args: #( "arguments", "", "café 🙂" )

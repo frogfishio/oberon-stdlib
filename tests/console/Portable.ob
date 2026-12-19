@@ -15,6 +15,8 @@ BEGIN
     ASSERT((P.Argument(3,value) = P.Unrepresentable) & (value = "café 🙂"));
     ASSERT((P.Argument(4,value) = P.Ok) & (value = "-x"));
     ASSERT((P.Environment("Δ",value) = P.Ok) & (value = "a=b\nc"));
+    ASSERT(P.Environment("INVALID_UTF8",value) = P.Unrepresentable);
+    ASSERT(value = "a=b\nc"); ASSERT(P.ArgumentCount() = 5);
     ASSERT((P.Environment("MODE",value) = P.Ok) & (value = "UPPER"));
     ASSERT((P.Environment("Mode",value) = P.Ok) & (value = "mixed"))
   ELSIF mode = "dump" THEN

@@ -15,11 +15,47 @@ BEGIN
   ASSERT(C.Succeeded(outcome)); ASSERT(~C.Active(child))
 END ChildRefusal;
 
+PROCEDURE GrowthRefusal;
+VAR owners: ARRAY A.MaxOpen OF A.Handle; h: A.Handle; b: A.Block;
+    m, out: A.Marker; n: INTEGER; data: ARRAY 1 OF BYTE;
+BEGIN
+  FOR n := 0 TO LEN(owners) - 1 DO ASSERT(A.Open(owners[n], 0) = A.Ok) END;
+  Refusal.On(1); ASSERT(A.Open(h, 1) = A.NoMemory);
+  ASSERT(A.Capacity(h) = -1);
+  (* Fail the last of 257 page requests, after the owner and 256 pages. *)
+  Refusal.On(258); ASSERT(A.Open(h, A.MaxBytes + 1) = A.NoMemory);
+  ASSERT(A.Capacity(h) = -1);
+  ASSERT(A.Open(h, A.MaxBytes + 1) = A.Ok);
+  FOR n := 0 TO LEN(owners) - 1 DO
+    ASSERT(A.Capacity(owners[n]) = 0); ASSERT(A.Release(owners[n]) = A.Ok)
+  END;
+  FOR n := 1 TO 64 DO
+    ASSERT(A.Mark(h, m) = A.Ok);
+    IF n MOD 16 = 0 THEN
+      ASSERT(A.Alloc(h, 1, b) = A.Ok); ASSERT(A.Fill(h, b, 0, 1, 42) = A.Ok);
+      out := m; Refusal.On(1);
+      ASSERT(A.Mark(h, out) = A.NoMemory);
+      ASSERT(A.Used(h) = 1);
+      ASSERT(A.CopyOut(h, b, 0, 1, data, 0) = A.Ok); ASSERT(data[0] = 42);
+      ASSERT(A.Rewind(h, out) = A.Ok); ASSERT(A.Used(h) = 0);
+      ASSERT(A.Mark(h, m) = A.Ok)
+    END
+  END;
+  ASSERT(A.Mark(h, m) = A.Ok);
+  ASSERT(A.Reset(h) = A.Ok);
+  Refusal.On(1);
+  FOR n := 1 TO 65 DO ASSERT(A.Mark(h, out) = A.Ok) END;
+  ASSERT(A.Rewind(h, m) = A.InvalidMark);
+  ASSERT(A.Release(h) = A.Ok);
+  ASSERT(A.Open(h, 0) = A.NoMemory)
+END GrowthRefusal;
+
 PROCEDURE main*(): INTEGER;
 VAR h, live: A.Handle; block: A.Block; n: INTEGER; s: STRING;
     f: F.File; reader: L.Reader; ticket: F.Replacement; report: F.Report;
     c: D.Cursor; entry: D.Entry; limits: D.Limits;
 BEGIN
+  GrowthRefusal;
   ASSERT(A.Open(live, 1) = A.Ok);
   ASSERT(A.Alloc(live, 1, block) = A.Ok);
   FOR n := 1 TO 4 DO

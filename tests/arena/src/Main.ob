@@ -87,12 +87,27 @@ BEGIN
 END Retain;
 
 PROCEDURE Limits;
-VAR handles: ARRAY A.MaxOpen OF A.Handle; h: A.Handle; i: INTEGER;
+VAR handles: ARRAY 513 OF A.Handle; h, stale: A.Handle; i: INTEGER;
     empty, first: A.Block; src: ARRAY 1 OF BYTE;
 BEGIN
-  FOR i := 0 TO A.MaxOpen - 1 DO ASSERT(A.Open(handles[i], 0) = A.Ok) END;
-  ASSERT(A.Open(h, 0) = A.NoSlots);
-  FOR i := 0 TO A.MaxOpen - 1 DO ASSERT(A.Release(handles[i]) = A.Ok) END;
+  ASSERT(A.OpenBounded(h, A.MaxBytes + 1) = A.InvalidCapacity);
+  FOR i := 0 TO LEN(handles) - 1 DO
+    IF i = A.MaxOpen - 1 THEN ASSERT(A.OpenBounded(handles[i], 0) = A.Ok)
+    ELSE ASSERT(A.Open(handles[i], 0) = A.Ok) END;
+    IF i >= A.MaxOpen - 1 THEN ASSERT(A.OpenBounded(h, 0) = A.NoSlots) END
+  END;
+  stale := handles[0]; ASSERT(A.Alloc(stale, 0, first) = A.Ok);
+  ASSERT(A.Release(handles[0]) = A.Ok);
+  (* Cycle through every root while other owners still share its descendants. *)
+  FOR i := 1 TO 32 DO
+    ASSERT(A.Open(handles[0], 0) = A.Ok);
+    ASSERT(A.Release(stale) = A.Closed); ASSERT(A.Length(handles[0], first) = -1);
+    IF i < 32 THEN ASSERT(A.Release(handles[0]) = A.Ok) END
+  END;
+  FOR i := 0 TO LEN(handles) - 1 DO
+    ASSERT(A.Capacity(handles[i]) = 0); ASSERT(A.Release(handles[i]) = A.Ok)
+  END;
+  ASSERT(A.OpenBounded(h, A.MaxBytes) = A.Ok); ASSERT(A.Release(h) = A.Ok);
   (* M27 *)
   ASSERT(A.Open(h, 0) = A.Ok); ASSERT(A.Keep(h, src, 0, 0, first) = A.Ok);
   FOR i := 1 TO 100000 DO ASSERT(A.Keep(h, src, 1, 0, empty) = A.Ok) END;
@@ -303,7 +318,30 @@ BEGIN
   ASSERT(A.Release(h) = A.Ok)
 END Full;
 
+PROCEDURE Large(n: INTEGER);
+VAR h: A.Handle; b, old: A.Block; one: ARRAY 1 OF BYTE; i: INTEGER;
+BEGIN
+  ASSERT(A.Open(h, n) = A.Ok); ASSERT(A.Capacity(h) = n);
+  ASSERT(A.Alloc(h, n, b) = A.Ok); ASSERT((A.Used(h) = n) & (A.Available(h) = 0));
+  FOR i := 0 TO (n - 1) DIV 4096 DO
+    ASSERT(A.Fill(h, b, i * 4096, 1, i MOD 251) = A.Ok)
+  END;
+  FOR i := 0 TO (n - 1) DIV 4096 DO
+    ASSERT(A.CopyOut(h, b, i * 4096, 1, one, 0) = A.Ok); ASSERT(one[0] = i MOD 251)
+  END;
+  ASSERT(A.Fill(h, b, n - 2, 2, 42) = A.Ok);
+  ASSERT(A.Copy(h, b, n - 2, 2, b, 0) = A.Ok);
+  ASSERT(A.CopyOut(h, b, 1, 1, one, 0) = A.Ok); ASSERT(one[0] = 42);
+  old := b; ASSERT(A.Alloc(h, 1, b) = A.Full); ASSERT(A.Length(h, b) = n);
+  ASSERT(A.Reset(h) = A.Ok); ASSERT(A.Alloc(h, n, b) = A.Ok);
+  ASSERT(A.Length(h, old) = -1);
+  ASSERT(A.CopyOut(h, b, n - 1, 1, one, 0) = A.Ok); ASSERT(one[0] = 0);
+  ASSERT(A.Release(h) = A.Ok)
+END Large;
+
 PROCEDURE main(): INTEGER;
-BEGIN Ranges; Retain; Limits; Pages; Reserve; Fills; Copies; Full; Model
+BEGIN Ranges; Retain; Limits; Pages; Reserve; Fills; Copies; Full;
+  Large(A.MaxBytes - 1); Large(A.MaxBytes); Large(A.MaxBytes + 1);
+  Large(4 * A.MaxBytes + 3); Model
 RETURN 0 END main;
 END Main.

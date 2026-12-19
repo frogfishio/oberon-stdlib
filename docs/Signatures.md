@@ -25,6 +25,7 @@ Arena.Keep(VAR h: Handle; src: ARRAY OF BYTE; start, count: INTEGER; VAR b: Bloc
 Arena.Length(h: Handle; b: Block): INTEGER
 Arena.Mark(VAR h: Handle; VAR m: Marker): INTEGER
 Arena.Open(VAR h: Handle; capacity: INTEGER): INTEGER
+Arena.OpenBounded(VAR h: Handle; capacity: INTEGER): INTEGER
 Arena.Release(VAR h: Handle): INTEGER
 Arena.Reset(VAR h: Handle): INTEGER
 Arena.Rewind(VAR h: Handle; m: Marker): INTEGER
@@ -584,6 +585,28 @@ Process.Argument(index: INTEGER; VAR value: STRING): INTEGER
 Process.ArgumentCount(): INTEGER
 Process.Environment(name: STRING; VAR value: STRING): INTEGER
 Process.ProgramName(VAR value: STRING): INTEGER
+```
+
+## Process.Children
+
+[Examples and contracts](Platform.md#processchildren) · [All modules](../README.md#modules)
+
+- `Child` — `opaque record`
+- `Outcome` — `opaque record`
+- `Setup` — `input, output, error: INTEGER`
+
+Constants include `Busy`, `Denied`, `Discard`, `Exhausted`, `Exited`, `Failed`, `Inactive`, `Inherit`, `Invalid`, `Missing`, `None`, `Ok`, `Pending`, `Signalled`, `TooLarge`, `Unexecutable`, `Unknown`, `Unsupported`.
+
+```oberon
+Process.Children.Active(VAR child: Child): BOOLEAN
+Process.Children.Code(outcome: Outcome): INTEGER
+Process.Children.Kill(VAR child: Child): INTEGER
+Process.Children.Kind(outcome: Outcome): INTEGER
+Process.Children.Start(VAR child: Child; program: STRING; args: ARRAY OF STRING; count: INTEGER): INTEGER
+Process.Children.StartWith(VAR child: Child; program: STRING; args: ARRAY OF STRING; count: INTEGER; env: ARRAY OF STRING; variables: INTEGER; setup: Setup): INTEGER
+Process.Children.Succeeded(outcome: Outcome): BOOLEAN
+Process.Children.Terminate(VAR child: Child): INTEGER
+Process.Children.Wait(VAR child: Child; timeoutMillis: INTEGER; VAR outcome: Outcome): INTEGER
 ```
 
 ## Random

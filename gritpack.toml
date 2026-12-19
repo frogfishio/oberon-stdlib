@@ -1,6 +1,6 @@
 [package]
 name = "@oberon/stdlib"
-version = "1.0.0-rc.3"
+version = "1.0.0-rc.4"
 dialect = "oberon/07z"
 encoding = "source/utf8"
 description = "The Oberon-07z standard library: bytes, memory, text, numbers, streams, files, clocks and networking."

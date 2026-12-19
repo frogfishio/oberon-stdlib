@@ -91,9 +91,8 @@ BEGIN
   END
 END Ok;
 
-(* An argument error: reported before any capacity check, with room and with
-   a full builder; nothing changes. *)
-PROCEDURE Fails*(c: Case; style: F.Style; status: INTEGER);
+(* Matrix refusals for direct output and two builder budgets. *)
+PROCEDURE Fails*(c: Case; style: F.Style; status, appendStatus: INTEGER);
 VAR result, snap: STRING; b: B.Builder; copy: F.Style;
 BEGIN
   INC(count);
@@ -101,9 +100,9 @@ BEGIN
   ASSERT(Field(c, style, result) = status);
   ASSERT(result = "keep"); ASSERT(SameStyle(copy, style));
   Seeded(b, 64, snap);
-  ASSERT(Append(b, c, style) = status); Unchanged(b, snap, 64);
+  ASSERT(Append(b, c, style) = appendStatus); Unchanged(b, snap, 64);
   Seeded(b, 0, snap);
-  ASSERT(Append(b, c, style) = status); Unchanged(b, snap, 0)
+  ASSERT(Append(b, c, style) = appendStatus); Unchanged(b, snap, 0)
 END Fails;
 
 PROCEDURE SetText*(VAR c: Case; s: STRING);

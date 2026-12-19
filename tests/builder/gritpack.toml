@@ -7,4 +7,4 @@ description = "Text.Builder capacity, rollback, growth and lifetime checks."
 files = ["src/**"]
 
 [dependencies]
-"@oberon/stdlib" = "=1.0.0-rc.3"
+"@oberon/stdlib" = "=1.0.0-rc.4"

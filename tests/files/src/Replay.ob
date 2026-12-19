@@ -4,10 +4,11 @@ IMPORT L := IO.Files.Lines, Text;
 (* The harness compiles this loop a second time with IO.Memory.Lines.
    Only the concrete reader type and its setup and cleanup change. *)
 PROCEDURE Check*(VAR r: L.Reader; fixture: INTEGER);
-VAR value, old, x, y: STRING; i, status, at: INTEGER; ready: BOOLEAN;
+VAR value, old, x, y, saved, short: STRING; i, status, at: INTEGER; ready: BOOLEAN;
 BEGIN
   x := "x"; y := "y";
   FOR i := 1 TO 12 DO x := x + x; y := y + y END;
+  ASSERT(Text.Substr(x, 0, 4095, short));
   value := "keep"; i := 0;
   REPEAT
     old := value; ready := L.NextText(r, value);
@@ -16,7 +17,9 @@ BEGIN
     IF ~ready THEN ASSERT(value = old) END;
     IF status # L.End THEN
       INC(i); ASSERT(L.Number(r) = i);
-      IF (fixture = 15) & (i <= 2) THEN
+      IF (fixture = 12) & (i = 3) THEN
+        ASSERT((status = L.TooLong) & (at = 4096) & (value = x))
+      ELSIF (fixture = 15) & (i <= 2) THEN
         ASSERT((status = L.InvalidUTF8) & (at = 2 - i))
       ELSIF (fixture = 18) & (i = 2) THEN
         ASSERT((status = L.TooLong) & (at = 4096))
@@ -27,7 +30,10 @@ BEGIN
         IF fixture = 2 THEN
           IF i = 1 THEN ASSERT(value = "name=café") ELSE ASSERT(value = "port=443") END
         ELSIF fixture = 12 THEN
-          IF i = 1 THEN ASSERT(value = x) ELSE ASSERT(value = y) END
+          IF i = 1 THEN ASSERT(value = short); saved := value
+          ELSIF i = 2 THEN ASSERT(value = x)
+          ELSE ASSERT((i = 4) & (value = y) & (saved = short))
+          END
         ELSIF fixture = 15 THEN ASSERT(value = "z")
         ELSE
           IF i = 1 THEN ASSERT(value = "a") ELSE ASSERT(value = "b") END
@@ -36,7 +42,7 @@ BEGIN
     END
   UNTIL status = L.End;
   ASSERT((L.Number(r) = i) & (at = -1));
-  IF fixture = 18 THEN ASSERT(i = 4)
+  IF (fixture = 18) OR (fixture = 12) THEN ASSERT(i = 4)
   ELSIF fixture = 15 THEN ASSERT(i = 3)
   ELSE ASSERT(i = 2)
   END
