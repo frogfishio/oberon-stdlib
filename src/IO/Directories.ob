@@ -4,7 +4,8 @@ IMPORT IO, H := Host.Directories;
 CONST None* = 0; InvalidPath* = 1; InvalidLimit* = 2; Missing* = 3; Exists* = 4;
       Denied* = 5; NotDirectory* = 6; LinkRefused* = 7; Busy* = 8; Inactive* = 9;
       TooLarge* = 10; UnrepresentableName* = 11; Unsupported* = 12; HostError* = 13;
-      EntryLimit* = 14; PathLimit* = 15; NoMemory* = 16;
+      EntryLimit* = 14; PathLimit* = 15; NoMemory* = 16; NotEmpty* = 17;
+      HostNotEmpty = 16; (* Host.Directories.Remove reports a nonempty directory as 16. *)
       Regular* = 1; Directory* = 2; Link* = 3; Other* = 4;
       Maximum = 9223372036854775807;
 
@@ -13,7 +14,9 @@ TYPE Info* = RECORD kind*: INTEGER; hasSize*: BOOLEAN; size*: INTEGER END;
      Entry* = RECORD name*, relative*: STRING; kind*, depth*: INTEGER END;
      Cursor* = RECORD id, status, reason: INTEGER END;
 
-PROCEDURE Valid(path: STRING; creating: BOOLEAN): BOOLEAN;
+(* A named path also needs a final entry other than "." or "..", and no
+   trailing separator. *)
+PROCEDURE Valid(path: STRING; named: BOOLEAN): BOOLEAN;
 VAR i, first: INTEGER; ok: BOOLEAN;
 BEGIN
   first := 0; ok := LEN(path) > 0;
@@ -21,7 +24,7 @@ BEGIN
     IF path[i] = 0X THEN ok := FALSE END;
     IF H.IsSeparator(path[i]) THEN first := i + 1 END
   END;
-  IF ok & creating THEN
+  IF ok & named THEN
     ok := first < LEN(path);
     IF ok & (path[first] = ".") THEN
       ok := (LEN(path) - first > 2) OR ((LEN(path) - first = 2) & (path[first+1] # "."))
@@ -79,4 +82,21 @@ BEGIN
   END;
   RETURN Result(why)
 END Ensure;
+
+(* Remove one empty directory with a single host removal. Never recursive:
+   a directory with entries gives NotEmpty and is left intact. A final link
+   is refused with LinkRefused and never followed, and a final non-directory
+   gives NotDirectory. Missing, Denied and Busy pass through; a host value
+   outside the directory reasons gives HostError. *)
+PROCEDURE Remove*(path: STRING; VAR why: INTEGER): INTEGER;
+BEGIN
+  IF Valid(path, TRUE) THEN
+    why := H.Remove(path);
+    IF why = HostNotEmpty THEN why := NotEmpty
+    ELSIF (why < None) OR (why > HostError) THEN why := HostError
+    END
+  ELSE why := InvalidPath
+  END;
+  RETURN Result(why)
+END Remove;
 END IO.Directories.

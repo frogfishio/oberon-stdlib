@@ -1,0 +1,153 @@
+MODULE IO.Files;
+IMPORT IO, H := Host.Files;
+
+(* Management operations (FILES-OPERATIONS.md, B1 to B6). Each call makes
+   at most one host call, after local validation, and returns IO.Ok or
+   IO.Failed with a reason. Nothing is emulated: there is no seek built from
+   reopening, no existence check before a rename, no copy fallback and no
+   recursive removal. *)
+
+PROCEDURE Verdict(reason: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF reason = None THEN status := IO.Ok ELSE status := IO.Failed END;
+  RETURN status
+END Verdict;
+
+(* Handle operations start like a transfer: an inactive or stale File
+   returns IO.Closed with Inactive and makes no host call. A stale variable
+   is detached, so its identity never reaches the File that now owns its
+   native slot. A live File's shared Reason is reset. These are not
+   transfers: a latched terminal state does not refuse them. *)
+PROCEDURE Live(VAR f: File; p: Entry): BOOLEAN;
+BEGIN
+  IF p # NIL THEN p.reason := None ELSE f.id := 0; f.reason := Inactive END;
+  RETURN p # NIL
+END Live;
+
+PROCEDURE Settle(p: Entry; reason: INTEGER): INTEGER;
+BEGIN p.reason := reason; RETURN Verdict(reason) END Settle;
+
+(* B1. The current size of the open regular file in bytes, from the open
+   descriptor (fstat), not from the name. bytes changes only on IO.Ok. Size
+   is a hint: another writer can change it at once, so ReadAll keeps
+   deciding from transfers. It makes no change to Position. Failures:
+   Unsupported for a file that is not regular, TooLarge, Other. *)
+PROCEDURE Size*(VAR f: File; VAR bytes: INTEGER): INTEGER;
+VAR p: Entry; n, status: INTEGER;
+BEGIN
+  p := Lookup(f); status := IO.Closed;
+  IF Live(f, p) THEN
+    n := 0; status := Settle(p, Why(H.Size(p.handle, n)));
+    IF status = IO.Ok THEN
+      IF n >= 0 THEN bytes := n ELSE status := Settle(p, Other) END
+    END
+  END;
+  RETURN status
+END Size;
+
+(* B2. Move the next transfer to the absolute byte offset (lseek SEEK_SET).
+   An offset past the end is allowed: a read there reports IO.End and a
+   write leaves a hole. Success sets Position to offset, even after a
+   provider error had made it unknown, and clears a latched IO.End so the
+   reader can read again. Any other latched failure stays. Failures:
+   InvalidLimit for a negative offset and WrongMode on an append handle,
+   both before the host is called, then TooLarge or Other. A failure keeps
+   the offset and Position. *)
+PROCEDURE Seek*(VAR f: File; offset: INTEGER): INTEGER;
+VAR p: Entry; status: INTEGER;
+BEGIN
+  p := Lookup(f); status := IO.Closed;
+  IF Live(f, p) THEN
+    IF offset < 0 THEN status := Settle(p, InvalidLimit)
+    ELSIF p.appending THEN status := Settle(p, WrongMode)
+    ELSE
+      status := Settle(p, Why(H.Seek(p.handle, offset)));
+      IF status = IO.Ok THEN
+        p.position := offset; p.positioned := TRUE;
+        IF p.terminal = IO.End THEN p.terminal := IO.Ok; p.cause := None END
+      END
+    END
+  END;
+  RETURN status
+END Seek;
+
+(* B3. Cut or extend the open file to length bytes (ftruncate). Extension
+   reads as zero bytes. The offset and Position do not move. Needs a writer
+   that is not an append handle. On a staged writer it requires a fresh Sync
+   before a durable finish. A host failure prevents either finish from publishing.
+   Local refusals leave the stage unchanged. Failures: InvalidLimit for a negative length and
+   WrongMode, both before the host is called, then Denied, StorageFull,
+   TooLarge or Other. *)
+PROCEDURE Truncate*(VAR f: File; length: INTEGER): INTEGER;
+VAR p: Entry; status: INTEGER;
+BEGIN
+  p := Lookup(f); status := IO.Closed;
+  IF Live(f, p) THEN
+    IF length < 0 THEN status := Settle(p, InvalidLimit)
+    ELSIF ~p.writable OR p.appending THEN status := Settle(p, WrongMode)
+    ELSE
+      IF p.staged # NIL THEN p.staged.synced := FALSE END;
+      status := Settle(p, Why(H.Truncate(p.handle, length)));
+      RememberFailure(p, status)
+    END
+  END;
+  RETURN status
+END Truncate;
+
+(* B4. Flush the written data of the open file to stable storage (fsync).
+   Needs a writer, append handles included: WrongMode for a reader before the
+   host is called. A failure leaves durability unknown and is never retried
+   as success. Failures: StorageFull, Unsupported when the filesystem has no
+   durable sync, Other. On a staged writer a success lets FinishDurable
+   publish without another sync, until the next write or Truncate. The first
+   failed Sync of a staged writer prevents its durable publication for good,
+   even if a later Sync succeeds. *)
+PROCEDURE Sync*(VAR f: File): INTEGER;
+VAR p: Entry; reason, status: INTEGER;
+BEGIN
+  p := Lookup(f); status := IO.Closed;
+  IF Live(f, p) THEN
+    IF ~p.writable THEN status := Settle(p, WrongMode)
+    ELSE
+      reason := Why(H.Sync(p.handle));
+      IF p.staged # NIL THEN
+        IF reason = None THEN p.staged.synced := TRUE
+        ELSIF p.staged.syncReason = None THEN p.staged.syncReason := reason
+        END
+      END;
+      status := Settle(p, reason)
+    END
+  END;
+  RETURN status
+END Sync;
+
+(* B5. Remove one directory entry (unlinkat). A final symbolic link is
+   removed itself and its target is untouched. Directories are refused, so
+   nothing is ever removed recursively. why is None on IO.Ok. Failures:
+   InvalidPath (empty, NUL, a trailing separator or a final . or ..),
+   Missing, Denied, IsDirectory, Other. *)
+PROCEDURE Remove*(path: STRING; VAR why: INTEGER): INTEGER;
+BEGIN
+  IF ValidPath(path) THEN why := Why(H.Remove(path)) ELSE why := InvalidPath END;
+  RETURN Verdict(why)
+END Remove;
+
+(* B6. Rename from to to in one atomic host operation (renameat2). Final
+   links on either side are moved or replaced as entries and never followed.
+   With replace an existing destination is replaced atomically. Without it
+   the kernel refuses an existing destination with Exists (RENAME_NOREPLACE).
+   Where the kernel or filesystem cannot promise that, the result is
+   Unsupported: the module never checks for existence first. CrossDevice
+   means the two names are on different filesystems. Nothing was moved, and
+   a copy is left to the caller. why is None on IO.Ok. Failures:
+   InvalidPath, Missing, Exists, Denied, IsDirectory, CrossDevice,
+   Unsupported, Other. *)
+PROCEDURE Rename*(from, to: STRING; replace: BOOLEAN; VAR why: INTEGER): INTEGER;
+BEGIN
+  IF ValidPath(from) & ValidPath(to) THEN why := Why(H.Rename(from, to, replace))
+  ELSE why := InvalidPath
+  END;
+  RETURN Verdict(why)
+END Rename;
+END IO.Files.

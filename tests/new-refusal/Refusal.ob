@@ -1,5 +1,9 @@
 MODULE Refusal;
-VAR remaining: INTEGER;
+VAR remaining, spawns: INTEGER;
+PROCEDURE BeforeSpawn*;
+BEGIN INC(spawns) END BeforeSpawn;
+PROCEDURE Spawns*(): INTEGER;
+RETURN spawns END Spawns;
 PROCEDURE On*(n: INTEGER);
 BEGIN remaining := n END On;
 PROCEDURE Now*(): BOOLEAN;

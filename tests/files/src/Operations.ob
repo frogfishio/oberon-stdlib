@@ -1,0 +1,276 @@
+MODULE Main;
+IMPORT IO, F := IO.Files, Bytes, Text;
+
+(* Portable management operations (FILES-OPERATIONS.md B1 to B6) against
+   real Linux semantics, in both the fixture and the compiler's profile.
+   check.capt prepares fixtures/ops: dir/inner ("in"), keep ("keep"),
+   link -> keep, dangling -> nowhere, hop -> keep, over -> keep and
+   sealed/file ("s") with sealed at mode 0500. It checks the final tree:
+   dir/inner, keep, sealed/file, resized, sought, cut, synced, durable,
+   durable-empty, the link hopped -> keep and the regular file over. *)
+
+PROCEDURE Put(VAR f: F.File; value: STRING);
+VAR data: ARRAY 16 OF BYTE; bytes: BYTES; part: Bytes.Range; i, n: INTEGER;
+BEGIN
+  bytes := Text.Encode(value);
+  FOR i := 0 TO LEN(bytes) - 1 DO data[i] := bytes[i] END;
+  part.start := 0; part.count := LEN(bytes);
+  ASSERT((F.WriteAllRange(f, data, part, n) = IO.Ok) & (n = LEN(bytes)))
+END Put;
+
+PROCEDURE Make(path, value: STRING);
+VAR f: F.File;
+BEGIN
+  ASSERT(F.Create(f, path) = IO.Ok); Put(f, value); ASSERT(F.Close(f) = IO.Ok)
+END Make;
+
+PROCEDURE Absent(path: STRING);
+VAR f: F.File;
+BEGIN
+  ASSERT((F.OpenRead(f, path) = IO.Failed) & (F.Reason(f) = F.Missing))
+END Absent;
+
+PROCEDURE At(VAR f: F.File; expected: INTEGER);
+VAR at: INTEGER;
+BEGIN
+  at := -7; ASSERT(F.Position(f, at) & (at = expected))
+END At;
+
+PROCEDURE SizeCases;
+VAR f, alias: F.File; bytes, at: INTEGER;
+BEGIN
+  bytes := 77;
+  ASSERT((F.Size(f, bytes) = IO.Closed) & (F.Reason(f) = F.Inactive) & (bytes = 77));
+  ASSERT(F.OpenRead(f, "abc") = IO.Ok); alias := f;
+  ASSERT((F.Size(alias, bytes) = IO.Ok) & (bytes = 3) & (F.Reason(f) = F.None));
+  At(f, 0);
+  ASSERT(F.Close(f) = IO.Ok); bytes := 77;
+  ASSERT((F.Size(alias, bytes) = IO.Closed) & (F.Reason(alias) = F.Inactive) & (bytes = 77));
+  ASSERT(F.OpenRead(f, "empty") = IO.Ok);
+  ASSERT((F.Size(f, bytes) = IO.Ok) & (bytes = 0)); ASSERT(F.Close(f) = IO.Ok);
+  ASSERT(F.OpenRead(f, "pattern-4097") = IO.Ok);
+  ASSERT((F.Size(f, bytes) = IO.Ok) & (bytes = 4097)); ASSERT(F.Close(f) = IO.Ok);
+  (* A writer sees its own writes, and so does an append handle. *)
+  ASSERT(F.Create(f, "ops/sized") = IO.Ok); Put(f, "abcd");
+  ASSERT((F.Size(f, bytes) = IO.Ok) & (bytes = 4)); At(f, 4);
+  ASSERT(F.Close(f) = IO.Ok);
+  ASSERT(F.OpenAppend(f, "ops/sized") = IO.Ok); bytes := 0;
+  ASSERT((F.Size(f, bytes) = IO.Ok) & (bytes = 4)); at := 9;
+  ASSERT(~F.Position(f, at) & (at = 9)); ASSERT(F.Close(f) = IO.Ok)
+END SizeCases;
+
+PROCEDURE SeekCases;
+VAR f, alias: F.File; data: ARRAY 4 OF BYTE; n, bytes, at: INTEGER;
+BEGIN
+  ASSERT((F.Seek(f, 0) = IO.Closed) & (F.Reason(f) = F.Inactive));
+  ASSERT(F.OpenRead(f, "abc") = IO.Ok); alias := f;
+  ASSERT((F.ReadSome(f, data, 0, 4, n) = IO.Ok) & (n = 3));
+  ASSERT(F.ReadSome(f, data, 0, 4, n) = IO.End);
+  ASSERT(F.ReadSome(f, data, 0, 4, n) = IO.End);
+  (* Seek through a copy clears the latched End for every copy. *)
+  ASSERT(F.Seek(alias, 1) = IO.Ok); At(f, 1); ASSERT(F.Reason(f) = F.None);
+  ASSERT((F.ReadSome(f, data, 0, 4, n) = IO.Ok) & (n = 2) & (data[0] = 98) & (data[1] = 99));
+  At(alias, 3);
+  ASSERT(F.Seek(f, 0) = IO.Ok);
+  ASSERT((F.ReadSome(f, data, 0, 1, n) = IO.Ok) & (n = 1) & (data[0] = 97));
+  (* Past the end is allowed and reads End there. *)
+  ASSERT(F.Seek(f, 100) = IO.Ok); At(f, 100);
+  ASSERT(F.ReadSome(f, data, 0, 1, n) = IO.End); At(f, 100);
+  (* A negative offset is refused and keeps the offset and the latch. *)
+  ASSERT((F.Seek(f, -1) = IO.Failed) & (F.Reason(f) = F.InvalidLimit)); At(f, 100);
+  ASSERT(F.ReadSome(f, data, 0, 1, n) = IO.End);
+  ASSERT(F.Seek(f, 2) = IO.Ok);
+  ASSERT((F.ReadSome(f, data, 0, 4, n) = IO.Ok) & (n = 1) & (data[0] = 99));
+  ASSERT(F.Close(f) = IO.Ok);
+  ASSERT((F.Seek(alias, 0) = IO.Closed) & (F.Reason(alias) = F.Inactive));
+  (* Append handles refuse Seek. Their Position stays unknown. *)
+  ASSERT(F.OpenAppend(f, "ops/sized") = IO.Ok);
+  ASSERT((F.Seek(f, 0) = IO.Failed) & (F.Reason(f) = F.WrongMode));
+  at := 9; ASSERT(~F.Position(f, at) & (at = 9));
+  ASSERT((F.Seek(f, -1) = IO.Failed) & (F.Reason(f) = F.InvalidLimit));
+  ASSERT(F.Close(f) = IO.Ok);
+  (* A writer overwrites in place and leaves a hole past the end. *)
+  ASSERT(F.OpenTruncate(f, "ops/sought") = IO.Ok); Put(f, "abcd");
+  ASSERT(F.Seek(f, 1) = IO.Ok); Put(f, "X"); At(f, 2);
+  ASSERT(F.Seek(f, 6) = IO.Ok); Put(f, "Y"); At(f, 7);
+  ASSERT((F.Size(f, bytes) = IO.Ok) & (bytes = 7));
+  ASSERT(F.Close(f) = IO.Ok);
+  Contents("ops/sought", Text.Encode("aXcd\0\0Y"))
+END SeekCases;
+
+PROCEDURE TruncateCases;
+VAR f: F.File; bytes: INTEGER;
+BEGIN
+  ASSERT((F.Truncate(f, 0) = IO.Closed) & (F.Reason(f) = F.Inactive));
+  ASSERT(F.OpenRead(f, "abc") = IO.Ok);
+  ASSERT((F.Truncate(f, 1) = IO.Failed) & (F.Reason(f) = F.WrongMode));
+  ASSERT(F.Close(f) = IO.Ok); Contents("abc", Text.Encode("abc"));
+  ASSERT(F.OpenAppend(f, "ops/sized") = IO.Ok);
+  ASSERT((F.Truncate(f, 1) = IO.Failed) & (F.Reason(f) = F.WrongMode));
+  ASSERT(F.Close(f) = IO.Ok); Contents("ops/sized", Text.Encode("abcd"));
+  (* Truncation never moves the offset. *)
+  ASSERT(F.Create(f, "ops/cut") = IO.Ok); Put(f, "abcdef");
+  ASSERT((F.Truncate(f, -1) = IO.Failed) & (F.Reason(f) = F.InvalidLimit));
+  ASSERT(F.Truncate(f, 2) = IO.Ok); At(f, 6); ASSERT(F.Reason(f) = F.None);
+  ASSERT((F.Size(f, bytes) = IO.Ok) & (bytes = 2));
+  Put(f, "Z"); At(f, 7);
+  ASSERT(F.Truncate(f, 9) = IO.Ok); At(f, 7);
+  ASSERT((F.Size(f, bytes) = IO.Ok) & (bytes = 9));
+  ASSERT(F.Close(f) = IO.Ok);
+  Contents("ops/cut", Text.Encode("ab\0\0\0\0Z\0\0"))
+END TruncateCases;
+
+PROCEDURE SyncCases;
+VAR f: F.File;
+BEGIN
+  ASSERT((F.Sync(f) = IO.Closed) & (F.Reason(f) = F.Inactive));
+  ASSERT(F.OpenRead(f, "abc") = IO.Ok);
+  ASSERT((F.Sync(f) = IO.Failed) & (F.Reason(f) = F.WrongMode));
+  ASSERT(F.Close(f) = IO.Ok);
+  ASSERT(F.Create(f, "ops/synced") = IO.Ok); Put(f, "s");
+  ASSERT(F.Sync(f) = IO.Ok); ASSERT(F.Reason(f) = F.None); At(f, 1);
+  ASSERT(F.Close(f) = IO.Ok);
+  ASSERT(F.OpenAppend(f, "ops/synced") = IO.Ok); Put(f, "s");
+  ASSERT(F.Sync(f) = IO.Ok); ASSERT(F.Close(f) = IO.Ok);
+  Contents("ops/synced", Text.Encode("ss"))
+END SyncCases;
+
+PROCEDURE Durable(path, value: STRING; status, stage, reason: INTEGER);
+VAR r: F.Replacement; f: F.File; report: F.Report;
+BEGIN
+  ASSERT(F.BeginReplace(r, f, path, report) = IO.Ok); Put(f, value);
+  ASSERT(F.Close(f) = IO.Ok);
+  Preset(report);
+  ASSERT(F.FinishDurable(r, report) = status);
+  IF status = IO.Ok THEN Same(report, status, F.None, F.None, F.None, F.None, F.Published)
+  ELSE Same(report, status, stage, reason, F.None, F.None, F.NotPublished)
+  END
+END Durable;
+
+PROCEDURE DurableCases;
+VAR r, alias: F.Replacement; f, stale: F.File; report: F.Report; status: INTEGER;
+BEGIN
+  Preset(report); status := F.FinishDurable(r, report);
+  ASSERT(status = IO.Closed); Same(report, status, F.Validate, F.Inactive, F.None, F.None, F.NotPublished);
+  (* An open writer is synced, closed and published durably. *)
+  ASSERT(F.BeginReplace(r, f, "ops/durable", report) = IO.Ok); Put(f, "d1");
+  alias := r; stale := f;
+  Preset(report); status := F.FinishDurable(r, report);
+  ASSERT(status = IO.Ok); Same(report, status, F.None, F.None, F.None, F.None, F.Published);
+  Contents("ops/durable", Text.Encode("d1"));
+  ASSERT(F.Sync(stale) = IO.Closed); ASSERT(F.Close(f) = IO.Closed);
+  Preset(report); status := F.FinishDurable(alias, report);
+  ASSERT(status = IO.Closed); Same(report, status, F.Validate, F.Inactive, F.None, F.None, F.NotPublished);
+  ASSERT(F.CancelReplace(r, report) = IO.Closed);
+  (* Synced, then closed by the caller. *)
+  ASSERT(F.BeginReplace(r, f, "ops/durable", report) = IO.Ok); Put(f, "d2");
+  ASSERT(F.Sync(f) = IO.Ok);
+  (* Local validation must preserve both the pending stage and its sync. *)
+  ASSERT(F.Truncate(f, -1) = IO.Failed); ASSERT(F.Reason(f) = F.InvalidLimit);
+  ASSERT(F.Close(f) = IO.Ok);
+  Preset(report); status := F.FinishDurable(r, report);
+  ASSERT(status = IO.Ok); Same(report, status, F.None, F.None, F.None, F.None, F.Published);
+  Contents("ops/durable", Text.Encode("d2"));
+  (* Closed without a sync since the last change: nothing is published and
+     the stage is cleaned up. *)
+  Durable("ops/durable", "no", IO.Failed, F.Durability, F.WrongMode);
+  ASSERT(F.BeginReplace(r, f, "ops/durable", report) = IO.Ok); Put(f, "x");
+  ASSERT(F.Sync(f) = IO.Ok); Put(f, "y"); ASSERT(F.Close(f) = IO.Ok);
+  Preset(report); status := F.FinishDurable(r, report);
+  ASSERT(status = IO.Failed); Same(report, status, F.Durability, F.WrongMode, F.None, F.None, F.NotPublished);
+  ASSERT(F.BeginReplace(r, f, "ops/durable", report) = IO.Ok); Put(f, "x");
+  ASSERT(F.Sync(f) = IO.Ok); ASSERT(F.Truncate(f, 0) = IO.Ok); ASSERT(F.Close(f) = IO.Ok);
+  Preset(report); status := F.FinishDurable(r, report);
+  ASSERT(status = IO.Failed); Same(report, status, F.Durability, F.WrongMode, F.None, F.None, F.NotPublished);
+  Contents("ops/durable", Text.Encode("d2"));
+  (* Changed after a sync but still open: Finish syncs again. *)
+  ASSERT(F.BeginReplace(r, f, "ops/durable", report) = IO.Ok); Put(f, "d3");
+  ASSERT(F.Sync(f) = IO.Ok); Put(f, "!");
+  Preset(report); status := F.FinishDurable(r, report);
+  ASSERT(status = IO.Ok); Same(report, status, F.None, F.None, F.None, F.None, F.Published);
+  Contents("ops/durable", Text.Encode("d3!"));
+  (* An empty stage publishes an empty file. *)
+  ASSERT(F.BeginReplace(r, f, "ops/durable-empty", report) = IO.Ok);
+  Preset(report); status := F.FinishDurable(r, report);
+  ASSERT(status = IO.Ok); Same(report, status, F.None, F.None, F.None, F.None, F.Published);
+  Contents("ops/durable-empty", Text.Encode(""));
+  (* A synced stage can still be cancelled. *)
+  ASSERT(F.BeginReplace(r, f, "ops/durable", report) = IO.Ok); Put(f, "c");
+  ASSERT(F.Sync(f) = IO.Ok);
+  ASSERT(F.CancelReplace(r, report) = IO.Ok);
+  Contents("ops/durable", Text.Encode("d3!"))
+END DurableCases;
+
+PROCEDURE RemoveCases;
+VAR f: F.File; why: INTEGER;
+BEGIN
+  why := 77; ASSERT((F.Remove("", why) = IO.Failed) & (why = F.InvalidPath));
+  why := 77; ASSERT((F.Remove("ops/keep\0x", why) = IO.Failed) & (why = F.InvalidPath));
+  why := 77; ASSERT((F.Remove("ops/dir/", why) = IO.Failed) & (why = F.InvalidPath));
+  why := 77; ASSERT((F.Remove("ops/dir/.", why) = IO.Failed) & (why = F.InvalidPath));
+  why := 77; ASSERT((F.Remove("ops/dir/..", why) = IO.Failed) & (why = F.InvalidPath));
+  Make("ops/gone", "g");
+  why := 77; ASSERT((F.Remove("ops/gone", why) = IO.Ok) & (why = F.None));
+  Absent("ops/gone");
+  ASSERT((F.Remove("ops/gone", why) = IO.Failed) & (why = F.Missing));
+  ASSERT((F.Remove("ops/absent/child", why) = IO.Failed) & (why = F.Missing));
+  (* Never recursive: a directory is refused with its contents intact. *)
+  ASSERT((F.Remove("ops/dir", why) = IO.Failed) & (why = F.IsDirectory));
+  Contents("ops/dir/inner", Text.Encode("in"));
+  (* A final link is removed itself and its target is untouched. *)
+  ASSERT((F.Remove("ops/link", why) = IO.Ok) & (why = F.None));
+  Absent("ops/link"); Contents("ops/keep", Text.Encode("keep"));
+  ASSERT((F.Remove("ops/dangling", why) = IO.Ok) & (why = F.None));
+  ASSERT((F.Remove("ops/sealed/file", why) = IO.Failed) & (why = F.Denied));
+  Contents("ops/sealed/file", Text.Encode("s"));
+  (* An open file can be removed. Its handle keeps working. *)
+  Make("ops/held", "h");
+  ASSERT(F.OpenRead(f, "ops/held") = IO.Ok);
+  ASSERT((F.Remove("ops/held", why) = IO.Ok) & (why = F.None)); Absent("ops/held");
+  ASSERT(F.Seek(f, 0) = IO.Ok); ASSERT(F.Close(f) = IO.Ok)
+END RemoveCases;
+
+PROCEDURE RenameCases;
+VAR f: F.File; data: ARRAY 1 OF BYTE; n, why: INTEGER;
+BEGIN
+  why := 77; ASSERT((F.Rename("", "ops/x", FALSE, why) = IO.Failed) & (why = F.InvalidPath));
+  why := 77; ASSERT((F.Rename("ops/keep", "a\0b", TRUE, why) = IO.Failed) & (why = F.InvalidPath));
+  why := 77; ASSERT((F.Rename("ops/keep", "ops/", FALSE, why) = IO.Failed) & (why = F.InvalidPath));
+  why := 77; ASSERT((F.Rename("ops/.", "ops/x", TRUE, why) = IO.Failed) & (why = F.InvalidPath));
+  Contents("ops/keep", Text.Encode("keep"));
+  Make("ops/a", "A");
+  why := 77; ASSERT((F.Rename("ops/a", "ops/b", FALSE, why) = IO.Ok) & (why = F.None));
+  Absent("ops/a"); Contents("ops/b", Text.Encode("A"));
+  (* Without replace an existing destination is refused, both untouched. *)
+  Make("ops/c", "C");
+  ASSERT((F.Rename("ops/c", "ops/b", FALSE, why) = IO.Failed) & (why = F.Exists));
+  Contents("ops/b", Text.Encode("A")); Contents("ops/c", Text.Encode("C"));
+  ASSERT((F.Rename("ops/c", "ops/b", TRUE, why) = IO.Ok) & (why = F.None));
+  Absent("ops/c"); Contents("ops/b", Text.Encode("C"));
+  ASSERT((F.Rename("ops/c", "ops/x", FALSE, why) = IO.Failed) & (why = F.Missing));
+  ASSERT((F.Rename("ops/c", "ops/x", TRUE, why) = IO.Failed) & (why = F.Missing));
+  Absent("ops/x");
+  (* A directory is never replaced by a file. *)
+  ASSERT((F.Rename("ops/b", "ops/dir", TRUE, why) = IO.Failed) & (why = F.IsDirectory));
+  ASSERT((F.Rename("ops/b", "ops/dir", FALSE, why) = IO.Failed) & (why = F.Exists));
+  ASSERT((F.Rename("ops/b", "ops/sealed/b", FALSE, why) = IO.Failed) & (why = F.Denied));
+  Contents("ops/b", Text.Encode("C")); Contents("ops/dir/inner", Text.Encode("in"));
+  (* Final links move, and are replaced, as entries. *)
+  ASSERT((F.Rename("ops/hop", "ops/hopped", FALSE, why) = IO.Ok) & (why = F.None));
+  Absent("ops/hop"); Contents("ops/hopped", Text.Encode("keep"));
+  ASSERT((F.Rename("ops/b", "ops/over", TRUE, why) = IO.Ok) & (why = F.None));
+  Contents("ops/over", Text.Encode("C")); Contents("ops/keep", Text.Encode("keep"));
+  (* An open reader follows the file, not the name. *)
+  ASSERT(F.OpenRead(f, "ops/sized") = IO.Ok);
+  ASSERT((F.Rename("ops/sized", "ops/resized", TRUE, why) = IO.Ok) & (why = F.None));
+  ASSERT((F.ReadSome(f, data, 0, 1, n) = IO.Ok) & (data[0] = 97));
+  ASSERT(F.Close(f) = IO.Ok); Absent("ops/sized");
+  Contents("ops/resized", Text.Encode("abcd"))
+END RenameCases;
+
+PROCEDURE Operations*;
+BEGIN
+  SizeCases; SeekCases; TruncateCases; SyncCases; DurableCases;
+  RemoveCases; RenameCases
+END Operations;
+END Main.

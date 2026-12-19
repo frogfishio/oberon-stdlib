@@ -4,19 +4,24 @@ IMPORT IO, Bytes, H := Host.Files;
 CONST None* = 0; InvalidPath* = 1; InvalidLimit* = 2; Missing* = 3; Exists* = 4;
       Denied* = 5; IsDirectory* = 6; WrongMode* = 7; Busy* = 8; Inactive* = 9;
       TooLarge* = 10; StorageFull* = 11; Unsupported* = 12; Other* = 13; NoMemory* = 15;
-      Reading = 0; Exclusive = 1; Truncate = 2; Appending = 3;
+      CrossDevice* = 16;
+      HostCrossDevice = 14; (* Host.Files reports EXDEV as 14, which is InvalidUTF8 here. *)
+      Reading = 0; Exclusive = 1; Truncating = 2; Appending = 3;
       MaxId = 9223372036854775807;
 
 (* Only the live registries own pointers. File and Replacement copies hold
    non-recycled identities, so even a stale copy can be queried safely after
    FREE and descriptor reuse. A staged writer points to its pending
-   replacement, which outlives it: Finish and Cancel close the writer first. *)
+   replacement, which outlives it: Finish and Cancel close the writer first.
+   synced means a Sync of the staged writer succeeded and no write or
+   truncation reached the host since. syncReason keeps the first failed Sync:
+   a later success never makes that stage durable. *)
 TYPE File* = RECORD id, reason: INTEGER END;
      Replacement* = RECORD id: INTEGER END;
      Pending = POINTER TO Staging;
      Staging = RECORD
-       id, file, closeReason, failStatus, failReason: INTEGER;
-       closed: BOOLEAN;
+       id, file, closeReason, failStatus, failReason, syncReason: INTEGER;
+       closed, synced: BOOLEAN;
        ticket: H.Stage;
        next: Pending
      END;
@@ -81,6 +86,20 @@ BEGIN
   RETURN p
 END RemoveEntry;
 
+(* The one translation of a Host.Files file reason (platform/FILES.md) into
+   an IO.Files reason. Codes 0 to 13 coincide. The host's CrossDevice is
+   renumbered past the module's own reasons. Any other code is a provider
+   violation and reports Other. *)
+PROCEDURE Why(code: INTEGER): INTEGER;
+VAR reason: INTEGER;
+BEGIN
+  IF (code >= None) & (code <= Other) THEN reason := code
+  ELSIF code = HostCrossDevice THEN reason := CrossDevice
+  ELSE reason := Other
+  END;
+  RETURN reason
+END Why;
+
 PROCEDURE Reason*(VAR f: File): INTEGER;
 VAR p: Entry; reason: INTEGER;
 BEGIN
@@ -131,10 +150,10 @@ BEGIN
     ELSE
       NEW(p);
       IF p = NIL THEN f.reason := NoMemory
-      ELSIF mode = Reading THEN f.reason := H.OpenRead(p.handle, path)
-      ELSIF mode = Exclusive THEN f.reason := H.Create(p.handle, path)
-      ELSIF mode = Truncate THEN f.reason := H.OpenTruncate(p.handle, path)
-      ELSE f.reason := H.OpenAppend(p.handle, path)
+      ELSIF mode = Reading THEN f.reason := Why(H.OpenRead(p.handle, path))
+      ELSIF mode = Exclusive THEN f.reason := Why(H.Create(p.handle, path))
+      ELSIF mode = Truncating THEN f.reason := Why(H.OpenTruncate(p.handle, path))
+      ELSE f.reason := Why(H.OpenAppend(p.handle, path))
       END;
       IF f.reason = None THEN Attach(f, p, mode); status := IO.Ok
       ELSE FREE(p)
@@ -151,7 +170,7 @@ PROCEDURE Create*(VAR f: File; path: STRING): INTEGER;
 BEGIN RETURN Acquire(f, path, Exclusive) END Create;
 
 PROCEDURE OpenTruncate*(VAR f: File; path: STRING): INTEGER;
-BEGIN RETURN Acquire(f, path, Truncate) END OpenTruncate;
+BEGIN RETURN Acquire(f, path, Truncating) END OpenTruncate;
 
 PROCEDURE OpenAppend*(VAR f: File; path: STRING): INTEGER;
 BEGIN RETURN Acquire(f, path, Appending) END OpenAppend;
@@ -163,7 +182,7 @@ BEGIN
   f.id := 0;
   IF p = NIL THEN f.reason := Inactive; status := IO.Closed
   ELSE
-    f.reason := H.Close(p.handle);
+    f.reason := Why(H.Close(p.handle));
     IF p.staged # NIL THEN p.staged.closed := TRUE; p.staged.closeReason := f.reason END;
     FREE(p);
     IF f.reason = None THEN status := IO.Ok ELSE status := IO.Failed END
@@ -204,10 +223,18 @@ BEGIN
   ELSE status := IO.ProviderError END
 RETURN status END FromHost;
 
+(* A failed host write or resize prevents publication, even after a successful retry. *)
+PROCEDURE RememberFailure(p: Entry; status: INTEGER);
+BEGIN
+  IF (status # IO.Ok) & (p.staged # NIL) & (p.staged.failStatus = IO.Ok) THEN
+    p.staged.failStatus := status; p.staged.failReason := p.reason
+  END
+END RememberFailure;
+
 PROCEDURE Outcome(p: Entry; count, status: INTEGER; VAR n: INTEGER): INTEGER;
 VAR allowed: BOOLEAN; result: INTEGER;
 BEGIN
-  result := status;
+  result := status; p.reason := Why(p.reason);
   allowed := (status = IO.Ok) OR (status = IO.Failed) OR (status = IO.Closed)
              OR (status = IO.WouldBlock) OR (status = IO.ProviderError)
              OR (status = IO.NoProgress) OR (p.writable & (status = IO.NoSpace))
@@ -229,16 +256,14 @@ BEGIN
   ELSIF p.positioned THEN
     IF n <= MaxId - p.position THEN INC(p.position, n) ELSE p.positioned := FALSE END
   END;
-  (* Any failed host transfer poisons a staged replacement permanently. *)
-  IF (result # IO.Ok) & (p.staged # NIL) & (p.staged.failStatus = IO.Ok) THEN
-    p.staged.failStatus := result; p.staged.failReason := p.reason
-  END;
+  RememberFailure(p, result);
   RETURN result
 END Outcome;
 
 (* Observational: no host call and no change to Reason. FALSE for inactive
    files, append handles (the kernel selects the end on every write) and
-   after a rejected provider count. FALSE preserves offset. *)
+   after a rejected provider count until a successful Seek sets the offset
+   again. FALSE preserves offset. *)
 PROCEDURE Position*(VAR f: File; VAR offset: INTEGER): BOOLEAN;
 VAR p: Entry; known: BOOLEAN;
 BEGIN
@@ -267,6 +292,7 @@ BEGIN
   n := 0; p := Lookup(f);
   status := Prepare(f, p, LEN(src), start, count, TRUE);
   IF (status = IO.Ok) & (count > 0) THEN
+    IF p.staged # NIL THEN p.staged.synced := FALSE END;
     status := H.WriteSome(p.handle, src, start, count, n, p.reason);
     status := Outcome(p, count, FromHost(status), n)
   END;

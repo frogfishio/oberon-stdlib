@@ -4,7 +4,7 @@ The [1.0 completion plan](STDLIB-1.0.md) records the proposed release scope, dec
 
 ## Publication prerequisites
 
-- [ ] Resolve B1–B7, or document a release-scope deferral. The compiler provides all seven bindings and InstallDurable; IO.Files and IO.Directories do not wrap them yet.
+- [x] Resolve B1–B7. IO.Files wraps Size, Seek, Truncate, Sync, Remove, Rename and durable replacement (FinishDurable over InstallDurable). IO.Directories wraps Remove.
 - [x] Resolve Host.Children and implement and run the Process.Children client. Host.Children is compiler-provided; the process suite drives the client through every PX case and passes with both compilers.
 - [ ] Complete [public delivery](STDLIB-1.0.md#10-release-evidence) after the release-scope decisions. Check the published digest and replay installation and restore.
 

@@ -104,6 +104,20 @@ BEGIN
   END
 END Copy;
 
+(* shm is a link to a directory on another device. Rename never copies:
+   both directions fail with CrossDevice, with or without replace, and
+   leave both names as they were. *)
+PROCEDURE CrossDevice;
+VAR why: INTEGER;
+BEGIN
+  why := -1;
+  ASSERT(F.Rename("shm/cross","cross",FALSE,why) = IO.Failed); ASSERT(why = F.CrossDevice);
+  why := -1;
+  ASSERT(F.Rename("shm/cross","cross",TRUE,why) = IO.Failed); ASSERT(why = F.CrossDevice);
+  why := -1;
+  ASSERT(F.Rename("target","shm/target",TRUE,why) = IO.Failed); ASSERT(why = F.CrossDevice)
+END CrossDevice;
+
 PROCEDURE main*(): INTEGER;
 VAR ticket: F.Replacement; writer: F.File; report: F.Report;
 BEGIN
@@ -114,6 +128,7 @@ BEGIN
   ASSERT(F.BeginReplace(ticket,writer,"parent",report) = IO.Failed);
   ASSERT((report.stage = F.Open) & (report.reason = F.IsDirectory) & (report.publication = F.NotPublished));
   Copy("absent","keep",-1); Copy("empty","zero",0);
-  Copy("source","target",1048589); Copy("empty","directory",-2)
+  Copy("source","target",1048589); Copy("empty","directory",-2);
+  CrossDevice
 RETURN 0 END main;
 END Main.

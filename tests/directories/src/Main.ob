@@ -3,6 +3,7 @@ IMPORT D := IO.Directories, IO;
 
 EXTERN "C" PROCEDURE Live(): INTEGER ["dir_live"];
 EXTERN "C" PROCEDURE Swap(): INTEGER ["dir_swap"];
+EXTERN "C" PROCEDURE Inject(errno: INTEGER): INTEGER ["dir_remove_fault"];
 
 PROCEDURE Mutation;
 VAR l: D.Limits; c: D.Cursor; e: D.Entry;
@@ -16,9 +17,29 @@ BEGIN
   Limits(l,1,0,256); Count("bad",l,FALSE,0,D.EntryLimit)
 END Mutation;
 
+(* Inject one Linux errno in place of the removal system call. The directory
+   must survive each failure with the mapped reason, then remove cleanly. *)
+PROCEDURE Faulted(errno, expected: INTEGER);
+VAR why: INTEGER; info: D.Info;
+BEGIN
+  ASSERT(Inject(errno) = 0); why := -7;
+  ASSERT((D.Remove("faulted",why) = IO.Failed) & (why = expected));
+  ASSERT((D.Inspect("faulted",info,why) = IO.Ok) & (info.kind = D.Directory))
+END Faulted;
+
+PROCEDURE Faults;
+VAR why: INTEGER;
+BEGIN
+  ASSERT(D.Create("faulted",why) = IO.Ok);
+  Faulted(13,D.Denied); Faulted(1,D.Denied); Faulted(30,D.Denied); Faulted(16,D.Busy);
+  Faulted(39,D.NotEmpty); Faulted(17,D.NotEmpty); Faulted(38,D.Unsupported);
+  Faulted(5,D.HostError); Faulted(12,D.HostError); Faulted(2,D.Missing);
+  ASSERT((D.Remove("faulted",why) = IO.Ok) & (why = D.None))
+END Faults;
+
 PROCEDURE main*(): INTEGER;
 BEGIN
-  Native; ASSERT(Live() = 0); Mutation; ASSERT(Live() = 0);
+  Native; ASSERT(Live() = 0); Mutation; ASSERT(Live() = 0); Faults;
   RETURN 0
 END main;
 END Main.

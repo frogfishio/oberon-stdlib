@@ -4,7 +4,8 @@ IMPORT IO, Bytes, M := Bytes.Managed, H := Host.Files;
 (* A Replacement owns one exclusive private staging entry beside the
    destination plus its write-only File. Publication (Install) is a single
    atomic rename: readers see the old or the new complete file. It is not a
-   durability promise. Every Report field is overwritten on every return. *)
+   durability promise unless FinishDurable publishes it. Every Report field
+   is overwritten on every return. *)
 
 PROCEDURE Clear(VAR report: Report; publication: INTEGER);
 BEGIN
@@ -59,12 +60,13 @@ BEGIN
       NEW(p);
       IF p # NIL THEN NEW(q) END;
       IF q = NIL THEN report.reason := NoMemory
-      ELSE report.reason := H.CreateStage(q.ticket, p.handle, path)
+      ELSE report.reason := Why(H.CreateStage(q.ticket, p.handle, path))
       END;
       IF report.reason # None THEN report.stage := Open; FREE(p); FREE(q)
       ELSE
-        Attach(f, p, Truncate); p.staged := q; q.file := p.id;
+        Attach(f, p, Truncating); p.staged := q; q.file := p.id;
         INC(last); q.id := last; r.id := last; q.failStatus := IO.Ok;
+        q.syncReason := None; q.synced := FALSE;
         q.next := pending; pending := q; status := IO.Ok
       END
     END;
@@ -73,25 +75,38 @@ BEGIN
   RETURN status
 END BeginReplace;
 
-(* Precedence: first failed write, then writer close, then installation.
+(* Precedence: first failed write or truncation, then (durable only) the first failed
+   Sync of the writer, then writer close, then (durable only) a writer that
+   was not synced after its last write or truncation, then installation.
    Only an unpublished stage is cleaned up, and only by the host's proof of
    ownership. An Unknown outcome is never retried or undone. *)
-PROCEDURE FinishReplace*(VAR r: Replacement; VAR report: Report): INTEGER;
-VAR q: Pending; status, publication: INTEGER;
+PROCEDURE Finish(VAR r: Replacement; durable: BOOLEAN; VAR report: Report): INTEGER;
+VAR q: Pending; f: File; status, publication, directory: INTEGER;
 BEGIN
   Clear(report, NotPublished); q := FindStage(r);
   IF q = NIL THEN r.id := 0; Fail(report, Validate, Inactive); status := IO.Closed
   ELSE
+    IF durable & ~q.closed & (q.failStatus = IO.Ok) & ~q.synced & (q.syncReason = None) THEN
+      f.id := q.file; status := Sync(f)
+    END;
     Retire(r, q); report.closeReason := q.closeReason;
     IF q.failStatus # IO.Ok THEN
       status := q.failStatus; Fail(report, Write, q.failReason);
       IF report.reason = None THEN report.reason := Other END
+    ELSIF durable & (q.syncReason # None) THEN status := IO.Failed; Fail(report, Durability, q.syncReason)
     ELSIF q.closeReason # None THEN status := IO.Failed; Fail(report, Closing, q.closeReason)
+    ELSIF durable & ~q.synced THEN status := IO.Failed; Fail(report, Durability, WrongMode)
     ELSE
-      publication := NotApplicable;
-      report.reason := H.Install(q.ticket, publication);
+      publication := NotApplicable; directory := None;
+      IF durable THEN report.reason := Why(H.InstallDurable(q.ticket, publication, directory))
+      ELSE report.reason := Why(H.Install(q.ticket, publication))
+      END;
       IF (publication = Published) & (report.reason = None) THEN
-        status := IO.Ok; report.publication := Published
+        status := IO.Ok; report.publication := Published;
+        (* Visible but not proven durable. Never retry the publication. *)
+        IF durable & (directory # None) THEN
+          status := IO.Failed; Fail(report, Durability, Why(directory))
+        END
       ELSE
         status := IO.Failed; report.stage := Publish;
         (* Contradictory host results cannot prove the target untouched. *)
@@ -101,11 +116,30 @@ BEGIN
         IF report.reason = None THEN report.reason := Other END
       END
     END;
-    IF report.publication # Published THEN report.cleanupReason := H.Cleanup(q.ticket) END;
+    IF report.publication # Published THEN report.cleanupReason := Why(H.Cleanup(q.ticket)) END;
     FREE(q)
   END;
   RETURN status
-END FinishReplace;
+END Finish;
+
+(* Atomic visibility only: Published is not a durability promise. *)
+PROCEDURE FinishReplace*(VAR r: Replacement; VAR report: Report): INTEGER;
+BEGIN RETURN Finish(r, FALSE, report) END FinishReplace;
+
+(* Durable publication (FILES-OPERATIONS.md B4). If the writer is still open
+   and not synced since its last write or truncation, it is synced first,
+   then closed. Installation uses Host.Files.InstallDurable, which syncs the
+   destination directory after the rename. A writer the caller closed must
+   have been synced after its last change, or the result is stage Durability
+   with WrongMode and nothing is published. A failed writer sync gives stage
+   Durability with its reason, NotPublished and one cleanup, even if a later
+   Sync succeeded. If the rename succeeded but the directory sync failed, the
+   result is IO.Failed with stage Durability, the directory's reason and
+   Published: the new file is visible, its durability is unknown and the
+   publication must not be retried. Every other outcome, Report field and
+   ownership rule is that of FinishReplace. *)
+PROCEDURE FinishDurable*(VAR r: Replacement; VAR report: Report): INTEGER;
+BEGIN RETURN Finish(r, TRUE, report) END FinishDurable;
 
 PROCEDURE CancelReplace*(VAR r: Replacement; VAR report: Report): INTEGER;
 VAR q: Pending; status: INTEGER;
@@ -114,7 +148,7 @@ BEGIN
   IF q = NIL THEN r.id := 0; Fail(report, Validate, Inactive); status := IO.Closed
   ELSE
     Retire(r, q); report.closeReason := q.closeReason;
-    report.cleanupReason := H.Cleanup(q.ticket); status := IO.Failed;
+    report.cleanupReason := Why(H.Cleanup(q.ticket)); status := IO.Failed;
     IF q.closeReason # None THEN Fail(report, Closing, q.closeReason)
     ELSIF report.cleanupReason # None THEN Fail(report, Cleanup, report.cleanupReason)
     ELSE status := IO.Ok

@@ -21,7 +21,7 @@ use Std::TextUtilities.
 
 ;; How many NEW sites the stdlib has. A change makes the suite fail until the
 ;; injection is reviewed for the new site. 11 since Process.Children.Start
-;; (NIL reports Exhausted and spawns nothing; reviewed 2026-12-19).
+;; (the injected client checks Exhausted, no spawn and successful reuse).
 newSites -> i32 [ ret 11. ].
 
 ;; One build and run of the client in a fresh directory `dir`.
@@ -100,6 +100,9 @@ inside workspace: Suite::Workspace -> Result[Text] [
   count := try inject workspace: workspace.
   try Suite::require that: (count = newSites)
     else: ((("Review NEW coverage, expected " append: (Text from: newSites)) append: " sites, found ") append: (Text from: count)).
+  ;; Observe the actual spawn boundary in the disposable package only.
+  try Suite::edit workspace: workspace relative: "stdlib/src/Process/Children.ob"
+    from: "status := H.Spawn(" with: "Refusal.BeforeSpawn; status := H.Spawn(".
   try profile workspace: workspace label: "injected refusals" heap: "2M".
   ret Ok { v: "passed" }.
 ].

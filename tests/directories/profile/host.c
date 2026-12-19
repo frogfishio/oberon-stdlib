@@ -18,10 +18,13 @@ static word reason(void) {
     switch (errno) {
     case ENOENT: return 3;
     case EEXIST: return 4;
-    case EACCES: case EPERM: return 5;
+    case EACCES: case EPERM: case EROFS: return 5;
     case ENOTDIR: return 6;
     case ELOOP: return 7;
+    case EBUSY: return 8;
     case EOVERFLOW: return 10;
+    case ENOSYS: case EOPNOTSUPP: return 12;
+    case EINVAL: case ENAMETOOLONG: return 1;
     default: return 13;
     }
 }
@@ -76,4 +79,20 @@ word dir_live(void) { return live; }
 word dir_swap(void) {
     if (renameat(AT_FDCWD, "swap/src", AT_FDCWD, "moved")) return reason();
     return symlink("../outside", "swap/src") ? reason() : 0;
+}
+// One unlinkat AT_REMOVEDIR, which never follows a final link and never
+// recurses. A nonempty directory is host reason 16. ENOTDIR on a final link
+// is diagnosed afterwards as LinkRefused. A pending injected errno replaces
+// the system call once, leaving the entry untouched.
+static int injected;
+word dir_remove_fault(word e) { injected = (int)e; return 0; }
+word dir_remove(const char *s) {
+    struct stat st;
+    if (injected) { errno = injected; injected = 0; }
+    else if (!unlinkat(AT_FDCWD, s, AT_REMOVEDIR)) return 0;
+    int e = errno;
+    if (e == ENOTEMPTY || e == EEXIST) return 16;
+    if (e == ENOTDIR && !fstatat(AT_FDCWD, s, &st, AT_SYMLINK_NOFOLLOW) && S_ISLNK(st.st_mode)) return 7;
+    errno = e;
+    return reason();
 }

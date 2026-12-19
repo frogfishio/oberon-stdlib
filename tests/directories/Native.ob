@@ -106,8 +106,37 @@ BEGIN
   ASSERT((saved.kind = D.Regular) & (saved.depth = 3)); ASSERT(D.Close(c) = IO.Ok)
 END Tree;
 
+(* Removal is one non-recursive, non-following host removal. Failures leave
+   the entry, its contents and any link target in place. *)
+PROCEDURE Refused(path: STRING; why: INTEGER);
+VAR got: INTEGER;
+BEGIN
+  got := -7; ASSERT((D.Remove(path,got) = IO.Failed) & (got = why))
+END Refused;
+
+PROCEDURE Removal;
+VAR why: INTEGER; present: BOOLEAN;
+BEGIN
+  ASSERT((D.Create("doomed",why) = IO.Ok) & (D.Remove("doomed",why) = IO.Ok) & (why = D.None));
+  ASSERT((D.CheckExists("doomed",present,why) = IO.Ok) & ~present);
+  Refused("doomed",D.Missing); Refused("missing/x",D.Missing);
+  ASSERT((D.Create("new/inner",why) = IO.Ok) & (D.Remove("new/inner",why) = IO.Ok));
+  ASSERT((D.Remove("ensured",why) = IO.Ok) & (why = D.None));
+  Refused("tree",D.NotEmpty); Refused("tree/src/lib",D.NotEmpty);
+  Metadata("tree/src/lib",D.Directory,0); Metadata("tree/src/lib/b.ob",D.Regular,0);
+  Refused("tree/README",D.NotDirectory); Refused("pipe",D.NotDirectory);
+  Refused("tree/src/back",D.LinkRefused); Refused("tree/broken",D.LinkRefused);
+  Refused("hollow",D.LinkRefused);
+  Metadata("tree/src/back",D.Link,0); Metadata("tree/broken",D.Link,0);
+  Metadata("hollow",D.Link,0); Metadata("empty",D.Directory,0);
+  Refused("hollow/",D.InvalidPath); Refused("empty/",D.InvalidPath);
+  Refused("empty/.",D.InvalidPath); Refused("new/..",D.InvalidPath);
+  Refused("",D.InvalidPath); Refused("empty\0x",D.InvalidPath);
+  Metadata("empty",D.Directory,0); Metadata("new",D.Directory,0)
+END Removal;
+
 PROCEDURE Native;
 BEGIN
-  Setup; Ownership; Reuse; Tree; Boundaries
+  Setup; Ownership; Reuse; Tree; Boundaries; Removal
 END Native;
 END Main.

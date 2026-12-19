@@ -117,7 +117,7 @@ Import `F := IO.Fmt`. Write ASCII into caller arrays without a terminator. Count
 
 Explicit record refusal gives `IO.Failed` with `Files.NoMemory` before any host open. BeginReplace reports Open and NotPublished.
 
-Import `F := IO.Files`. Choose bounded whole-file calls for retained BYTES or STRING. Their Report records the primary stage and reason, closeReason, cleanupReason, publication and errorAt separately. Inspect Unknown publication before any retry. Replacement provides atomic visibility without guaranteeing durability after power loss.
+Import `F := IO.Files`. Choose bounded whole-file calls for retained BYTES or STRING. Their Report records the primary stage and reason, closeReason, cleanupReason, publication and errorAt separately. Inspect Unknown publication before any retry. FinishReplace provides atomic visibility without guaranteeing durability after power loss. FinishDurable adds durability.
 
 For a bounded file copy declare `r: F.CopyReport`. The source is read progressively, including through a final symlink. The destination entry is replaced atomically, including a destination symlink. Same-path and hard-link copies read the opened file and install a new entry. Other links keep their original contents. Cross-filesystem copies stage beside the destination. There is no metadata preservation, snapshot of concurrent changes, no-clobber option or durability guarantee.
 
@@ -133,7 +133,7 @@ After a successful stream open, close once on every path. A File copy shares one
 | `IO.Files.WriteText` | `F.WriteText(path, text, report)` | UTF-8 encode and replace the entire file. No LF is added. |
 | `IO.Files.Replace` | `F.Replace(path, data, report)` | Stage managed BYTES and publish after successful write and close. |
 | `IO.Files.BeginReplace` | `F.BeginReplace(ticket, f, path, report)` | Acquire an exclusive adjacent stage and writer. On success complete the ticket exactly once. Cancel on any application or transfer failure. |
-| `IO.Files.FinishReplace` | `F.FinishReplace(ticket, report)` | Consume the ticket, close the writer if needed and attempt installation. A recorded host write failure prevents publication even after retry. |
+| `IO.Files.FinishReplace` | `F.FinishReplace(ticket, report)` | Consume the ticket, close the writer if needed and attempt installation. A failed host write or truncation prevents publication even after a successful retry. |
 | `IO.Files.CancelReplace` | `F.CancelReplace(ticket, report)` | Abandon publication, retire the writer and attempt cleanup. Check close and cleanup independently. A stale ticket returns IO.Closed. |
 | `IO.Files.OpenRead` | `F.OpenRead(f, path)` | Acquire a read-only file. On failure inspect Reason. |
 | `IO.Files.Create` | `F.Create(f, path)` | Create an exclusive new file. An existing entry prevents creation. |
@@ -147,7 +147,14 @@ After a successful stream open, close once on every path. A File copy shares one
 | `IO.Files.WriteAllRange` | `F.WriteAllRange(f, src, part, n)` | Write the selected interval. Advance its start by n before retrying. |
 | `IO.Files.ReadTransfer` | `F.ReadTransfer(f, dst, t, n)` | Run one T.Read round against this file. Report newly read bytes. |
 | `IO.Files.WriteTransfer` | `F.WriteTransfer(f, src, t, n)` | Run one T.Write round, resuming at the unsent suffix. |
-| `IO.Files.Position` | `F.Position(f, offset)` | TRUE gives the tracked byte offset. FALSE preserves offset for append, inactive or unknown position. Reason stays intact. |
+| `IO.Files.Position` | `F.Position(f, offset)` | TRUE gives the tracked byte offset. FALSE preserves offset for append, inactive or unknown position. Reason stays intact. A successful Seek sets it again. |
+| `IO.Files.Size` | `F.Size(f, bytes)` | Size of the open regular file. A hint only: ReadAll still decides from transfers. bytes changes only on IO.Ok. |
+| `IO.Files.Seek` | `F.Seek(f, offset)` | Absolute offset, past the end allowed. Clears a latched End and sets Position. Append handles give WrongMode. |
+| `IO.Files.Truncate` | `F.Truncate(f, length)` | Cut or zero-extend a writer that is not an append handle. The offset does not move. On a staged writer, a host failure blocks both finish modes. The report preserves the first write or truncation error at stage `F.Write`. Local validation errors leave the stage unchanged. |
+| `IO.Files.Sync` | `F.Sync(f)` | Flush a writer to stable storage. A failure leaves durability unknown. Never treat a retry as success. |
+| `IO.Files.FinishDurable` | `F.FinishDurable(ticket, report)` | As FinishReplace, but sync the writer if it changed, close it, install and sync the directory. An unsynced closed writer or a failed Sync gives stage Durability and nothing is published. Durability with Published means visible but not proven durable: never retry. |
+| `IO.Files.Remove` | `F.Remove(path, why)` | Remove one entry. A final link is removed itself. Directories give IsDirectory: never recursive. |
+| `IO.Files.Rename` | `F.Rename(from, to, replace, why)` | One atomic rename. Without replace an existing destination gives Exists, or Unsupported where the filesystem cannot refuse atomically. CrossDevice means nothing moved: copying is up to the caller. |
 | `IO.Files.Reason` | `F.Reason(f)` | Get the latest file-specific reason such as Missing or WrongMode. |
 | `IO.Files.Close` | `F.Close(f)` | Retire the acquisition even on cleanup failure. Stale copies give IO.Closed. |
 
@@ -161,6 +168,7 @@ Import `D := IO.Directories`. Use existing parents. Inspect the final entry with
 |---|---|---|
 | `IO.Directories.Create` | `D.Create(path, why)` | Create one directory exclusively. Existing entries give IO.Failed with D.Exists. |
 | `IO.Directories.Ensure` | `D.Ensure(path, why)` | Create or accept an existing directory. A final link gives D.LinkRefused. |
+| `IO.Directories.Remove` | `D.Remove(path, why)` | Remove one empty directory with one host call. Never recursive: entries give D.NotEmpty. A final link gives D.LinkRefused and is not followed; a non-directory gives D.NotDirectory. Trailing separators and dot entries give D.InvalidPath. |
 | `IO.Directories.Inspect` | `D.Inspect(path, info, why)` | On IO.Ok read kind and use size in bytes only when hasSize is true. Failure preserves info. |
 | `IO.Directories.CheckExists` | `D.CheckExists(path, present, why)` | Missing gives IO.Ok and FALSE. Other failures preserve present. |
 | `IO.Directories.Open` | `D.Open(c, path)` | List direct children only. Reopening an active cursor fails with D.Busy. |

@@ -60,8 +60,8 @@ The memory model uses caller buffers for scratch, managed values for independent
 
 ### 5. Filesystem and processes
 
-- [ ] Review Files.Remove, Rename, Copy, Seek, Position, Size, Sync and Truncate, exclusive temporary creation and Directories.Remove. Specify overwrite, symlink and cross-filesystem behavior. Keep recursive deletion out of the default remove call. Path.Join is lexical and cannot enforce containment.
-  Reviewed BeginReplace, FinishReplace, CancelReplace and Position with the compiler-provided modules. RC2 adds bounded IO.Files.Copy and CopyReport. The lower-level streaming client passed across filesystems. The compiler provides bindings B1–B7 (and InstallDurable for B4's durable install); IO.Files and IO.Directories do not wrap them yet. See [file management operations](../oberon-ecosystem/specifications/FILES-OPERATIONS.md).
+- [x] Review Files.Remove, Rename, Copy, Seek, Position, Size, Sync and Truncate, exclusive temporary creation and Directories.Remove. Specify overwrite, symlink and cross-filesystem behavior. Keep recursive deletion out of the default remove call. Path.Join is lexical and cannot enforce containment.
+  Reviewed BeginReplace, FinishReplace, CancelReplace and Position with the compiler-provided modules. RC2 adds bounded IO.Files.Copy and CopyReport. The lower-level streaming client passed across filesystems. IO.Files adds Size, Seek, Truncate, Sync, Remove, Rename and FinishDurable, and IO.Directories adds Remove, over the compiler's bindings B1–B7 and InstallDurable; the files and directories suites test each with both compilers, including injected failures. See [file management operations](../oberon-ecosystem/specifications/FILES-OPERATIONS.md).
 - [x] Test missing, existing, denied, empty and large files. Inject short writes, failed close, failed publication and cleanup. Distinguish atomic visibility from durable storage. Verify copied stale identities cannot reach newly opened handles.
   Both builds passed the scripted cases, competing publishers, directory cursor reuse, and [checked Linux review](../oberon-ecosystem/specifications/FILES-OPERATIONS.md#checked-linux-acceptance). Durability remains unimplemented.
 - [x] Decide the minimum Process execution API with a client that launches, waits, cancels and reaps a child. Use explicit arguments. Keep pools, pipes for jobs and scheduling policy in Workers.
@@ -93,7 +93,7 @@ The memory model uses caller buffers for scratch, managed values for independent
 - [x] Verify [real UDP loopback](../oberon-ecosystem/specifications/NET-UDP.md#native-evidence) on Linux IPv4 and IPv6 with both builds, ordinary and remapped statuses. Preserve empty datagrams, sender identity and consumed truncation.
 - [x] [Net.TCP.SetNoDelay and ListenShared](../oberon-ecosystem/specifications/NET-TCP-TESTS.md#listener-groups-and-socket-options). Test pending, connected, closed and stale handles, refusal, peer reset and worker loss under both status profiles.
 - [x] Record support separately per OS. Linux evidence cannot qualify macOS or Windows. Keep DNS, TLS, HTTP and async adapters independently releasable.
-  The qualified target is Linux x86-64 with the pinned compiler-provided modules and Gritpack 1.2.89 with Taxis.
+  The qualified target is Linux x86-64 with the pinned compiler-provided modules and Gritpack 1.2.90 with Taxis.
 
 Untested means there is no qualification claim. Processing Windows-style paths on Linux does not exercise a Windows host.
 
@@ -110,7 +110,7 @@ Untested means there is no qualification claim. Processing Windows-style paths o
 | Files, position, streaming and atomic replacement | Tested, no durability promise | Untested | Untested | files-host, config-file-host, settings-host |
 | Directory creation, metadata and traversal | Tested | Untested | Untested | directories-host |
 | TCP, readiness and UDP | Loopback and remapped statuses tested | Untested | Untested | tcp, ring-tcp, udp-host, relay-tcp |
-| Additional file operations B1–B7 | Bindings provided; no IO wrappers yet | Unqualified | Unqualified | §5 |
+| Additional file operations B1–B7 | Tested, both builds, with injected failures | Untested, no provider | Untested, no provider | files, directories |
 
 ### 10. Release evidence
 

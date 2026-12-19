@@ -93,9 +93,33 @@ BEGIN
   ASSERT((H.Opens() = 3) & (H.Closes() = 3))
 END Probes;
 
+(* One host removal per call, each host reason mapped; invalid paths never
+   reach the host. *)
+PROCEDURE Expect(path: STRING; why: INTEGER);
+VAR got, before: INTEGER;
+BEGIN
+  before := H.Removals(); got := -7;
+  IF why = D.None THEN ASSERT(D.Remove(path,got) = IO.Ok) ELSE ASSERT(D.Remove(path,got) = IO.Failed) END;
+  ASSERT(got = why);
+  IF why = D.InvalidPath THEN ASSERT(H.Removals() = before) ELSE ASSERT(H.Removals() = before + 1) END
+END Expect;
+
+PROCEDURE Removal;
+BEGIN
+  H.Configure(0);
+  Expect("empty",D.None); Expect("full",D.NotEmpty); Expect("gone",D.Missing);
+  Expect("denied",D.Denied); Expect("file",D.NotDirectory); Expect("link",D.LinkRefused);
+  Expect("busy",D.Busy); Expect("unsupported",D.Unsupported); Expect("other",D.HostError);
+  Expect("odd",D.HostError); Expect("negative",D.HostError);
+  Expect("",D.InvalidPath); Expect("empty/",D.InvalidPath); Expect("empty/.",D.InvalidPath);
+  Expect("empty/..",D.InvalidPath); Expect(".",D.InvalidPath); Expect("..",D.InvalidPath);
+  Expect("em\0pty",D.InvalidPath);
+  ASSERT((D.NotEmpty # D.NoMemory) & (H.Removals() = 11) & (H.Opens() = 0) & (H.Inspected() = 0))
+END Removal;
+
 PROCEDURE main*(): INTEGER;
 BEGIN
-  H.Configure(0); Boundaries; Ordered; Failures; Probes;
+  H.Configure(0); Boundaries; Ordered; Failures; Probes; Removal;
   ASSERT(H.Live() = 0);
   RETURN 0
 END main;

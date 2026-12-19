@@ -135,7 +135,7 @@ BEGIN
   Files; Whole; Documents(1); Documents(3); Documents(512); Lifecycle;
   WriteCases;
   TextFiles; TextFailures;
-  Sizes(log); StaleFiles; StaleLines; Positions; Staged; Busy; FaultCases(log);
+  Sizes(log); StaleFiles; StaleLines; Positions; Staged; Busy; Operations; FaultCases(log);
   ASSERT(F.WriteText("observations", log, report) = IO.Ok);
   ASSERT(Calls(0) = Calls(2));
   RETURN 0

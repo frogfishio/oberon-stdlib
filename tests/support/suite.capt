@@ -423,10 +423,29 @@ export initialise workspace: Workspace -> Result[i32] [
 ].
 
 ;; Pack from Main and check the whole import graph.
+;; The Gritpack lease (1.2.90 and later) under which the workspace's captures are
+;; held. It is fixed by the workspace's own temporary directory, so it is unique,
+;; known before Gritpack starts, and anyone cleaning up after a killed run can
+;; recompute it and release.
+export lease workspace: Workspace -> Text [
+  ret "oberon-stdlib-suite:" append: (((Octets fromUtf8: (Text from: (workspace root))) sha256) hex).
+].
+
+;; Give back everything the workspace's lease holds. Releasing is safe to repeat,
+;; and a lease that never captured anything answers with exit status 0.
+export releaseCapture workspace: Workspace -> Result[i32] [
+  try succeed workspace: workspace program: (workspace gritpack)
+    args: #( "sources", "release", "--lease", (lease workspace: workspace) ) timeout: 5min.
+  ret Ok { v: 0 }.
+].
+
+;; Pack from Main under the workspace's lease, release the capture (nothing
+;; here reads its generation again), and check the whole import graph.
 export capture workspace: Workspace -> Result[Graph] [
-  args := #( "sources", "pack", "--root", "Main" ).
+  args := #( "sources", "pack", "--lease", (lease workspace: workspace), "--root", "Main" ).
   (workspace provided) forEach: [ :name | args := (args push: "--provided") push: name ].
   o := observe workspace: workspace program: (workspace gritpack) args: args timeout: 5min.
+  try releaseCapture workspace: workspace.
   ((exitOf o: o) = 0)
     ifFalse: [ ret Fail { err: (problem why: ("gritpack sources pack failed: " append: (said o: o))) } ].
   text := try Text fromUtf8: (o stdout).

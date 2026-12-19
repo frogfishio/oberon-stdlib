@@ -13,7 +13,7 @@ EXTERN "C" PROCEDURE Put(key, i, byte: INTEGER) ["fixture_put"];
 EXTERN "C" PROCEDURE Send(key, count: INTEGER): INTEGER ["fixture_send"];
 EXTERN "C" PROCEDURE Release(key: INTEGER): INTEGER ["fixture_close"];
 EXTERN "C" PROCEDURE Publish(key: INTEGER): INTEGER ["fixture_install"];
-EXTERN "C" PROCEDURE Remove(key: INTEGER): INTEGER ["fixture_discard"];
+EXTERN "C" PROCEDURE Discard(key: INTEGER): INTEGER ["fixture_discard"];
 
 PROCEDURE OpenMode(VAR h: Handle; path: STRING; mode: INTEGER): INTEGER;
 VAR result, reason: INTEGER;
@@ -52,7 +52,7 @@ BEGIN
 END Install;
 
 PROCEDURE Cleanup*(VAR ticket: Stage): INTEGER;
-BEGIN RETURN Remove(ticket.key) END Cleanup;
+BEGIN RETURN Discard(ticket.key) END Cleanup;
 
 PROCEDURE ReadSome*(VAR h: Handle; VAR dst: ARRAY OF BYTE;
                     start, count: INTEGER; VAR n, reason: INTEGER): INTEGER;
@@ -89,4 +89,58 @@ END WriteSome;
 
 PROCEDURE Close*(VAR h: Handle): INTEGER;
 BEGIN RETURN Release(h.key) END Close;
+
+(* Management operations. Each returns a file reason, as Host.Files does.
+   fixture_size returns the size or a negated reason. -1000 is an injected
+   provider violation: success with a negative size. *)
+EXTERN "C" PROCEDURE Measure(key: INTEGER): INTEGER ["fixture_size"];
+EXTERN "C" PROCEDURE Move(key, offset: INTEGER): INTEGER ["fixture_seek"];
+EXTERN "C" PROCEDURE Resize(key, length: INTEGER): INTEGER ["fixture_resize"];
+EXTERN "C" PROCEDURE Flush(key: INTEGER): INTEGER ["fixture_sync"];
+EXTERN "C" PROCEDURE Unlink(path: CSTRING): INTEGER ["fixture_remove"];
+EXTERN "C" PROCEDURE Relink(from, to: CSTRING; replace: INTEGER): INTEGER ["fixture_rename"];
+EXTERN "C" PROCEDURE PublishDurable(key: INTEGER): INTEGER ["fixture_durable"];
+EXTERN "C" PROCEDURE DirectoryReason(): INTEGER ["fixture_directory"];
+
+PROCEDURE Size*(VAR h: Handle; VAR bytes: INTEGER): INTEGER;
+VAR result, reason: INTEGER;
+BEGIN
+  result := Measure(h.key); reason := 0;
+  IF result = -1000 THEN bytes := -5
+  ELSIF result < 0 THEN reason := -result
+  ELSE bytes := result
+  END;
+  RETURN reason
+END Size;
+
+PROCEDURE Seek*(VAR h: Handle; offset: INTEGER): INTEGER;
+BEGIN RETURN Move(h.key, offset) END Seek;
+
+PROCEDURE Truncate*(VAR h: Handle; length: INTEGER): INTEGER;
+BEGIN RETURN Resize(h.key, length) END Truncate;
+
+PROCEDURE Sync*(VAR h: Handle): INTEGER;
+BEGIN RETURN Flush(h.key) END Sync;
+
+PROCEDURE Remove*(path: STRING): INTEGER;
+BEGIN RETURN Unlink(path) END Remove;
+
+PROCEDURE Rename*(from, to: STRING; replace: BOOLEAN): INTEGER;
+VAR flag: INTEGER;
+BEGIN
+  IF replace THEN flag := 1 ELSE flag := 0 END;
+  RETURN Relink(from, to, flag)
+END Rename;
+
+(* As Install, then the directory's sync reason, meaningful when Published. *)
+PROCEDURE InstallDurable*(VAR ticket: Stage; VAR publication, directoryReason: INTEGER): INTEGER;
+VAR reason: INTEGER;
+BEGIN
+  reason := PublishDurable(ticket.key); directoryReason := 0;
+  IF reason < 0 THEN publication := 3; reason := -reason
+  ELSIF reason = 0 THEN publication := 2; directoryReason := DirectoryReason()
+  ELSE publication := 1
+  END;
+  RETURN reason
+END InstallDurable;
 END Host.Files.

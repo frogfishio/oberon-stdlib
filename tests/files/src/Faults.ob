@@ -2,6 +2,7 @@ MODULE Main;
 IMPORT IO, F := IO.Files, L := IO.Files.Lines, Bytes, Text;
 
 EXTERN "C" PROCEDURE FailRead(at: INTEGER) ["fixture_fail_read"];
+EXTERN "C" PROCEDURE Ops(op, reason: INTEGER) ["fixture_ops"];
 
 (* Calls: 0 opens, 1 reads, 2 closes, 3 writes, 4 installs, 5 cleanups,
    6 live stages, 7 last native slot. *)
@@ -260,10 +261,225 @@ BEGIN
   Config(0, 0, 0)
 END CopyFailures;
 
+(* Management operations. Calls: 8 sizes, 9 seeks, 10 truncations, 11 syncs,
+   12 removals, 13 renames, 14 durable installations. Ops selects a fault:
+   1 size, 2 seek, 3 truncate, 4 sync, 5 remove (reasons), 6 rename (an
+   errno through the provider's table), 7 the directory sync of a durable
+   installation, 8 a negative size reported as success. Files live in
+   opfaults, which check.capt prepares and inspects. *)
+PROCEDURE Counts(VAR c: ARRAY OF INTEGER);
+VAR i: INTEGER;
+BEGIN FOR i := 0 TO 6 DO c[i] := Calls(8 + i) END END Counts;
+
+(* Only the operation at index op (or none, for op = -1) made one host call. *)
+PROCEDURE OneCall(before: ARRAY OF INTEGER; op: INTEGER);
+VAR i, delta: INTEGER;
+BEGIN
+  FOR i := 0 TO 6 DO
+    IF i = op THEN delta := 1 ELSE delta := 0 END;
+    ASSERT(Calls(8 + i) = before[i] + delta)
+  END
+END OneCall;
+
+PROCEDURE LocalRefusals;
+VAR f, alias: F.File; c: ARRAY 7 OF INTEGER; bytes, why: INTEGER;
+BEGIN
+  Counts(c);
+  ASSERT(F.Size(f, bytes) = IO.Closed); ASSERT(F.Seek(f, 0) = IO.Closed);
+  ASSERT(F.Truncate(f, 0) = IO.Closed); ASSERT(F.Sync(f) = IO.Closed);
+  ASSERT(F.OpenRead(f, "abc") = IO.Ok); alias := f; ASSERT(F.Close(f) = IO.Ok);
+  ASSERT(F.OpenRead(f, "other") = IO.Ok);
+  ASSERT(F.Size(alias, bytes) = IO.Closed); ASSERT(F.Seek(alias, 0) = IO.Closed);
+  ASSERT(F.Truncate(alias, 0) = IO.Closed); ASSERT(F.Sync(alias) = IO.Closed);
+  ASSERT(F.Reason(f) = F.None);
+  ASSERT(F.Seek(f, -1) = IO.Failed); ASSERT(F.Truncate(f, 0) = IO.Failed);
+  ASSERT(F.Sync(f) = IO.Failed); ASSERT(F.Close(f) = IO.Ok);
+  ASSERT(F.OpenAppend(f, "opfaults/kept") = IO.Ok);
+  ASSERT(F.Seek(f, 0) = IO.Failed); ASSERT(F.Truncate(f, 0) = IO.Failed);
+  ASSERT(F.Truncate(f, -1) = IO.Failed); ASSERT(F.Close(f) = IO.Ok);
+  ASSERT(F.Remove("", why) = IO.Failed); ASSERT(F.Remove("a\0b", why) = IO.Failed);
+  ASSERT(F.Rename("", "x", TRUE, why) = IO.Failed); ASSERT(F.Rename("x", "a\0", FALSE, why) = IO.Failed);
+  OneCall(c, -1)
+END LocalRefusals;
+
+PROCEDURE HandleFaults;
+VAR f, alias: F.File; c: ARRAY 7 OF INTEGER; data: ARRAY 4 OF BYTE;
+    bytes, n, at, reads, writes: INTEGER;
+BEGIN
+  ASSERT(F.OpenRead(f, "abc") = IO.Ok); alias := f;
+  (* Size: the host's reason; a negative size is a provider violation. *)
+  Counts(c); Ops(1, F.TooLarge); bytes := 77;
+  ASSERT((F.Size(f, bytes) = IO.Failed) & (F.Reason(alias) = F.TooLarge) & (bytes = 77));
+  OneCall(c, 0);
+  Ops(1, 99); ASSERT((F.Size(f, bytes) = IO.Failed) & (F.Reason(f) = F.Other) & (bytes = 77));
+  Ops(8, 0); ASSERT((F.Size(f, bytes) = IO.Failed) & (F.Reason(f) = F.Other) & (bytes = 77));
+  Ops(0, 0); ASSERT((F.Size(f, bytes) = IO.Ok) & (bytes = 3) & (F.Reason(f) = F.None));
+  (* A failed Seek keeps the offset and a latched End. *)
+  ASSERT((F.ReadSome(f, data, 0, 4, n) = IO.Ok) & (n = 3));
+  ASSERT(F.ReadSome(f, data, 0, 4, n) = IO.End);
+  Counts(c); Ops(2, F.TooLarge);
+  ASSERT((F.Seek(f, 1) = IO.Failed) & (F.Reason(f) = F.TooLarge)); OneCall(c, 1);
+  ASSERT(F.Position(f, at) & (at = 3));
+  Ops(2, 99); ASSERT((F.Seek(f, 1) = IO.Failed) & (F.Reason(f) = F.Other));
+  reads := Calls(1); ASSERT(F.ReadSome(f, data, 0, 4, n) = IO.End); ASSERT(Calls(1) = reads);
+  Ops(0, 0); ASSERT(F.Seek(f, 1) = IO.Ok);
+  ASSERT((F.ReadSome(f, data, 0, 4, n) = IO.Ok) & (n = 2) & (data[0] = 98));
+  ASSERT(F.Close(f) = IO.Ok);
+  (* Seek re-establishes Position after a provider error, but the broken
+     transfer stays latched. *)
+  ASSERT(F.Create(f, "opfaults/latched") = IO.Ok); Writes(0, -1, 2);
+  ASSERT(F.WriteSome(f, data, 0, 1, n) = IO.ProviderError); Writes(0, -1, 0);
+  ASSERT(~F.Position(f, at));
+  ASSERT(F.Seek(f, 0) = IO.Ok); ASSERT(F.Position(f, at) & (at = 0));
+  writes := Calls(3); ASSERT(F.WriteSome(f, data, 0, 1, n) = IO.ProviderError);
+  ASSERT((Calls(3) = writes) & (F.Reason(f) = F.Other));
+  ASSERT(F.Close(f) = IO.Ok);
+  (* Truncate and Sync report the host's reasons and keep the offset. *)
+  ASSERT(F.OpenTruncate(f, "opfaults/kept") = IO.Ok); data := Text.Encode("abcd");
+  ASSERT((F.WriteSome(f, data, 0, 4, n) = IO.Ok) & (n = 4));
+  Counts(c); Ops(3, F.StorageFull);
+  ASSERT((F.Truncate(f, 1) = IO.Failed) & (F.Reason(f) = F.StorageFull)); OneCall(c, 2);
+  Ops(3, F.Denied); ASSERT((F.Truncate(f, 1) = IO.Failed) & (F.Reason(f) = F.Denied));
+  ASSERT(F.Position(f, at) & (at = 4));
+  Counts(c); Ops(4, F.StorageFull);
+  ASSERT((F.Sync(f) = IO.Failed) & (F.Reason(f) = F.StorageFull)); OneCall(c, 3);
+  Ops(4, F.Unsupported); ASSERT((F.Sync(f) = IO.Failed) & (F.Reason(f) = F.Unsupported));
+  Ops(4, F.Other); ASSERT((F.Sync(f) = IO.Failed) & (F.Reason(f) = F.Other));
+  Ops(0, 0); ASSERT(F.Sync(f) = IO.Ok); ASSERT(F.Position(f, at) & (at = 4));
+  ASSERT(F.Close(f) = IO.Ok); Contents("opfaults/kept", Text.Encode("abcd"))
+END HandleFaults;
+
+PROCEDURE Stage(VAR r: F.Replacement; VAR f: F.File; value: CHAR);
+VAR report: F.Report; data: ARRAY 1 OF BYTE; n: INTEGER;
+BEGIN
+  ASSERT(F.BeginReplace(r, f, "opfaults/durable", report) = IO.Ok);
+  data[0] := ORD(value);
+  ASSERT((F.WriteSome(f, data, 0, 1, n) = IO.Ok) & (n = 1))
+END Stage;
+
+(* A failed host resize has the same publication consequences as a failed
+   write. A later error, successful retry and alias must not hide the first cause. *)
+PROCEDURE ResizeFailure(durable: BOOLEAN);
+VAR r: F.Replacement; f, alias: F.File; report: F.Report;
+    c: ARRAY 7 OF INTEGER; status: INTEGER;
+BEGIN
+  Stage(r, f, "x"); alias := f;
+  Ops(3, F.StorageFull);
+  ASSERT(F.Truncate(alias, 0) = IO.Failed); ASSERT(F.Reason(f) = F.StorageFull);
+  Ops(3, F.Denied);
+  ASSERT(F.Truncate(f, 0) = IO.Failed); ASSERT(F.Reason(alias) = F.Denied);
+  Ops(0, 0); ASSERT(F.Truncate(f, 0) = IO.Ok);
+  Writes(0, -1, 0); Counts(c);
+  IF durable THEN status := F.FinishDurable(r, report)
+  ELSE status := F.FinishReplace(r, report)
+  END;
+  ASSERT(status = IO.Failed);
+  Check(report, F.Write, F.StorageFull, F.None, F.None, F.NotPublished);
+  OneCall(c, -1); ASSERT((Calls(4) = 0) & (Calls(5) = 1) & (Calls(6) = 0));
+  ASSERT(F.Close(alias) = IO.Closed);
+  Contents("opfaults/durable", Text.Encode("o"))
+END ResizeFailure;
+
+PROCEDURE DurableFaults;
+VAR r: F.Replacement; f: F.File; report: F.Report; c: ARRAY 7 OF INTEGER;
+    data: ARRAY 1 OF BYTE; n: INTEGER;
+BEGIN
+  Writes(0, -1, 0);
+  ASSERT(F.Replace("opfaults/durable", Text.Encode("o"), report) = IO.Ok);
+  ResizeFailure(FALSE); ResizeFailure(TRUE);
+  (* The first failed Sync of a stage prevents durable publication, even
+     after a later Sync. Finish neither syncs again nor installs. *)
+  Stage(r, f, "a"); Ops(4, F.StorageFull);
+  ASSERT((F.Sync(f) = IO.Failed) & (F.Reason(f) = F.StorageFull)); Ops(0, 0);
+  ASSERT(F.Sync(f) = IO.Failed);
+  Writes(0, -1, 0); Counts(c);
+  ASSERT(F.FinishDurable(r, report) = IO.Failed);
+  Check(report, F.Durability, F.StorageFull, F.None, F.None, F.NotPublished);
+  OneCall(c, -1); ASSERT((Calls(4) = 0) & (Calls(5) = 1) & (Calls(6) = 0));
+  Contents("opfaults/durable", Text.Encode("o"));
+  (* The sync made by Finish fails. *)
+  Stage(r, f, "b"); Ops(4, F.Unsupported); Writes(0, -1, 0); Counts(c);
+  ASSERT(F.FinishDurable(r, report) = IO.Failed); Ops(0, 0);
+  Check(report, F.Durability, F.Unsupported, F.None, F.None, F.NotPublished);
+  OneCall(c, 3); ASSERT((Calls(4) = 0) & (Calls(5) = 1));
+  (* A failed write wins and no sync is attempted. *)
+  ASSERT(F.BeginReplace(r, f, "opfaults/durable", report) = IO.Ok);
+  Writes(1, 0, 0); data[0] := 99;
+  ASSERT((F.WriteSome(f, data, 0, 1, n) = IO.NoSpace) & (n = 0));
+  Writes(0, -1, 0); Counts(c);
+  ASSERT(F.FinishDurable(r, report) = IO.NoSpace);
+  Check(report, F.Write, F.StorageFull, F.None, F.None, F.NotPublished);
+  OneCall(c, -1); ASSERT((Calls(4) = 0) & (Calls(5) = 1));
+  (* A failed close after a good sync. *)
+  Stage(r, f, "d"); Writes(0, -1, 0); Config(0, 0, 1); Counts(c);
+  ASSERT(F.FinishDurable(r, report) = IO.Failed); Config(0, 0, 0);
+  Check(report, F.Closing, F.Other, F.Other, F.None, F.NotPublished);
+  OneCall(c, 3); ASSERT((Calls(4) = 0) & (Calls(5) = 1));
+  Contents("opfaults/durable", Text.Encode("o"));
+  (* Published, but the directory sync failed: visible, durability unknown,
+     nothing cleaned up and nothing to retry. *)
+  Stage(r, f, "e"); Writes(0, -1, 0); Ops(7, F.Unsupported); Counts(c);
+  ASSERT(F.FinishDurable(r, report) = IO.Failed); Ops(0, 0);
+  Check(report, F.Durability, F.Unsupported, F.None, F.None, F.Published);
+  ASSERT((Calls(12) = c[4]) & (Calls(14) = c[6] + 1) & (Calls(11) = c[3] + 1));
+  ASSERT((Calls(4) = 1) & (Calls(5) = 0) & (Calls(6) = 0));
+  Contents("opfaults/durable", Text.Encode("e"));
+  Stage(r, f, "e"); Writes(0, -1, 0); Ops(7, 99);
+  ASSERT(F.FinishDurable(r, report) = IO.Failed); Ops(0, 0);
+  Check(report, F.Durability, F.Other, F.None, F.None, F.Published);
+  (* Definite and unknown installation, as FinishReplace reports them. *)
+  Stage(r, f, "f"); Writes(0, -1, 5);
+  ASSERT(F.FinishDurable(r, report) = IO.Failed);
+  Check(report, F.Publish, F.Other, F.None, F.None, F.NotPublished);
+  ASSERT((Calls(4) = 1) & (Calls(5) = 1)); Contents("opfaults/durable", Text.Encode("e"));
+  Stage(r, f, "g"); Writes(0, -1, 6);
+  ASSERT(F.FinishDurable(r, report) = IO.Failed);
+  Check(report, F.Publish, F.Other, F.None, F.Missing, F.Unknown);
+  ASSERT((Calls(4) = 1) & (Calls(5) = 1)); Contents("opfaults/durable", Text.Encode("g"));
+  (* A failed sync does not concern a visibility-only publication. *)
+  Stage(r, f, "h"); Writes(0, -1, 0); Ops(4, F.Other);
+  ASSERT(F.Sync(f) = IO.Failed); Ops(0, 0);
+  ASSERT(F.FinishReplace(r, report) = IO.Ok);
+  Check(report, F.None, F.None, F.None, F.None, F.Published);
+  Contents("opfaults/durable", Text.Encode("h"));
+  ASSERT(Calls(6) = 0)
+END DurableFaults;
+
+PROCEDURE EntryFaults;
+VAR c: ARRAY 7 OF INTEGER; why: INTEGER;
+BEGIN
+  Counts(c); Ops(5, F.Denied);
+  ASSERT((F.Remove("opfaults/kept", why) = IO.Failed) & (why = F.Denied)); OneCall(c, 4);
+  Ops(5, 99); ASSERT((F.Remove("opfaults/kept", why) = IO.Failed) & (why = F.Other));
+  (* Each refusal is one host call: no existence check, no fallback. *)
+  Counts(c); Ops(6, 18);
+  ASSERT((F.Rename("opfaults/kept", "opfaults/moved", TRUE, why) = IO.Failed) & (why = F.CrossDevice));
+  OneCall(c, 5);
+  ASSERT((F.Rename("opfaults/kept", "opfaults/moved", FALSE, why) = IO.Failed) & (why = F.CrossDevice));
+  Counts(c); Ops(6, 38);
+  ASSERT((F.Rename("opfaults/kept", "opfaults/moved", FALSE, why) = IO.Failed) & (why = F.Unsupported));
+  OneCall(c, 5);
+  Ops(6, 22);
+  ASSERT((F.Rename("opfaults/kept", "opfaults/moved", FALSE, why) = IO.Failed) & (why = F.Unsupported));
+  ASSERT((F.Rename("opfaults/kept", "opfaults/moved", TRUE, why) = IO.Failed) & (why = F.InvalidPath));
+  Ops(6, 39);
+  ASSERT((F.Rename("opfaults/kept", "opfaults/moved", TRUE, why) = IO.Failed) & (why = F.Other));
+  Ops(0, 0);
+  Contents("opfaults/kept", Text.Encode("abcd")); Contents("abc", Text.Encode("abc"))
+END EntryFaults;
+
+PROCEDURE OperationFaults;
+BEGIN
+  Config(0, 0, 0); Writes(0, -1, 0); Ops(0, 0);
+  LocalRefusals; HandleFaults; DurableFaults; EntryFaults;
+  Ops(0, 0); Config(0, 0, 0); Writes(0, -1, 0)
+END OperationFaults;
+
 PROCEDURE FaultCases*(VAR log: STRING);
 BEGIN
   Config(0, 0, 0); Writes(0, -1, 0); CopyFailures;
   OneByteReads(log); ReadFailures; WriteFailures; ForcedReuse; StagedFailures; BusyCalls;
+  OperationFaults;
   Config(0, 0, 0); Writes(0, -1, 0)
 END FaultCases;
 END Main.

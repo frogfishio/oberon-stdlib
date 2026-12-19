@@ -2,12 +2,12 @@ MODULE Host.Directories;
 IMPORT Text;
 
 TYPE Handle* = RECORD node, pos, depth, child: INTEGER END;
-VAR live, peak, opens, steps, closes, order, fault, inspected: INTEGER;
+VAR live, peak, opens, steps, closes, order, fault, inspected, removals: INTEGER;
 
 PROCEDURE Configure*(mode: INTEGER);
 BEGIN
   ASSERT(live = 0); fault := mode; peak := 0; opens := 0; steps := 0;
-  closes := 0; order := 0; inspected := 0
+  closes := 0; order := 0; inspected := 0; removals := 0
 END Configure;
 PROCEDURE Live*(): INTEGER;
 BEGIN RETURN live END Live;
@@ -23,6 +23,8 @@ PROCEDURE Order*(): INTEGER;
 BEGIN RETURN order END Order;
 PROCEDURE Inspected*(): INTEGER;
 BEGIN RETURN inspected END Inspected;
+PROCEDURE Removals*(): INTEGER;
+BEGIN RETURN removals END Removals;
 
 PROCEDURE Separator*(): CHAR;
 BEGIN RETURN "/" END Separator;
@@ -34,6 +36,21 @@ BEGIN
   IF path = "denied" THEN why := 5 ELSE why := 4 END;
   RETURN why
 END Create;
+(* Each removal answers by path with a host directory reason: 16 is the
+   host value for a nonempty directory; 14 and -1 lie outside the host set. *)
+PROCEDURE Remove*(path: STRING): INTEGER;
+VAR why: INTEGER;
+BEGIN
+  INC(removals);
+  IF path = "empty" THEN why := 0 ELSIF path = "full" THEN why := 16
+  ELSIF path = "gone" THEN why := 3 ELSIF path = "denied" THEN why := 5
+  ELSIF path = "file" THEN why := 6 ELSIF path = "link" THEN why := 7
+  ELSIF path = "busy" THEN why := 8 ELSIF path = "unsupported" THEN why := 12
+  ELSIF path = "odd" THEN why := 14 ELSIF path = "negative" THEN why := -1
+  ELSE why := 13
+  END;
+  RETURN why
+END Remove;
 PROCEDURE Inspect*(path: STRING; VAR kind, size: INTEGER): INTEGER;
 VAR why: INTEGER;
 BEGIN

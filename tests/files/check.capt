@@ -9,7 +9,13 @@
 ;; the compiler's Host.Files and Portable.ob as Main, then the race. With
 ;; --publication as well: publication.py's checked-provider review, which needs
 ;; writes allowed in /dev/shm (a second device); its descriptor offsets and the
-;; read through parent/out follow links (Captain build 1000, DR-0051).
+;; read through parent/out follow links (Captain build 1000, DR-0051), and a
+;; Rename across the two devices must fail with CrossDevice.
+;;
+;; In both profiles the client is built plain and with -O, each run in a fixture
+;; tree of its own, and src/Operations.ob exercises Size, Seek, Truncate, Sync,
+;; FinishDurable, Remove and Rename against the real filesystem (fixtures/ops).
+;; The fixture profile adds their injected failures (Faults.ob, fixtures/opfaults).
 ;;
 ;; The observation oracle (check.py's expected_observations) is ported below.
 ;; It can only be compared with a native run, so the suite has no `models`.
@@ -205,21 +211,36 @@ names workspace: Suite::Workspace relative: Text -> Result[List[Text]] [
   ret Ok { v: ((listDirectory path: dir maxEntries: 10000) collect: [ :d | (d name) ]) }.
 ].
 
-;; The fixture tree in `fixtures`, as check.py makes it.
-fixtures workspace: Suite::Workspace host: bool -> Result[i32] [
-  try createDirectories root: (workspace root) relativePath: "fixtures" mode: 493.
+;; The fixture tree in `tree`, as check.py makes it, plus the trees of the
+;; management operations: ops for Operations.ob, opfaults for Faults.ob.
+fixtures workspace: Suite::Workspace host: bool tree: Text -> Result[i32] [
+  try createDirectories root: (workspace root) relativePath: tree mode: 493.
   (data set: "") forEach: [ :f |
-    try Suite::writeOctets workspace: workspace relative: ("fixtures/" append: (f name)) content: (f content).
+    try Suite::writeOctets workspace: workspace relative: ((tree append: "/") append: (f name)) content: (f content).
   ].
   ;; With --provided, (work / "copy-link").symlink_to("abc"), which the client
   ;; copies; in every profile os.mkfifo(work / "pipe"), mode 0o666 subject to the umask.
-  host ifTrue: [ try createLink root: (workspace root) relativePath: "fixtures/copy-link" target: "abc" ].
-  try createPipe root: (workspace root) relativePath: "fixtures/pipe" mode: 438.
-  try Suite::write workspace: workspace relative: "fixtures/target" content: "old".
+  host ifTrue: [ try createLink root: (workspace root) relativePath: (tree append: "/copy-link") target: "abc" ].
+  try createPipe root: (workspace root) relativePath: (tree append: "/pipe") mode: 438.
+  try Suite::write workspace: workspace relative: (tree append: "/target") content: "old".
   #( "collision", "leak", "orphans" ) forEach: [ :d |
-    try createDirectories root: (workspace root) relativePath: ("fixtures/" append: d) mode: 493.
+    try createDirectories root: (workspace root) relativePath: ((tree append: "/") append: d) mode: 493.
   ].
-  try createLink root: (workspace root) relativePath: "fixtures/link" target: "abc".
+  try createLink root: (workspace root) relativePath: (tree append: "/link") target: "abc".
+  ops := tree append: "/ops".
+  #( "/ops/dir", "/ops/sealed", "/opfaults" ) forEach: [ :d |
+    try createDirectories root: (workspace root) relativePath: (tree append: d) mode: 493.
+  ].
+  try Suite::write workspace: workspace relative: (ops append: "/dir/inner") content: "in".
+  try Suite::write workspace: workspace relative: (ops append: "/keep") content: "keep".
+  try Suite::write workspace: workspace relative: (ops append: "/sealed/file") content: "s".
+  #( "/link", "/hop", "/over" ) forEach: [ :n |
+    try createLink root: (workspace root) relativePath: (ops append: n) target: "keep".
+  ].
+  try createLink root: (workspace root) relativePath: (ops append: "/dangling") target: "nowhere".
+  ;; 0o500: entries in sealed can be neither removed nor added. The client
+  ;; runner restores 0o700 after the run.
+  try setPathMode root: (workspace root) relativePath: (ops append: "/sealed") mode: 320.
   ret Ok { v: 0 }.
 ].
 
@@ -450,16 +471,21 @@ pause program: RunningProgram label: Text read: i32 -> Result[i32] [
 
 plus program: RunningProgram -> void [ sendTo program: program content: (Octets fromUtf8: "+"). ].
 
-;; The value of an octal digit string, as int(text, 8).
-octal text: Text -> Result[i64] [
+;; The value of a digit string in `base` (8 or 10), as int(text, base), as an
+;; i64. Anything but digits of that base, an empty field or a value past
+;; 2^63 - 1 fails: nothing is truncated to 32 bits.
+natural text: Text base: i32 -> Result[i64] [
+  (text isEmpty) ifTrue: [ ret Fail { err: (Suite::problem why: "empty numeric field") } ].
+  limit := ((4611686018427387903 as: i64) * (2 as: i64)) + (1 as: i64).
+  b := base as: i64.
   value := 0 as: i64.
-  (text isEmpty) ifTrue: [ ret Fail { err: (Suite::problem why: "empty octal field") } ].
   (text characters) forEach: [ :d |
-    (d isEmpty) ifFalse: [
-      digit := try Int parse: d.
-      ((digit < 0) | (digit > 7)) ifTrue: [ ret Fail { err: (Suite::problem why: ("not octal: " append: text)) } ].
-      value := (value * (8 as: i64)) + (digit as: i64).
-    ].
+    digit := (d codePoints) at: 0.
+    ((digit < 48) | (digit >= (48 + base))) ifTrue: [
+      ret Fail { err: (Suite::problem why: ((("not a base-" append: (Text from: base)) append: " number: ") append: text)) } ].
+    n := (digit - 48) as: i64.
+    (value > ((limit - n) / b)) ifTrue: [ ret Fail { err: (Suite::problem why: ("past 2^63 - 1: " append: text)) } ].
+    value := (value * b) + n.
   ].
   ret Ok { v: value }.
 ].
@@ -489,10 +515,10 @@ position program: RunningProgram work: Path relative: Text expected: i64 -> Resu
           ((parts count) >= 2) ifTrue: [
             key := ((parts at: 0) trimmed).
             val := ((parts at: 1) trimmed).
-            (key = "flags") ifTrue: [ flags := try octal text: val ].
+            (key = "flags") ifTrue: [ flags := try natural text: val base: 8 ].
             (key = "pos") ifTrue: [
-              n := try Int parse: val.
-              pos := n as: i64.
+              ;; fdinfo's pos is a 64-bit offset: parse it whole, never through i32.
+              pos := try natural text: val base: 10.
             ].
           ].
         ].
@@ -572,8 +598,11 @@ afterwards work: Path other: Path shake: Handshake body: Octets -> Result[i32] [
   try holdsAt root: work relative: "zero" content: (none set: "").
   try holdsAt root: work relative: "target" content: body.
   try holdsAt root: other relative: "source" content: body.
+  try holdsAt root: other relative: "cross" content: (Octets fromUtf8: "cross").
+  shm := try observePath root: work relativePath: "shm".
+  try Suite::require that: ((shm kind) = #Link) else: "shm is no longer a link".
   listed := try namesAt root: work relative: "".
-  wanted := "source denied links swap parent directory old target zero keep append empty moved saved extra" splitOn: " ".
+  wanted := "source shm denied links swap parent directory old target zero keep append empty moved saved extra" splitOn: " ".
   try Suite::require that: (((listed count) = (wanted count)) & ((listed reject: [ :n | wanted includes: n ]) isEmpty))
     else: ("the work directory holds " append: (listed join: ", ")).
   #( "denied", "parent", "moved" ) forEach: [ :d |
@@ -594,6 +623,9 @@ exerciseIn work: Path other: Path program: Path -> Result[i32] [
   here := try observePath root: work relativePath: "".
   try Suite::require that: ((there device) != (here device)) else: "/dev/shm is on the workspace's device".
   try createLink root: work relativePath: "source" target: ((Text from: other) append: "/source").
+  ;; shm leads to the other device for the cross-device Rename.
+  try createFileOctets root: other relativePath: "cross" content: (Octets fromUtf8: "cross") mode: 420.
+  try createLink root: work relativePath: "shm" target: (Text from: other).
   #( "denied", "links", "swap", "parent" ) forEach: [ :d | try createDirectories root: work relativePath: d mode: 493 ].
   #( "denied/out", "links/out", "swap/out", "old", "target", "zero", "keep", "append" ) forEach: [ :n |
     try writeAt root: work relative: n content: "old".
@@ -643,21 +675,71 @@ publication workspace: Suite::Workspace -> Result[i32] [
     flags := (opt isEmpty) ifTrue: [ #( "--heap-stats" ) ] ifFalse: [ #( "--heap-stats", opt ) ].
     program := try Suite::build workspace: workspace flags: flags out: "publication" timeout: 120s.
     try exercise workspace: workspace program: program.
-    report text: (("Publication, offsets, refusal and cross-device copy passed with flags [" append: opt) append: "]").
+    report text: (("Publication, offsets, refusal, cross-device copy and cross-device Rename passed with flags [" append: opt) append: "]").
   ].
+  ret Ok { v: 0 }.
+].
+
+;; --- the management operations ---------------------------------------------------
+
+;; `relative` holds exactly the regular files `files`, each with its content and
+;; no group or other permission, and the entries `others`, checked elsewhere.
+exactly workspace: Suite::Workspace relative: Text files: List[File] others: List[Text] -> Result[i32] [
+  listed := try names workspace: workspace relative: relative.
+  wanted := (files collect: [ :f | (f name) ]) inject: others into: [ :all :n | all push: n ].
+  try Suite::require that: (((listed count) = (wanted count)) & ((listed reject: [ :n | wanted includes: n ]) isEmpty))
+    else: ((relative append: " holds ") append: (listed join: ", ")).
+  files forEach: [ :f |
+    path := (relative append: "/") append: (f name).
+    state := try observePath root: (workspace root) relativePath: path.
+    try Suite::require that: ((state kind) = #File) else: (path append: " is not a regular file").
+    try holds workspace: workspace relative: path content: (f content).
+    try Suite::require that: ((modulo a: (state mode) by: 64) = 0) else: (path append: " is readable by others").
+  ].
+  ret Ok { v: 0 }.
+].
+
+;; Operations.ob's tree after the client, in every profile: what Size, Seek,
+;; Truncate, Sync and FinishDurable wrote, what Rename moved (a link as a link,
+;; a regular file over a link), and what Remove refused (a directory and its
+;; entry, an entry of a sealed directory) or removed.
+opsChecks workspace: Suite::Workspace tree: Text -> Result[i32] [
+  ops := tree append: "/ops".
+  made := List empty: File.
+  made := made push: (text name: "resized" content: "abcd").
+  made := made push: (file name: "sought" content: (hex text: "61586364000059")).
+  made := made push: (file name: "cut" content: (hex text: "6162000000005a0000")).
+  made := made push: (text name: "synced" content: "ss").
+  made := made push: (text name: "durable" content: "d3!").
+  made := made push: (text name: "durable-empty" content: "").
+  made := made push: (text name: "over" content: "C").
+  try exactly workspace: workspace relative: ops files: made others: #( "dir", "keep", "sealed", "hopped" ).
+  k := try kind workspace: workspace relative: (ops append: "/keep").
+  try Suite::require that: (k = #File) else: "ops/keep is not a regular file".
+  try holds workspace: workspace relative: (ops append: "/keep") content: (Octets fromUtf8: "keep").
+  k := try kind workspace: workspace relative: (ops append: "/hopped").
+  said := try readLink root: (workspace root) relativePath: (ops append: "/hopped").
+  try Suite::require that: ((k = #Link) & (said = "keep")) else: "ops/hopped is not the moved link to keep".
+  inner := try names workspace: workspace relative: (ops append: "/dir").
+  try Suite::require that: (((inner count) = 1) & ((inner at: 0) = "inner")) else: "ops/dir does not hold inner alone".
+  try holds workspace: workspace relative: (ops append: "/dir/inner") content: (Octets fromUtf8: "in").
+  sealed := try names workspace: workspace relative: (ops append: "/sealed").
+  try Suite::require that: (((sealed count) = 1) & ((sealed at: 0) = "file")) else: "ops/sealed does not hold file alone".
+  try holds workspace: workspace relative: (ops append: "/sealed/file") content: (Octets fromUtf8: "s").
+  report text: "Size, Seek, Truncate, Sync, FinishDurable, Remove and Rename left the expected tree".
   ret Ok { v: 0 }.
 ].
 
 ;; --- the clients ---------------------------------------------------------------------
 
-run workspace: Suite::Workspace program: Path timeout: Duration -> ProcessObservation [
-  work := (Suite::path workspace: workspace relative: "fixtures") ifOk: [ :p | p ] ifFail: [ :e | (workspace root) ].
+run workspace: Suite::Workspace program: Path timeout: Duration tree: Text -> ProcessObservation [
+  work := (Suite::path workspace: workspace relative: tree) ifOk: [ :p | p ] ifFail: [ :e | (workspace root) ].
   ret observeProcess program: program args: (List empty: Text) directory: work timeout: timeout
     stdoutLimit: 16MiB stderrLimit: 16MiB.
 ].
 
-observations workspace: Suite::Workspace host: bool -> Result[i32] [
-  seenText := try Suite::readText root: (workspace root) relative: "fixtures/observations".
+observations workspace: Suite::Workspace host: bool tree: Text -> Result[i32] [
+  seenText := try Suite::readText root: (workspace root) relative: (tree append: "/observations").
   seen := (seenText lines).
   wanted := expectedObservations faults: (host not).
   i := 0.
@@ -683,41 +765,50 @@ observations workspace: Suite::Workspace host: bool -> Result[i32] [
     produced := produced push: (text name: "streamed" content: "[abcd]").
     produced := produced push: (text name: "reuse" content: "r").
   ].
-  produced forEach: [ :f | try holds workspace: workspace relative: ("fixtures/" append: (f name)) content: (f content) ].
+  produced forEach: [ :f | try holds workspace: workspace relative: ((tree append: "/") append: (f name)) content: (f content) ].
   report text: ((Text from: (seen count)) append: " boundary observations, stale handles and staged replacement matched the oracle").
   accent := Octets fromUtf8: "café🙂\0\r\n".
-  try holds workspace: workspace relative: "fixtures/document" content: accent.
+  try holds workspace: workspace relative: (tree append: "/document") content: accent.
   report text: "Whole-document UTF-8, byte limits, exact disk bytes and retention passed".
   ret Ok { v: (produced count) }.
 ].
 
-hostChecks workspace: Suite::Workspace flags: List[Text] -> Result[i32] [
-  try holds workspace: workspace relative: "fixtures/copied" content: (hex text: "00ff0d0a").
-  k := try kind workspace: workspace relative: "fixtures/copy-link".
+hostChecks workspace: Suite::Workspace flags: List[Text] tree: Text -> Result[i32] [
+  try holds workspace: workspace relative: (tree append: "/copied") content: (hex text: "00ff0d0a").
+  k := try kind workspace: workspace relative: (tree append: "/copy-link").
   try Suite::require that: (k != #Link) else: "copy-link is still a link".
-  try holds workspace: workspace relative: "fixtures/copy-link" content: (pattern n: 4097).
-  (data set: "") forEach: [ :f | try holds workspace: workspace relative: ("fixtures/" append: (f name)) content: (f content) ].
-  try holds workspace: workspace relative: "fixtures/appended" content: (Octets fromUtf8: "abcd").
-  try holds workspace: workspace relative: "fixtures/target" content: (hex text: "610062").
+  try holds workspace: workspace relative: (tree append: "/copy-link") content: (pattern n: 4097).
+  (data set: "") forEach: [ :f | try holds workspace: workspace relative: ((tree append: "/") append: (f name)) content: (f content) ].
+  try holds workspace: workspace relative: (tree append: "/appended") content: (Octets fromUtf8: "abcd").
+  try holds workspace: workspace relative: (tree append: "/target") content: (hex text: "610062").
   report text: "Native Host.Files modes, binary replacement and line clients passed".
   ret Ok { v: 0 }.
 ].
 
-faultChecks workspace: Suite::Workspace flags: List[Text] produced: List[Text] -> Result[i32] [
+;; The identical NextText loop on memory, in the plain fixture tree.
+memoryReplay workspace: Suite::Workspace flags: List[Text] -> Result[i32] [
   dir := src workspace: workspace.
   replay := dir append: "/Replay.ob".
   original := try Suite::readText root: (workspace root) relative: replay.
   try Suite::require that: ((original occurrencesOf: "L := IO.Files.Lines") = 1) else: "Replay.ob must import IO.Files.Lines once".
   try Suite::write workspace: workspace relative: replay content: (original replace: "L := IO.Files.Lines" with: "L := IO.Memory.Lines").
-  #( "Writes.ob", "Modes.ob", "Documents.ob", "Sizes.ob", "Stale.ob", "Faults.ob" ) forEach: [ :name |
+  #( "Writes.ob", "Modes.ob", "Documents.ob", "Sizes.ob", "Stale.ob", "Faults.ob", "Operations.ob" ) forEach: [ :name |
     try drop workspace: workspace named: name.
   ].
   try Suite::copy workspace: workspace root: (workspace suite) relative: "MemoryReplay.ob" to: (dir append: "/Main.ob").
   program := try Suite::build workspace: workspace flags: (#( "--heap-stats" ) inject: flags into: [ :all :f | all push: f ])
     out: "files-test" timeout: 10min.
-  o := run workspace: workspace program: program timeout: 60s.
+  o := run workspace: workspace program: program timeout: 60s tree: "fixtures".
   try Suite::require that: ((Suite::exitOf o: o) = 0) else: ("memory replay failed: " append: (Suite::said o: o)).
   report text: "Identical NextText loop passed on files and memory for N02, N12, N15 and N18".
+  ret Ok { v: 0 }.
+].
+
+;; What the fixture client left in `tree`: its outputs, the owned stages and
+;; orphans, and the management operations' fault tree.
+outputChecks workspace: Suite::Workspace tree: Text -> Result[i32] [
+  produced := #( "stale-old", "stale-new", "positioned", "staged", "staged-empty", "busy",
+    "out-0", "out-1", "out-4095", "out-4096", "out-4097", "bounded", "streamed", "reuse" ).
   smile := Octets fromUtf8: "a\0🙂".
   outputs := List empty: File.
   outputs := outputs push: (text name: "created" content: "").
@@ -729,43 +820,77 @@ faultChecks workspace: Suite::Workspace flags: List[Text] produced: List[Text] -
   outputs := outputs push: (file name: "target" content: (repeat octets: smile times: 256)).
   outputs := outputs push: (text name: "absent" content: "").
   outputs := outputs push: (text name: "link" content: "old").
-  listed := try names workspace: workspace relative: "fixtures".
+  listed := try names workspace: workspace relative: tree.
   expected := (data set: "") collect: [ :f | (f name) ].
   (outputs collect: [ :f | (f name) ]) forEach: [ :n | expected := expected push: n ].
   produced forEach: [ :n | expected := expected push: n ].
-  #( "pipe", "collision", "leak", "orphans", "document", "observations" ) forEach: [ :n | expected := expected push: n ].
+  #( "pipe", "collision", "leak", "orphans", "document", "observations", "ops", "opfaults" ) forEach: [ :n | expected := expected push: n ].
   expected := (expected distinct).
   try Suite::require that: (((listed count) = (expected count)) & ((listed reject: [ :n | expected includes: n ]) isEmpty))
     else: ("fixtures holds " append: (listed join: ", ")).
   outputs forEach: [ :f |
-    relative := "fixtures/" append: (f name).
+    relative := (tree append: "/") append: (f name).
     state := try observePath root: (workspace root) relativePath: relative.
     try Suite::require that: ((state kind) != #Link) else: (relative append: " is a link").
     try holds workspace: workspace relative: relative content: (f content).
     ;; st_mode & 0o077 == 0: no group or other permission, the low six bits.
     try Suite::require that: ((modulo a: (state mode) by: 64) = 0) else: (relative append: " is readable by others").
   ].
-  staged := try names workspace: workspace relative: "fixtures/leak".
+  staged := try names workspace: workspace relative: (tree append: "/leak").
   try Suite::require that: (((staged count) = 1) & ((staged at: 0) startsWith: ".ob-stage-")) else: "leak/ must hold one staged file".
-  try holds workspace: workspace relative: ("fixtures/leak/" append: (staged at: 0)) content: (Octets fromUtf8: "n").
-  collision := try names workspace: workspace relative: "fixtures/collision".
+  try holds workspace: workspace relative: ((tree append: "/leak/") append: (staged at: 0)) content: (Octets fromUtf8: "n").
+  collision := try names workspace: workspace relative: (tree append: "/collision").
   try Suite::require that: ((collision count) = 2) else: "collision/ must hold two entries".
   ;; Cleanup failures leave exactly the owned, provable orphans.
-  orphans := try names workspace: workspace relative: "fixtures/orphans".
+  orphans := try names workspace: workspace relative: (tree append: "/orphans").
   try Suite::require that: (orphans includes: "second") else: "orphans/second is missing".
-  try holds workspace: workspace relative: "fixtures/orphans/second" content: (Octets fromUtf8: "old").
+  try holds workspace: workspace relative: (tree append: "/orphans/second") content: (Octets fromUtf8: "old").
   rest := orphans reject: [ :n | n = "second" ].
   try Suite::require that: ((rest reject: [ :n | n startsWith: ".ob-stage-" ]) isEmpty) else: ("unowned orphans: " append: (rest join: ", ")).
   contents := List empty: Text.
   rest forEach: [ :n |
-    c := try read workspace: workspace relative: ("fixtures/orphans/" append: n).
+    c := try read workspace: workspace relative: ((tree append: "/orphans/") append: n).
     contents := contents push: (c hex).
   ].
   sorted := (contents sorted).
   try Suite::require that: (((sorted count) = 2) & (((sorted at: 0) = "") & ((sorted at: 1) = ((pattern n: 1) hex))))
     else: ("orphans hold " append: (sorted join: ", ")).
-  (data set: "") forEach: [ :f | try holds workspace: workspace relative: ("fixtures/" append: (f name)) content: (f content) ].
+  (data set: "") forEach: [ :f | try holds workspace: workspace relative: ((tree append: "/") append: (f name)) content: (f content) ].
+  ;; Faults.ob's operations: refusals and injected failures changed nothing
+  ;; but the files they were meant to publish.
+  faulted := List empty: File.
+  faulted := faulted push: (text name: "latched" content: "").
+  faulted := faulted push: (text name: "kept" content: "abcd").
+  faulted := faulted push: (text name: "durable" content: "h").
+  try exactly workspace: workspace relative: (tree append: "/opfaults") files: faulted others: (List empty: Text).
   report text: "Native reads, lines, writes, replacement and injected failures passed".
+  ret Ok { v: 0 }.
+].
+
+;; Build the client plain or with `opt` (-O), run it in a fixture tree of its
+;; own and check everything it left there. The plain tree already exists: the
+;; allocation counts run in it first.
+client workspace: Suite::Workspace host: bool flags: List[Text] opt: Text -> Result[i32] [
+  plain := (opt isEmpty).
+  tree := plain ifTrue: [ "fixtures" ] ifFalse: [ "fixtures-O" ].
+  plain ifFalse: [ try fixtures workspace: workspace host: host tree: tree ].
+  all := #( "--heap-stats" ) inject: flags into: [ :a :f | a push: f ].
+  all := plain ifTrue: [ all ] ifFalse: [ all push: opt ].
+  program := try Suite::build workspace: workspace flags: all
+    out: (plain ifTrue: [ "files-test" ] ifFalse: [ "files-test-O" ]) timeout: 10min.
+  o := run workspace: workspace program: program timeout: 120s tree: tree.
+  unsealed := setPathMode root: (workspace root) relativePath: (tree append: "/ops/sealed") mode: 448.
+  stderr := ((o stderr) utf8Lossy).
+  ((stderr trimmed) isEmpty) ifFalse: [ report text: (stderr trimmed) ].
+  try Suite::require that: (((Suite::exitOf o: o) = 0) & (Suite::clean stderr: stderr))
+    else: ("files-test failed: " append: (Suite::said o: o)).
+  try unsealed.
+  try observations workspace: workspace host: host tree: tree.
+  try opsChecks workspace: workspace tree: tree.
+  host
+    ifTrue: [ try hostChecks workspace: workspace flags: flags tree: tree ]
+    ifFalse: [ try outputChecks workspace: workspace tree: tree ].
+  report text: (("The client passed with flags [" append: opt) append: "]").
   ret Ok { v: 0 }.
 ].
 
@@ -787,25 +912,15 @@ inside workspace: Suite::Workspace host: bool publish: bool rustc: Option[Path] 
     source := try FileTree::join root: (workspace suite) relative: "profile/host.rs".
     flags := try Suite::rustFixture workspace: workspace rustc: rustc source: source.
   ].
-  try fixtures workspace: workspace host: host.
+  try fixtures workspace: workspace host: host tree: "fixtures".
   host ifFalse: [ try allocations workspace: workspace flags: flags ].
-  program := try Suite::build workspace: workspace flags: (#( "--heap-stats" ) inject: flags into: [ :all :f | all push: f ])
-    out: "files-test" timeout: 10min.
-  o := run workspace: workspace program: program timeout: 120s.
-  stderr := ((o stderr) utf8Lossy).
-  ((stderr trimmed) isEmpty) ifFalse: [ report text: (stderr trimmed) ].
-  try Suite::require that: (((Suite::exitOf o: o) = 0) & (Suite::clean stderr: stderr))
-    else: ("files-test failed: " append: (Suite::said o: o)).
-  try observations workspace: workspace host: host.
+  #( "", "-O" ) forEach: [ :opt | try client workspace: workspace host: host flags: flags opt: opt ].
   host ifTrue: [
-    try hostChecks workspace: workspace flags: flags.
     try race workspace: workspace flags: flags.
     publish ifTrue: [ try publication workspace: workspace ].
     ret Ok { v: "passed" }.
   ].
-  produced := #( "stale-old", "stale-new", "positioned", "staged", "staged-empty", "busy",
-    "out-0", "out-1", "out-4095", "out-4096", "out-4097", "bounded", "streamed", "reuse" ).
-  try faultChecks workspace: workspace flags: flags produced: produced.
+  try memoryReplay workspace: workspace flags: flags.
   try race workspace: workspace flags: flags.
   ret Ok { v: "passed" }.
 ].

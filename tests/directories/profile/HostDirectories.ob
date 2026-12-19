@@ -3,6 +3,7 @@ IMPORT Bytes, Text, U := Text.UTF8;
 TYPE Handle* = RECORD key: INTEGER END;
 
 EXTERN "C" PROCEDURE Make(path: CSTRING): INTEGER ["dir_create"];
+EXTERN "C" PROCEDURE Unlink(path: CSTRING): INTEGER ["dir_remove"];
 EXTERN "C" PROCEDURE Stat(path: CSTRING): INTEGER ["dir_inspect"];
 EXTERN "C" PROCEDURE Size(): INTEGER ["dir_size"];
 EXTERN "C" PROCEDURE Root(path: CSTRING): INTEGER ["dir_open"];
@@ -18,6 +19,8 @@ PROCEDURE IsSeparator*(ch: CHAR): BOOLEAN;
 BEGIN RETURN ch = "/" END IsSeparator;
 PROCEDURE Create*(path: STRING): INTEGER;
 BEGIN RETURN Make(path) END Create;
+PROCEDURE Remove*(path: STRING): INTEGER;
+BEGIN RETURN Unlink(path) END Remove;
 PROCEDURE Inspect*(path: STRING; VAR kind, size: INTEGER): INTEGER;
 VAR why: INTEGER;
 BEGIN

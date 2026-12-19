@@ -6,7 +6,8 @@
 ;; the deterministic Linux binding (profile/HostDirectories.ob) with a C shim
 ;; and Native.ob over a fixture tree. With --provided, the compiler's own
 ;; Host.Directories with Portable.ob as Main and Native.ob over the same tree.
-;; Each client is built once with --heap-stats and must leave no live record.
+;; Each client is built with --heap-stats, unoptimized and with -O, and must
+;; leave no live record.
 ;; The suite has no fixture models.
 ;;
 ;;   native stdlib: P scratch: S gritpack: G [compiler: C]
@@ -42,29 +43,31 @@ stage workspace: Suite::Workspace profile: Symbol -> Result[i32] [
 ].
 
 ;; check.py's fixtures(): the tree Native.ob walks.
-fixtures workspace: Suite::Workspace -> Result[i32] [
-  try createDirectories root: (workspace root) relativePath: "work/tree/src/lib" mode: 493.
-  try createDirectories root: (workspace root) relativePath: "work/tree/build" mode: 493.
-  try Suite::write workspace: workspace relative: "work/tree/src/a.ob" content: "ab".
-  try Suite::write workspace: workspace relative: "work/tree/src/lib/b.ob" content: "".
-  try Suite::write workspace: workspace relative: "work/tree/build/generated.ob" content: "four".
-  try Suite::write workspace: workspace relative: "work/tree/README" content: "1234567".
-  try Suite::write workspace: workspace relative: "work/tree/.env" content: "".
-  try createLink root: (workspace root) relativePath: "work/tree/src/back" target: "..".
-  try createLink root: (workspace root) relativePath: "work/tree/broken" target: "missing".
-  try createDirectories root: (workspace root) relativePath: "work/empty" mode: 493.
-  try createDirectories root: (workspace root) relativePath: "work/unicode/é" mode: 493.
-  try Suite::write workspace: workspace relative: "work/unicode/é/🙂" content: "".
-  try createDirectories root: (workspace root) relativePath: "work/swap/src" mode: 493.
-  try createDirectories root: (workspace root) relativePath: "work/outside" mode: 493.
-  try Suite::write workspace: workspace relative: "work/outside/secret" content: "keep".
-  try createDirectories root: (workspace root) relativePath: "work/bad" mode: 493.
+fixtures workspace: Suite::Workspace dir: Text -> Result[i32] [
+  try createDirectories root: (workspace root) relativePath: (dir append: "/tree/src/lib") mode: 493.
+  try createDirectories root: (workspace root) relativePath: (dir append: "/tree/build") mode: 493.
+  try Suite::write workspace: workspace relative: (dir append: "/tree/src/a.ob") content: "ab".
+  try Suite::write workspace: workspace relative: (dir append: "/tree/src/lib/b.ob") content: "".
+  try Suite::write workspace: workspace relative: (dir append: "/tree/build/generated.ob") content: "four".
+  try Suite::write workspace: workspace relative: (dir append: "/tree/README") content: "1234567".
+  try Suite::write workspace: workspace relative: (dir append: "/tree/.env") content: "".
+  try createLink root: (workspace root) relativePath: (dir append: "/tree/src/back") target: "..".
+  try createLink root: (workspace root) relativePath: (dir append: "/tree/broken") target: "missing".
+  try createDirectories root: (workspace root) relativePath: (dir append: "/empty") mode: 493.
+  ;; A link to an empty directory: Remove must refuse the link, not follow it.
+  try createLink root: (workspace root) relativePath: (dir append: "/hollow") target: "empty".
+  try createDirectories root: (workspace root) relativePath: (dir append: "/unicode/é") mode: 493.
+  try Suite::write workspace: workspace relative: (dir append: "/unicode/é/🙂") content: "".
+  try createDirectories root: (workspace root) relativePath: (dir append: "/swap/src") mode: 493.
+  try createDirectories root: (workspace root) relativePath: (dir append: "/outside") mode: 493.
+  try Suite::write workspace: workspace relative: (dir append: "/outside/secret") content: "keep".
+  try createDirectories root: (workspace root) relativePath: (dir append: "/bad") mode: 493.
   ;; (root / "bad" / os.fsdecode(b"bad\xff")).touch(): a name that is not UTF-8.
   bad := try Octets fromHex: "626164ff".
-  try createFileOctets root: (workspace root) relativePath: "work/bad" name: bad
+  try createFileOctets root: (workspace root) relativePath: (dir append: "/bad") name: bad
     content: (Octets fromUtf8: "") mode: 420.
   ;; os.mkfifo(root / "pipe"): mode 0o666, subject to the umask.
-  try createPipe root: (workspace root) relativePath: "work/pipe" mode: 438.
+  try createPipe root: (workspace root) relativePath: (dir append: "/pipe") mode: 438.
   ret Ok { v: 0 }.
 ].
 
@@ -106,10 +109,22 @@ inside workspace: Suite::Workspace profile: Symbol cc: Option[Path] -> Result[Te
     fixture := try Suite::cFixture workspace: workspace cc: cc source: source.
     flags := fixture inject: flags into: [ :all :f | all push: f ].
   ].
+  ;; Each client is built unoptimized and with -O, and each build runs in a
+  ;; fresh fixture tree of its own.
+  #( "", "-O" ) forEach: [ :opt |
+    built := (opt isEmpty) ifTrue: [ flags ] ifFalse: [ flags push: opt ].
+    dir := (opt isEmpty) ifTrue: [ "work" ] ifFalse: [ "work-O" ].
+    try exercise workspace: workspace profile: profile flags: built dir: dir.
+  ].
+  ret Ok { v: "passed" }.
+].
+
+;; One build of the client, run in `dir`, and the tree it leaves checked.
+exercise workspace: Suite::Workspace profile: Symbol flags: List[Text] dir: Text -> Result[i32] [
   program := try Suite::build workspace: workspace flags: flags out: "test" timeout: 10min.
-  try createDirectories root: (workspace root) relativePath: "work" mode: 493.
-  work := try Suite::path workspace: workspace relative: "work".
-  (profile = #scripted) ifFalse: [ try fixtures workspace: workspace ].
+  try createDirectories root: (workspace root) relativePath: dir mode: 493.
+  work := try Suite::path workspace: workspace relative: dir.
+  (profile = #scripted) ifFalse: [ try fixtures workspace: workspace dir: dir ].
   o := observeProcess program: program args: (List empty: Text) directory: work timeout: 40s
     stdoutLimit: 16MiB stderrLimit: 16MiB.
   stderr := ((o stderr) utf8Lossy).
@@ -117,22 +132,31 @@ inside workspace: Suite::Workspace profile: Symbol cc: Option[Path] -> Result[Te
   try Suite::require that: (((Suite::exitOf o: o) = 0) & (Suite::clean stderr: stderr))
     else: ("test failed: " append: (Suite::said o: o)).
   (profile = #scripted) ifTrue: [
-    report text: "Scripted preorder, limits, pruning, aliasing and cleanup failures passed".
-    ret Ok { v: "passed" }.
+    report text: (("Scripted preorder, limits, pruning, aliasing, cleanup failures and removal reasons passed with flags [" append: (flags join: " ")) append: "]").
+    ret Ok { v: 0 }.
   ].
-  try is workspace: workspace relative: "work/new" kind: #Directory.
-  try absent workspace: workspace relative: "work/missing".
-  try absent workspace: workspace relative: "work/oops".
-  try is workspace: workspace relative: "work/tree/src/back" kind: #Link.
-  try is workspace: workspace relative: "work/tree/broken" kind: #Link.
-  try holds workspace: workspace relative: "work/tree/README" content: "1234567".
-  try holds workspace: workspace relative: "work/outside/secret" content: "keep".
+  try is workspace: workspace relative: (dir append: "/new") kind: #Directory.
+  try absent workspace: workspace relative: (dir append: "/missing").
+  try absent workspace: workspace relative: (dir append: "/oops").
+  try is workspace: workspace relative: (dir append: "/tree/src/back") kind: #Link.
+  try is workspace: workspace relative: (dir append: "/tree/broken") kind: #Link.
+  try holds workspace: workspace relative: (dir append: "/tree/README") content: "1234567".
+  try holds workspace: workspace relative: (dir append: "/outside/secret") content: "keep".
+  ;; Removal: one empty directory at a time; refusals leave entries and targets.
+  try absent workspace: workspace relative: (dir append: "/doomed").
+  try absent workspace: workspace relative: (dir append: "/ensured").
+  try absent workspace: workspace relative: (dir append: "/new/inner").
+  try is workspace: workspace relative: (dir append: "/hollow") kind: #Link.
+  try is workspace: workspace relative: (dir append: "/empty") kind: #Directory.
+  try is workspace: workspace relative: (dir append: "/tree/src/lib") kind: #Directory.
+  try holds workspace: workspace relative: (dir append: "/tree/src/lib/b.ob") content: "".
+  (profile = #native) ifTrue: [ try absent workspace: workspace relative: (dir append: "/faulted") ].
   (profile = #native) ifTrue: [
-    try is workspace: workspace relative: "work/swap/src" kind: #Link.
-    try is workspace: workspace relative: "work/moved" kind: #Directory.
+    try is workspace: workspace relative: (dir append: "/swap/src") kind: #Link.
+    try is workspace: workspace relative: (dir append: "/moved") kind: #Directory.
   ].
-  report text: "Native directory entries, metadata, retained names and bounded traversal passed".
-  ret Ok { v: "passed" }.
+  report text: (("Native directory entries, metadata, retained names, bounded traversal and removal passed with flags [" append: (flags join: " ")) append: "]").
+  ret Ok { v: 0 }.
 ].
 
 check stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] profile: Symbol cc: Option[Path] -> Result[Text] [

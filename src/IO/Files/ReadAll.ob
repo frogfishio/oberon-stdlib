@@ -2,7 +2,7 @@ MODULE IO.Files;
 IMPORT IO, M := Bytes.Managed;
 
 CONST Validate* = 1; Open* = 2; Read* = 3; Closing* = 4; Write* = 5; Publish* = 6; Decode* = 7;
-      Cleanup* = 8; InvalidUTF8* = 14;
+      Cleanup* = 8; Durability* = 9; InvalidUTF8* = 14;
       NotApplicable* = 0; NotPublished* = 1; Published* = 2; Unknown* = 3;
 TYPE Report* = RECORD
        stage*, reason*, closeReason*, cleanupReason*, publication*, errorAt*: INTEGER

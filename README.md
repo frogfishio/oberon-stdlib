@@ -144,8 +144,8 @@ not affect callers of the published 0.1.0 API.
 | [`IO.Console`](docs/Signatures.md#ioconsole) | Print UTF-8, send diagnostics to stderr and transfer byte ranges. Scripted provider available. |
 | [`Process`](docs/Signatures.md#process) | User arguments, invocation name and environment lookup. Scripted provider available. |
 | [`Path`](docs/Signatures.md#path) | Clean, join, inspect and relativize POSIX and Windows paths on any host. |
-| [`IO.Directories`](docs/Signatures.md#iodirectories) | Create, ensure, check existence, inspect metadata, list and walk with limits. |
-| [`IO.Files`](docs/Signatures.md#iofiles) | Copy streams a bounded atomic replacement. ReadText, WriteText, ReadAll, Replace, exclusive Create, truncate, append and checked streaming transfers. BeginReplace, FinishReplace and CancelReplace stream an atomic replacement. Position reports the offset of read and non-append handles. ReadExact, ReadExactRange, WriteAll and the resumable ReadTransfer and WriteTransfer. |
+| [`IO.Directories`](docs/Signatures.md#iodirectories) | Create, ensure, check existence, inspect metadata, remove one empty directory, list and walk with limits. |
+| [`IO.Files`](docs/Signatures.md#iofiles) | Copy streams a bounded atomic replacement. ReadText, WriteText, ReadAll, Replace, exclusive Create, truncate, append and checked streaming transfers. BeginReplace, FinishReplace and CancelReplace stream an atomic replacement. FinishDurable adds durability. Position, Seek, Size, Truncate and Sync on open handles; Remove and Rename (atomic, with an optional no-replace). ReadExact, ReadExactRange, WriteAll and the resumable ReadTransfer and WriteTransfer. |
 | [`IO.Files.Lines`](docs/Signatures.md#iofileslines) | Checked-profile UTF-8 iteration over regular files. |
 | [`IO.Lines`](docs/Signatures.md#iolines) | Scan byte chunks with caller-owned scratch. Next returns a byte range. Heap-free: builds with `--heap none`. |
 | [`IO.Lines.Text`](docs/Signatures.md#iolinestext) | NextText runs IO.Lines.Next and decodes a Ready line into a validated STRING. InvalidUTF8 reports a malformed line. |

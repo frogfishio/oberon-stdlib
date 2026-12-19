@@ -56,7 +56,7 @@ VAR report: F.Report; value: BYTES; f: F.File; log: STRING;
 BEGIN
   Registry; CopyCases;
   Modes;
-  Sizes(log); StaleFiles; StaleLines; Positions; Staged; Busy;
+  Sizes(log); StaleFiles; StaleLines; Positions; Staged; Busy; Operations;
   ASSERT(F.WriteText("observations", log, report) = IO.Ok);
   TextFiles;
   ASSERT(F.OpenRead(f, "missing") = IO.Failed); ASSERT(F.Reason(f) = F.Missing);

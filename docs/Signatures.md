@@ -241,7 +241,7 @@ IO.Console.WriteSome(output: INTEGER; src: ARRAY OF BYTE; start, count: INTEGER;
 - `Info` — `kind: INTEGER; hasSize: BOOLEAN; size: INTEGER`
 - `Limits` — `maxDepth, maxEntries, maxPathBytes: INTEGER`
 
-Constants include `Busy`, `Denied`, `Directory`, `EntryLimit`, `Exists`, `HostError`, `Inactive`, `InvalidLimit`, `InvalidPath`, `Link`, `LinkRefused`, `Missing`, `NoMemory`, `None`, `NotDirectory`, `Other`, `PathLimit`, `Regular`, `TooLarge`, `UnrepresentableName`, `Unsupported`.
+Constants include `Busy`, `Denied`, `Directory`, `EntryLimit`, `Exists`, `HostError`, `Inactive`, `InvalidLimit`, `InvalidPath`, `Link`, `LinkRefused`, `Missing`, `NoMemory`, `None`, `NotDirectory`, `NotEmpty`, `Other`, `PathLimit`, `Regular`, `TooLarge`, `UnrepresentableName`, `Unsupported`.
 
 ```oberon
 IO.Directories.CheckExists(path: STRING; VAR present: BOOLEAN; VAR why: INTEGER): INTEGER
@@ -252,6 +252,7 @@ IO.Directories.Inspect(path: STRING; VAR info: Info; VAR why: INTEGER): INTEGER
 IO.Directories.Next(VAR c: Cursor; VAR entry: Entry): BOOLEAN
 IO.Directories.Open(VAR c: Cursor; root: STRING): INTEGER
 IO.Directories.Reason(VAR c: Cursor): INTEGER
+IO.Directories.Remove(path: STRING; VAR why: INTEGER): INTEGER
 IO.Directories.SkipChildren(VAR c: Cursor)
 IO.Directories.Status(VAR c: Cursor): INTEGER
 IO.Directories.Walk(VAR c: Cursor; root: STRING; limits: Limits): INTEGER
@@ -266,7 +267,7 @@ IO.Directories.Walk(VAR c: Cursor; root: STRING; limits: Limits): INTEGER
 - `Replacement` — `opaque record`
 - `Report` — `stage, reason, closeReason, cleanupReason, publication, errorAt: INTEGER`
 
-Constants include `Busy`, `Cleanup`, `Closing`, `Decode`, `Denied`, `Exists`, `Inactive`, `InvalidLimit`, `InvalidPath`, `InvalidUTF8`, `IsDirectory`, `Missing`, `NoMemory`, `None`, `NotApplicable`, `NotPublished`, `Open`, `Other`, `Publish`, `Published`, `Read`, `StorageFull`, `TooLarge`, `Unknown`, `Unsupported`, `Validate`, `Write`, `WrongMode`.
+Constants include `Busy`, `Cleanup`, `Closing`, `CrossDevice`, `Decode`, `Denied`, `Durability`, `Exists`, `Inactive`, `InvalidLimit`, `InvalidPath`, `InvalidUTF8`, `IsDirectory`, `Missing`, `NoMemory`, `None`, `NotApplicable`, `NotPublished`, `Open`, `Other`, `Publish`, `Published`, `Read`, `StorageFull`, `TooLarge`, `Unknown`, `Unsupported`, `Validate`, `Write`, `WrongMode`.
 
 ```oberon
 IO.Files.BeginReplace(VAR r: Replacement; VAR f: File; path: STRING; VAR report: Report): INTEGER
@@ -274,6 +275,7 @@ IO.Files.CancelReplace(VAR r: Replacement; VAR report: Report): INTEGER
 IO.Files.Close(VAR f: File): INTEGER
 IO.Files.Copy(source, destination: STRING; maxBytes: INTEGER; VAR report: CopyReport): INTEGER
 IO.Files.Create(VAR f: File; path: STRING): INTEGER
+IO.Files.FinishDurable(VAR r: Replacement; VAR report: Report): INTEGER
 IO.Files.FinishReplace(VAR r: Replacement; VAR report: Report): INTEGER
 IO.Files.OpenAppend(VAR f: File; path: STRING): INTEGER
 IO.Files.OpenRead(VAR f: File; path: STRING): INTEGER
@@ -286,7 +288,13 @@ IO.Files.ReadSome(VAR f: File; VAR dst: ARRAY OF BYTE; start, count: INTEGER; VA
 IO.Files.ReadText(path: STRING; maxBytes: INTEGER; VAR value: STRING; VAR report: Report): INTEGER
 IO.Files.ReadTransfer(VAR f: File; VAR dst: ARRAY OF BYTE; VAR t: IO.Transfer.State; VAR n: INTEGER): INTEGER
 IO.Files.Reason(VAR f: File): INTEGER
+IO.Files.Remove(path: STRING; VAR why: INTEGER): INTEGER
+IO.Files.Rename(from, to: STRING; replace: BOOLEAN; VAR why: INTEGER): INTEGER
 IO.Files.Replace(path: STRING; value: BYTES; VAR report: Report): INTEGER
+IO.Files.Seek(VAR f: File; offset: INTEGER): INTEGER
+IO.Files.Size(VAR f: File; VAR bytes: INTEGER): INTEGER
+IO.Files.Sync(VAR f: File): INTEGER
+IO.Files.Truncate(VAR f: File; length: INTEGER): INTEGER
 IO.Files.WriteAll(VAR f: File; src: ARRAY OF BYTE; VAR n: INTEGER): INTEGER
 IO.Files.WriteAllRange(VAR f: File; src: ARRAY OF BYTE; part: Bytes.Range; VAR sent: INTEGER): INTEGER
 IO.Files.WriteSome(VAR f: File; src: ARRAY OF BYTE; start, count: INTEGER; VAR n: INTEGER): INTEGER
