@@ -1,0 +1,71 @@
+{
+  "format": "oberon-network-statuses/1",
+  "suites": [
+    "files",
+    "files-host",
+    "relay",
+    "tcp",
+    "udp",
+    "udp-host"
+  ],
+  "relocations": [
+    {
+      "file": "src/IO.ob",
+      "constants": [
+        {
+          "name": "End",
+          "value": 1000
+        },
+        {
+          "name": "Truncated",
+          "value": 999
+        },
+        {
+          "name": "WouldBlock",
+          "value": 998
+        },
+        {
+          "name": "NoSpace",
+          "value": 997
+        },
+        {
+          "name": "Closed",
+          "value": 996
+        },
+        {
+          "name": "Failed",
+          "value": 995
+        },
+        {
+          "name": "InvalidRange",
+          "value": 994
+        },
+        {
+          "name": "NoProgress",
+          "value": 993
+        },
+        {
+          "name": "ProviderError",
+          "value": 992
+        },
+        {
+          "name": "Busy",
+          "value": 991
+        }
+      ]
+    },
+    {
+      "file": "src/Net/UDP.ob",
+      "constants": [
+        {
+          "name": "WrongFamily",
+          "value": 990
+        },
+        {
+          "name": "TooLarge",
+          "value": 989
+        }
+      ]
+    }
+  ]
+}

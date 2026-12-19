@@ -1,0 +1,121 @@
+;; The package version and every in-tree pin of it, kept as one value.
+;;
+;; The stdlib's version is the `version` line of the [package] table in
+;; gritpack.toml. Every test project under tests/ that depends on the stdlib
+;; pins exactly that version, as `"@oberon/stdlib" = "=<version>"`. A release
+;; changes them together and nowhere else.
+;;
+;;   check stdlib: P      every pin equals the package version; reads only
+;;   set stdlib: P version: V
+;;                        the package version and every pin become V, after
+;;                        the tree has been checked consistent; then checked
+;;                        again. V is MAJOR.MINOR.PATCH with an optional
+;;                        -PRERELEASE of dot-separated [0-9A-Za-z-] parts.
+module Oberon::Version.
+
+use Std::FileTree.
+use Oberon::Suite.
+
+;; --- reading ------------------------------------------------------------------------------
+
+;; One manifest's pin of the stdlib: the manifest, and the version it names.
+struct Pin { file: Text, version: Text }.
+
+;; The `version = "..."` value of gritpack.toml's [package] table, which must be
+;; given exactly once there.
+packageVersion stdlib: Path -> Result[Text] [
+  text := try Suite::readText root: stdlib relative: "gritpack.toml".
+  inPackage := false.
+  found := List empty: Text.
+  (text lines) forEach: [ :raw |
+    line := (raw trimmed).
+    (line startsWith: "[") ifTrue: [ inPackage := (line = "[package]") ].
+    (inPackage & (line startsWith: "version = \"") & (line endsWith: "\"")) ifTrue: [
+      found := found push: (((line replace: "version = \"" with: "") replace: "\"" with: "")) ].
+  ].
+  try Suite::require that: ((found count) = 1)
+    else: "gritpack.toml must give the [package] version exactly once".
+  ret Ok { v: (found at: 0) }.
+].
+
+;; Every manifest beneath tests/ and the stdlib pin in it, if any. A manifest
+;; that names the stdlib must pin it exactly once, with "=".
+pins stdlib: Path -> Result[List[Pin]] [
+  all := try FileTree::entries root: stdlib prefix: "tests" excludedRoot: (List empty: Text).
+  manifests := (((all select: [ :e | ((e path) endsWith: "/gritpack.toml") ]) collect: [ :e | (e path) ]) sorted).
+  found := List empty: Pin.
+  manifests forEach: [ :file |
+    text := try Suite::readText root: stdlib relative: file.
+    named := ((text lines) collect: [ :l | (l trimmed) ]) select: [ :l | (l startsWith: "\"@oberon/stdlib\"") ].
+    ((named count) > 0) ifTrue: [
+      try Suite::require that: ((named count) = 1) else: (file append: " names @oberon/stdlib more than once").
+      line := (named at: 0).
+      try Suite::require that: ((line startsWith: "\"@oberon/stdlib\" = \"=") & (line endsWith: "\""))
+        else: (((file append: " must pin the stdlib exactly, as \"@oberon/stdlib\" = \"=<version>\": ")) append: line).
+      found := found push: Pin { file: file,
+        version: ((line replace: "\"@oberon/stdlib\" = \"=" with: "") replace: "\"" with: "") }.
+    ].
+  ].
+  ret Ok { v: found }.
+].
+
+;; MAJOR.MINOR.PATCH, each a number without a leading zero, then an optional
+;; -PRERELEASE of non-empty dot-separated [0-9A-Za-z-] identifiers.
+valid version: Text -> bool [
+  ret ((("^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(-[0-9A-Za-z-]+(\.[0-9A-Za-z-]+)*)?$"#regex findAll: version) count) = 1).
+].
+
+;; The package version, once every pin and the version itself have been checked.
+consistent stdlib: Path -> Result[Text] [
+  version := try packageVersion stdlib: stdlib.
+  try Suite::require that: (valid version: version) else: ("not a release version: " append: version).
+  all := try pins stdlib: stdlib.
+  try Suite::require that: ((all isEmpty) not) else: "no test project pins the stdlib".
+  stale := all reject: [ :p | (p version) = version ].
+  stale forEach: [ :p | report text: ((((p file) append: " pins ") append: (p version)) append: (", not " append: version)) ].
+  try Suite::require that: (stale isEmpty)
+    else: ((Text from: (stale count)) append: (" pins differ from the package version " append: version)).
+  report text: ((((Text from: (all count)) append: " pins equal the package version ")) append: version).
+  ret Ok { v: version }.
+].
+
+;; --- writing ------------------------------------------------------------------------------
+
+;; Replace one file's text, keeping its mode, and read it back.
+rewrite stdlib: Path file: Text from: Text to: Text -> Result[i32] [
+  text := try Suite::readText root: stdlib relative: file.
+  try Suite::require that: ((text occurrencesOf: from) = 1)
+    else: ((file append: " does not hold exactly one ") append: from).
+  changed := text replace: from with: to.
+  state := try observePath root: stdlib relativePath: file.
+  try Suite::require that: ((state kind) = #File) else: (file append: " is not a file").
+  try removeTree root: stdlib relativePath: file maxEntries: 1 maxDepth: 1.
+  try createFileOctets root: stdlib relativePath: file content: (Octets fromUtf8: changed) mode: (state mode).
+  back := try Suite::readText root: stdlib relative: file.
+  try Suite::require that: (back = changed) else: (file append: " was not written as changed").
+  ret Ok { v: 1 }.
+].
+
+;; --- entries ------------------------------------------------------------------------------
+
+export check stdlib: Path -> Result[Text] [
+  version := try consistent stdlib: stdlib.
+  ret Ok { v: ("consistent at " append: version) }.
+].
+
+export set stdlib: Path version: Text -> Result[Text] [
+  try Suite::require that: (valid version: version) else: ("not a release version: " append: version).
+  old := try consistent stdlib: stdlib.
+  (old = version) ifTrue: [ ret Ok { v: ("already at " append: version) } ].
+  try rewrite stdlib: stdlib file: "gritpack.toml"
+    from: (("version = \"" append: old) append: "\"") to: (("version = \"" append: version) append: "\"").
+  all := try pins stdlib: stdlib.
+  all forEach: [ :p |
+    try rewrite stdlib: stdlib file: (p file)
+      from: (("\"@oberon/stdlib\" = \"=" append: old) append: "\"")
+      to: (("\"@oberon/stdlib\" = \"=" append: version) append: "\"").
+  ].
+  now := try consistent stdlib: stdlib.
+  try Suite::require that: (now = version) else: ("the package version is " append: now).
+  ret Ok { v: ((((old append: " -> ") append: version) append: ", ") append: ((Text from: (all count)) append: " pins")) }.
+].

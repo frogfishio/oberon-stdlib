@@ -147,7 +147,25 @@ export check std: Text -> Text [
   prepareStatuses std: std.
   checked := suites having: "models".
   checked forEach: [ :suite | models suite: suite std: std ].
+  version std: std.
   ret "check".
+].
+
+;; The package version and every in-tree pin of it agree
+;; (tests/support/version.capt). A release changes them together with
+;; `captain run .bosun/version.capb set stdlib=<root> version=<V>`.
+version std: Text -> Text [
+  build := "compile version".
+  run named: build program: "captain"
+    args: #( "build", "tests/support/version.capt", "-I", std, "-I", "tests/support", "-o", ".bosun/version.capb" )
+    timeout: 2min.
+  root := projectPath of: ".".
+  name := "version pins".
+  run named: name program: "captain"
+    args: #( "run", ".bosun/version.capb", "check", ("stdlib=" append: root),
+             "--read-only", "--log", ".bosun/version.runlog" )
+    after: #( build ) timeout: 2min.
+  ret name.
 ].
 
 ;; Every suite, each with the debug and the release compiler, then the network
@@ -174,9 +192,8 @@ prepareStatuses std: Text -> Text [
 ;; The network-status check, mandatory at integration. Host status numbers and
 ;; IO's overlap, so a provider that passes a raw host number through passes
 ;; every plain run. For each compiler, once per run, this makes a fresh snapshot
-;; of the stdlib
-;; (and the oberon-examples beside it) in <scratch>/network-statuses-<profile>
-;; with the statuses oberon-ecosystem/network-statuses.json gives (Ok stays 0;
+;; of the stdlib in <scratch>/network-statuses-<profile>
+;; with the statuses tests/support/network-statuses.json gives (Ok stays 0;
 ;; each declared exactly once, or the snapshot is refused), records its inputs
 ;; digest, runs the network suites' native entries against it, verifies that
 ;; the snapshot is unchanged, and removes it. A suite run and the verification
@@ -185,8 +202,7 @@ prepareStatuses std: Text -> Text [
 statuses std: Text debug: Text release: Text gritpack: Text rustc: Text cc: Text scratch: Text -> Text [
   compiled := prepareStatuses std: std.
   root := projectPath of: ".".
-;; Generated from network-statuses.json SHA-256 b685251114e641f95820b27571b138220869f740b5bd7b533c717edda63415a8. Its suites
-;; that are not this stdlib's are checked by their own packages: async-io-net, http, http-host, relay-tcp, ring-tcp, workers.
+;; Generated from tests/support/network-statuses.json SHA-256 5e34ee98d7bdbf5c9366b0c987a3ef04a33ea3c03a21e773f2ce221fa2ab629a.
   filesBuild := prepare suite: "files" std: std.
   relayBuild := prepare suite: "relay" std: std.
   tcpBuild := prepare suite: "tcp" std: std.
@@ -195,7 +211,7 @@ statuses std: Text debug: Text release: Text gritpack: Text rustc: Text cc: Text
   snapshot := "network statuses snapshot debug".
   run named: snapshot program: "captain"
     args: #( "run", ".bosun/statuses.capb", "snapshot", ("stdlib=" append: root), ("scratch=" append: scratch),
-             ("into=" append: into), "statuses=b685251114e641f95820b27571b138220869f740b5bd7b533c717edda63415a8",
+             ("into=" append: into), "statuses=5e34ee98d7bdbf5c9366b0c987a3ef04a33ea3c03a21e773f2ce221fa2ab629a",
              "--allow-write", scratch, "--log", ".bosun/network-statuses-snapshot-debug.runlog" )
     pendingExit: #( 3 ) unjudgedExit: #( 2 ) after: #( compiled ) timeout: 10min.
   stdlib := ((scratch append: "/") append: into) append: "/oberon-stdlib".
@@ -223,7 +239,7 @@ statuses std: Text debug: Text release: Text gritpack: Text rustc: Text cc: Text
   snapshot := "network statuses snapshot release".
   run named: snapshot program: "captain"
     args: #( "run", ".bosun/statuses.capb", "snapshot", ("stdlib=" append: root), ("scratch=" append: scratch),
-             ("into=" append: into), "statuses=b685251114e641f95820b27571b138220869f740b5bd7b533c717edda63415a8",
+             ("into=" append: into), "statuses=5e34ee98d7bdbf5c9366b0c987a3ef04a33ea3c03a21e773f2ce221fa2ab629a",
              "--allow-write", scratch, "--log", ".bosun/network-statuses-snapshot-release.runlog" )
     pendingExit: #( 3 ) unjudgedExit: #( 2 ) after: #( compiled ) timeout: 10min.
   stdlib := ((scratch append: "/") append: into) append: "/oberon-stdlib".

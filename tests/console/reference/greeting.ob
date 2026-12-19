@@ -1,0 +1,28 @@
+MODULE Main;
+IMPORT Process, IO, C := IO.Console;
+
+PROCEDURE main*(): INTEGER;
+VAR name: STRING; code, status, diagnostic: INTEGER;
+BEGIN
+  code := 0;
+  IF Process.ArgumentCount() > 1 THEN
+    code := 64;
+    diagnostic := C.ErrorLine("usage: greet [NAME]")
+  ELSE
+    IF Process.ArgumentCount() = 1 THEN
+      status := Process.Argument(0, name)
+    ELSE
+      status := Process.Environment("GREET_NAME", name);
+      IF status = Process.Missing THEN name := "world"; status := Process.Ok END
+    END;
+    IF status # Process.Ok THEN
+      code := 1;
+      diagnostic := C.ErrorLine("cannot read name")
+    ELSIF C.PrintLine("Hello, " + name + "!") # IO.Ok THEN
+      code := 1;
+      diagnostic := C.ErrorLine("cannot write greeting")
+    END
+  END;
+  RETURN code
+END main;
+END Main.

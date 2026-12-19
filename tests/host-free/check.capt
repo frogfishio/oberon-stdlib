@@ -28,9 +28,7 @@
 ;; A compiler without the portable subset refuses with exit 1, nothing on
 ;; standard output, and a standard error that is exactly the capture refusal
 ;; whose every further line is an unbound SYSTEM import (any alias). That
-;; refusal is defined once, in oberon-ecosystem/reproductions/system-without-host/
-;; expect.py, and shared there with native.py's capability probe; its HEAD,
-;; EDGE and CASES are ported here as data. check.py calls a build so refused
+;; refusal's HEAD, EDGE and CASES are kept here as data. check.py calls a build so refused
 ;; BLOCKED (exit 3, pending); Captain has no pending verdict yet (D2), so a
 ;; blocked build ends the run #Pending on that toolchain request. Any other
 ;; exit, signal, output, crash, wrong answer or timeout FAILs the build.
@@ -496,7 +494,7 @@ assertHostFree workspace: Suite::Workspace -> Result[i32] [
     state := try observePath root: (workspace root) relativePath: ((entry name) append: "/gritpack.toml").
     ((state kind) = #Missing) ifFalse: [ members := members push: (entry name) ].
   ].
-  try Suite::require that: ((members sorted) = #( "client", "oberon-stdlib" ))
+  try Suite::require that: ((members sorted) = (#( "client", (Suite::stdlibName workspace: workspace) ) sorted))
     else: ("assert_host_free: the workspace members are " append: (listRepr items: (members sorted))).
   all := try FileTree::entries root: (workspace root) prefix: "" excludedRoot: (List empty: Text).
   manifests := (all select: [ :e | (leafOf path: (e path)) = "gritpack.toml" ]) collect: [ :e | (e path) ].

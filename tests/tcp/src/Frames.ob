@@ -1,0 +1,80 @@
+MODULE Frames;
+IMPORT Binary, Buf, Bytes;
+
+CONST MaxPayload* = 8;
+  Ready* = 0; NeedMore* = 1; Blocked* = 2; End* = 3;
+  Truncated* = 4; TooLarge* = 5; NoSpace* = 6;
+
+TYPE Decoder* = RECORD
+  data: ARRAY 10 OF BYTE;
+  used: INTEGER
+END;
+
+(* The input prefix and packet are disjoint. Check all bounds before writing. *)
+PROCEDURE Append*(VAR packet: ARRAY OF BYTE; VAR used: INTEGER;
+                  payload: ARRAY OF BYTE; count: INTEGER): BOOLEAN;
+VAR header: ARRAY 2 OF BYTE; head, body: Bytes.Range; pos: INTEGER; ok: BOOLEAN;
+BEGIN
+  pos := 0;
+  ok := (count <= MaxPayload) & Binary.WriteU16BE(header, pos, count);
+  IF ok THEN
+    IF count = LEN(payload) THEN
+      ok := Buf.AppendPair(packet, used, header, payload)
+    ELSE
+      ok := Bytes.Prefix(payload, count, body)
+            & Bytes.Prefix(header, pos, head)
+            & Buf.AppendParts(packet, used, header, head, payload, body)
+    END
+  END;
+  RETURN ok
+END Append;
+
+PROCEDURE Reset*(VAR d: Decoder);
+BEGIN
+  d.used := 0
+END Reset;
+
+(* Offer src[pos..limit). Advance only past bytes actually buffered. *)
+PROCEDURE Feed*(VAR d: Decoder; src: ARRAY OF BYTE; VAR pos: INTEGER;
+                limit: INTEGER): INTEGER;
+VAR n: INTEGER; copied: BOOLEAN;
+BEGIN
+  n := -1;
+  IF (pos >= 0) & (pos <= limit) & (limit <= LEN(src)) THEN
+    n := limit - pos;
+    IF n > LEN(d.data) - d.used THEN n := LEN(d.data) - d.used END;
+    copied := Bytes.Copy(src, pos, n, d.data, d.used);
+    ASSERT(copied);
+    pos := pos + n;
+    d.used := d.used + n
+  END;
+  RETURN n
+END Feed;
+
+(* Only Ready consumes a frame or changes the output. EOF follows all offered bytes. *)
+PROCEDURE Next*(VAR d: Decoder; eof, accept: BOOLEAN;
+                VAR payload: ARRAY OF BYTE; VAR count: INTEGER): INTEGER;
+VAR trial, body: Bytes.Range; status, size: INTEGER; moved: BOOLEAN;
+BEGIN
+  trial.start := 0; trial.count := d.used;
+  status := NeedMore;
+  IF Binary.TakeU16BE(d.data, trial, size) = Binary.Ready THEN
+    IF size > MaxPayload THEN status := TooLarge
+    ELSIF Bytes.Take(trial, size, body) = Bytes.Ready THEN
+      IF ~accept THEN status := Blocked
+      ELSIF ~Bytes.Copy(d.data, body.start, body.count, payload, 0) THEN status := NoSpace
+      ELSE
+        moved := Bytes.Move(d.data, trial.start, trial.count, 0);
+        ASSERT(moved);
+        count := size;
+        d.used := trial.count;
+        status := Ready
+      END
+    END
+  END;
+  IF eof & (status = NeedMore) THEN
+    IF d.used = 0 THEN status := End ELSE status := Truncated END
+  END;
+  RETURN status
+END Next;
+END Frames.

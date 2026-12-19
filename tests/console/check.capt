@@ -19,8 +19,7 @@
 ;; and cannot read its own, and those modes read none. /dev/full is a write,
 ;; so `provided` must be run with `--allow-write /dev/full`.
 ;;
-;; The reference is ../oberon-ecosystem/specifications/reference beside the
-;; stdlib, as check.py finds it.
+;; The reference greeting is tests/console/reference/greeting.ob.
 ;;
 ;;   models stdlib: P     console_process.py's model of the greeting and of
 ;;                        output stops; reads only
@@ -36,8 +35,7 @@ use Std::Json.
 use Std::Programs.
 
 reference stdlib: Path -> Result[Path] [
-  above := try Suite::parent path: stdlib.
-  ret FileTree::join root: above relative: "oberon-ecosystem/specifications/reference".
+  ret FileTree::join root: stdlib relative: "tests/console/reference".
 ].
 
 client workspace: Suite::Workspace -> Text [ ret (Suite::suiteName workspace: workspace) append: "/src". ].

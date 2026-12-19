@@ -1,17 +1,14 @@
-;; The network status control (oberon-ecosystem/native.py
-;; --check-network-statuses): the network suites run again against a private
+;; The network status control: the network suites run again against a private
 ;; snapshot whose public status constants have other numbers. Host ABI numbers
 ;; and IO numbers overlap (host 2 is IO.Truncated, host 12 is UDP.TooLarge), so
 ;; a provider that passes a raw host number through passes every plain run; in
 ;; the snapshot it no longer equals the constant the client compares with.
 ;;
-;; The rules are native.py's, exactly. The constants and their numbers are
-;; oberon-ecosystem/network-statuses.json, the profile's only data, which
-;; native.py reads with load_network_statuses() and this module reads with
-;; `statuses`, refusing what that refuses (TESTING.md, "network-statuses.json").
-;; There is no other copy. remap_network then gives each listed constant its
-;; number, each declared exactly once as `NAME* = <digits>;`, and anything else
-;; is refused. Ok and every constant not listed keep their values.
+;; The constants and their numbers are tests/support/network-statuses.json,
+;; the profile's only data, which this module reads with `statuses`. There is
+;; no other copy. The snapshot gives each listed constant its number, each
+;; declared exactly once as `NAME* = <digits>;`, and anything else is refused.
+;; Ok and every constant not listed keep their values.
 ;;
 ;; As a program:
 ;;
@@ -20,9 +17,8 @@
 ;;                        bosun.capt was generated from; any other file is
 ;;                        refused, so the generated suite list is never stale.
 ;;                        <S>/<D> holds oberon-stdlib (src, docs, tests,
-;;                        README.md, LICENSE, gritpack.toml) and the
-;;                        oberon-examples beside it, as native.py's snapshot
-;;                        holds them, with the stdlib's statuses relocated.
+;;                        README.md, LICENSE, gritpack.toml), with its
+;;                        statuses relocated.
 ;;                        <S>/<D> must not exist; on a failure nothing is left.
 ;;   verify scratch: S into: D
 ;;                        the snapshot's inputs digest again, which must equal the
@@ -46,7 +42,7 @@ use Oberon::Suite.
 ;; --- network-statuses.json ---------------------------------------------------------
 
 ;; One constant and the number it takes in the snapshot. `file` is the path from
-;; the repository root, as the document gives it; `value` is the number's
+;; the stdlib root, as the document gives it; `value` is the number's
 ;; digits exactly as written (a JSON integer from 1 to 2^63-1 has one spelling).
 export struct Relocation { file: Text, name: Text, value: Text }.
 
@@ -200,13 +196,12 @@ positive digits: Text -> bool [
   ret (digits = "9223372036854775807") | (digits < "9223372036854775807").
 ].
 
-;; Read oberon-ecosystem/network-statuses.json beneath the repository root
-;; `root` (TESTING.md, "network-statuses.json"). A refusal under any rule is
-;; #Unjudged, so `captain run` exits 2: a malformed runner data file means
-;; nothing can be judged, as native.py's usage error does. Its message starts
+;; Read tests/support/network-statuses.json beneath the stdlib root `root`.
+;; A refusal under any rule is #Unjudged, so `captain run` exits 2: a malformed
+;; runner data file means nothing can be judged. Its message starts
 ;; with the rule's code. Nothing is changed before the whole file has been read.
 export statuses root: Path -> Result[Statuses] [
-  outcome := statuses root: root file: "oberon-ecosystem/network-statuses.json".
+  outcome := statuses root: root file: "tests/support/network-statuses.json".
   outcome ifOk: [ :s | ] ifFail: [ :e |
     code := rule kind: (e kind).
     ((code isEmpty) not) ifTrue: [
@@ -364,17 +359,6 @@ export conformance corpus: Path out: Path reader: Text -> Result[Text] [
   ret Ok { v: ((Text from: (verdicts count)) append: " verdicts written") }.
 ].
 
-;; The relocations of files inside a snapshot that holds the directories
-;; `holds` beneath the repository root. Each other file is reported, not changed:
-;; this snapshot does not hold it.
-within statuses: Statuses holds: List[Text] -> List[Relocation] [
-  inside := (statuses relocations) select: [ :r | holds includes: (((r file) splitOn: "/") at: 0) ].
-  (((statuses relocations) collect: [ :r | (r file) ]) distinct) forEach: [ :file |
-    (holds includes: ((file splitOn: "/") at: 0)) ifFalse: [ report text: ("not in this snapshot: " append: file) ].
-  ].
-  ret inside.
-].
-
 ;; native.py's pattern for one name: rf"\b{name}\*\s*=\s*\d+;". Python's `\s`
 ;; on text is Unicode white space and the separators 0x1C-0x1F, which the
 ;; engine's `\s` (the White_Space property) leaves out, so they are added.
@@ -488,11 +472,11 @@ copyOne from: Path name: Text to: Path as: Text -> Result[i32] [
   ret Ok { v: 1 }.
 ].
 
-;; What native.py's snapshot holds of the stdlib and of oberon-examples, beneath
-;; `root`, with the statuses of the files it holds relocated.
+;; The snapshot of the stdlib beneath `root`, with its statuses relocated.
 fill stdlib: Path root: Path statuses: Statuses -> Result[i32] [
-  above := try Suite::parent path: stdlib.
-  name := Suite::leaf path: stdlib.
+  ;; The snapshot always holds the stdlib as oberon-stdlib, whatever its
+  ;; directory is called; bosun.capt runs the suites from there.
+  name := "oberon-stdlib".
   try createDirectories root: root relativePath: name mode: 493.
   copied := 0.
   #( "src", "docs", "tests" ) forEach: [ :folder |
@@ -503,11 +487,9 @@ fill stdlib: Path root: Path statuses: Statuses -> Result[i32] [
     n := try copyOne from: stdlib name: file to: root as: name.
     copied := copied + n.
   ].
-  examples := try FileTree::join root: above relative: "oberon-examples".
-  n := try copyTree from: examples relative: "" to: root as: "oberon-examples".
-  copied := copied + n.
   report text: (("copied " append: (Text from: copied)) append: " files").
-  ret relocateAll all: (within statuses: statuses holds: #( name, "oberon-examples" )) root: root.
+  inside := try FileTree::join root: root relative: name.
+  ret relocateAll all: (statuses relocations) root: inside.
 ].
 
 ;; native.py's inputs digest, over every file beneath `root` in path order:
@@ -557,11 +539,12 @@ checkInto into: Text -> Result[i32] [
 ;; went wrong, a failed snapshot leaves nothing behind.
 export snapshot stdlib: Path scratch: Path into: Text statuses: Text -> Result[Text] [
   try checkInto into: into.
-  ((Suite::leaf path: stdlib) = "oberon-stdlib")
-    ifFalse: [ ret Fail { err: (Suite::problem why: ("not an oberon-stdlib: " append: (Text from: stdlib))) } ].
+  ;; The stdlib is known by its manifest, whatever its directory is called.
+  manifest := try Suite::readText root: stdlib relative: "gritpack.toml".
+  ((((manifest lines) collect: [ :l | (l trimmed) ]) includes: "name = \"@oberon/stdlib\"") not)
+    ifTrue: [ ret Fail { err: (Suite::problem why: ("not the Oberon stdlib (gritpack.toml): " append: (Text from: stdlib))) } ].
   ;; The profile, read whole before anything is made.
-  repository := try Suite::parent path: stdlib.
-  profile := try statuses root: repository.
+  profile := try statuses root: stdlib.
   ;; bosun.capt names the suites of the file it was generated from; any other
   ;; file means nothing here can be judged.
   ((profile sha256) = statuses) ifFalse: [ ret Fail { err: Err { kind: #Unjudged,
