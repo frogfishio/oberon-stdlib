@@ -1,8 +1,11 @@
 # Migrating to the Oberon standard library 1.0.0
 
-This page covers two starting points: the published 0.1.0 package, and the
-1.0.0 release candidates (rc.1 to rc.3). The [signatures](Signatures.md) list
-every public procedure, type and constant of 1.0.0.
+Use this guide to upgrade from 0.1.0 or a 1.0 release candidate. See the
+[public signatures](Signatures.md) for the 1.0.0 API.
+
+For an existing project, set the dependency in `gritpack.toml` under
+`[dependencies]` to `"@oberon/stdlib" = "=1.0.0"`. Run `gritpack sync` and
+`gritpack verify`, then commit the updated manifest and lock together.
 
 ## From 0.1.0
 
@@ -27,7 +30,11 @@ What does change is the toolchain around the library:
 - **Rebuild together.** Rebuild libraries and clients with the same compiler,
   so that every archive has the same archive revision.
 
-## From the release candidates
+## From RC4
+
+Update the dependency and lock as above. The Oberon module sources are unchanged from RC4.
+
+## From RC1 through RC3
 
 - **IO.Lines.NextText moved to IO.Lines.Text.** Import `LT := IO.Lines.Text`
   and change `L.NextText(...)` to `LT.NextText(...)`. The argument list is
@@ -39,8 +46,8 @@ What does change is the toolchain around the library:
   directory that still has entries. A `CASE` over these statuses with no ELSE
   branch must cover the new values.
 - **Process.Children** is new. It starts and supervises child programs over
-  the compiler's Host.Children binding. See its
-  [specification](specs/PROCESS-CHILDREN.md).
+  the compiler's Host.Children binding. See the
+  [child process guide](Platform.md#processchildren).
 
 ## Language changes that affect library callers
 

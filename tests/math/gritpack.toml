@@ -7,4 +7,4 @@ description = "Checked arithmetic and rounding conformance."
 files = ["src/**"]
 
 [dependencies]
-"@oberon/stdlib" = "=1.0.0-rc.4"
+"@oberon/stdlib" = "=1.0.0"

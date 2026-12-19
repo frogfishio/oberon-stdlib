@@ -1,8 +1,8 @@
 # Oberon-07z standard library 1.0
 
-**RC4 preparation · Linux x86-64 · private candidate 1.0.0-rc.4**
+**1.0.0 · MIT source package · Linux x86-64**
 
-This is a private qualification build. Checked items have client or review evidence. Open items remain visible until accepted or explicitly deferred. See [current tasks](TODO.md), [module guide](README.md) and [public signatures](docs/Signatures.md).
+The owner selected the merged RC4 sources for 1.0.0. The release checklist below records the earlier qualification plan. Remaining qualification items are deferred for this source release. Checked items have client or review evidence. Open items remain visible until accepted or explicitly deferred. See [current tasks](TODO.md), [module guide](README.md) and [public signatures](docs/Signatures.md).
 
 The working tree adds Arena.OpenBounded, Process.Children, file management and durable replacement
 to the frozen RC3 API. All 441 RC3 procedure signatures are retained. The

@@ -1,6 +1,8 @@
-# oberon-stdlib
+# Oberon standard library
 
-The standard library for Oberon-07z. [Install and run](#install) · [Browse modules](#modules) · [Find a signature](docs/Signatures.md) · [Run examples](docs/Examples.md)
+`@oberon/stdlib` 1.0.0 is an [MIT-licensed](LICENSE) source library for Oberon-07z. It ships 40 modules with no external package dependencies. The compiler supplies SYSTEM and Host modules.
+
+[Install and run](#install) · [Browse modules](#modules) · [Find a signature](docs/Signatures.md) · [Run examples](docs/Examples.md)
 
 | I want to… | Start here |
 |---|---|
@@ -14,7 +16,7 @@ and Arena for groups of allocations with one lifetime. Array bounds checks canno
 tell which bytes were filled by the last read. Pass the live range explicitly.
 Close owned resources and discard blocks after their arena resets.
 
-Checked OS examples target Linux x86-64. macOS and Windows have not been qualified. Path.Windows processes Windows syntax on any host. The compiler supplies SYSTEM and Host modules directly.
+Checked OS examples target Linux x86-64. macOS and Windows have not been qualified. Path.Windows processes Windows syntax on any host.
 
 ## Heap-free modules
 
@@ -56,6 +58,8 @@ tools in a separate store.
 
 ## Migrating from RC3
 
+See the [migration guide](docs/Migration.md) for 0.1.0 and all 1.0 release candidates.
+
 - Rebuild dependent archives for v5r6 and update the exact dependency and lock together. An RC3 lock continues to select RC3.
 - [Arena.Open](docs/Core.md#arena) now accepts caller-sized budgets and grows the owner index and mark storage. Choose Arena.OpenBounded to retain the old capacity, owner admission and nesting checks. Check Arena.NoMemory when opening or adding a mark.
 - [Text.Fmt](docs/Text.md#building-and-laying-out-output) builder calls accept widths above 4096. Enforce a separate application width policy if needed. Direct STRING calls retain MaxWidth.
@@ -64,11 +68,7 @@ tools in a separate store.
 
 ## Install
 
-Use the Oberon compiler with built-in SYSTEM and Host modules and Gritpack
-1.2.90 with Taxis. This candidate is @oberon/stdlib 1.0.0-rc.4. Pin the exact version in a registry that carries it. An existing RC3 lock restores the earlier package.
-Both examples use the same dependency. The first also
-works with the public 0.1.0 release. The second requires a release containing
-IO.Files and IO.Console.
+Use Oberon 1.0.0 and Gritpack 1.2.90 or later with Taxis. Both examples use the same source package. The compiler builds the modules your program imports.
 
 ```sh
 oberon new sample
@@ -94,7 +94,7 @@ END Main.
 ```
 
 ```sh
-gritpack add @oberon/stdlib =1.0.0-rc.4
+gritpack add @oberon/stdlib =1.0.0
 gritpack verify
 oberon build . --heap none -o demo
 ./demo
@@ -865,22 +865,7 @@ that signal. Directories.Remove accepts only an empty directory.
 
 ## Running the tests
 
-Run these commands in a source checkout. The package omits the tests and
-`bosun.capt`. Each `tests/<suite>/check.capt` runs through Bosun with
-Captain build 1000 and Gritpack 1.2.90 or later for capture leases. `bosun check` compiles every suite and runs the
-fixture models; a suite's task builds and runs its native clients with both
-compilers:
-
-```sh
-bosun check std=$CAPTAIN/std
-bosun text std=$CAPTAIN/std debug=$OBERON_DEBUG release=$OBERON_RELEASE \
-  gritpack=$GRITPACK scratch=$TMPDIR      # one suite; `bosun list` names them all
-bosun test std=$CAPTAIN/std debug=$OBERON_DEBUG release=$OBERON_RELEASE \
-  gritpack=$GRITPACK rustc=$RUSTC cc=$CC scratch=$TMPDIR   # every suite
-```
-
-Exit 3 means a step is pending (something the check needs is not provided
-yet) and 2 that it could not be judged; neither is a pass.
+The [source repository](https://github.com/frogfishio/oberon-stdlib) includes the tests and the Bosun runner. See `docs/Testing.md` in a checkout for setup and commands. Running the tests requires Captain and Bosun 1.0.1 or later. Applications only need the compiler and Gritpack.
 
 ## Licence
 

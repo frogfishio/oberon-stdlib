@@ -1,20 +1,13 @@
-# Standard library · RC4 preparation
+# Standard library · 1.0.0
 
 The [1.0 completion plan](STDLIB-1.0.md) records the proposed release scope, decisions and acceptance gates. This file tracks the next implementation tasks.
 
-## Publication prerequisites
+## Source release
 
-Use the [RC4 review](RC4.md) to distinguish working evidence, freeze requirements and release checks.
+- [x] Prepare the MIT source package and update all 35 in-tree client pins to 1.0.0. The [migration guide](docs/Migration.md) covers earlier releases.
+- [ ] Publish the reviewed source package to Gritpack and record the registry digest.
 
-- [x] Close the [P1 limit register](LIMITS.md). The wider line and formatting paths passed. The release owner accepted the [indexed Arena trade-offs](LIMITS.md#alien-comparison-review) for RC4.
-- [ ] Pair the exact Oberon and stdlib 1.0.0 capsules under refreshed governing pins before public release. Use v5r6 archives and Gritpack 1.2.90+.
-
-- [x] Resolve B1–B7. IO.Files wraps Size, Seek, Truncate, Sync, Remove, Rename and durable replacement (FinishDurable over InstallDurable). IO.Directories wraps Remove.
-- [x] Resolve Host.Children and implement and run the Process.Children client. Host.Children is compiler-provided; the process suite drives the client through every PX case and passes with both compilers.
-- [x] Reconcile installed API coverage, examples and links. The working package passed private installation and frozen restore on both build 244 compilers.
-- [x] Prepare RC4 with the new version, 35 exact client pins, README, toolchain identities and capsule digest.
-- [ ] Freeze the reviewed revision after joint pin approval.
-- [ ] Qualify the frozen candidate and complete public delivery following [release evidence](STDLIB-1.0.md#10-release-evidence). Keep private and public installation results separate.
+The [RC4 review](RC4.md) and [previous release checklist](STDLIB-1.0.md#10-release-evidence) preserve the original evidence. The owner deferred further qualification for this release.
 
 ## 1.1 research
 

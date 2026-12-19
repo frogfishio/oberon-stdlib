@@ -7,4 +7,4 @@ description = "Public-client checks for heap-free modules."
 files = ["src/**"]
 
 [dependencies]
-"@oberon/stdlib" = "=1.0.0-rc.4"
+"@oberon/stdlib" = "=1.0.0"

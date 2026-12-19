@@ -7,4 +7,4 @@ description = "Text.Fmt field layout, integer and fixed fields, builder atomicit
 files = ["src/**"]
 
 [dependencies]
-"@oberon/stdlib" = "=1.0.0-rc.4"
+"@oberon/stdlib" = "=1.0.0"
