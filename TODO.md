@@ -4,8 +4,8 @@ The [1.0 completion plan](STDLIB-1.0.md) records the proposed release scope, dec
 
 ## Publication prerequisites
 
-- [ ] Resolve B1–B7, or document a release-scope deferral.
-- [ ] Resolve Host.Children and implement and run the Process.Children client, or document a release-scope deferral.
+- [ ] Resolve B1–B7, or document a release-scope deferral. The compiler provides all seven bindings and InstallDurable; IO.Files and IO.Directories do not wrap them yet.
+- [x] Resolve Host.Children and implement and run the Process.Children client. Host.Children is compiler-provided; the process suite drives the client through every PX case and passes with both compilers.
 - [ ] Complete [public delivery](STDLIB-1.0.md#10-release-evidence) after the release-scope decisions. Check the published digest and replay installation and restore.
 
 ## Implemented foundations
@@ -69,7 +69,7 @@ PROCEDURE TakeU32BE*(src: ARRAY OF BYTE; VAR remaining: Bytes.Range;
 - [x] **1.0 requirement:** worst-case linear substring search in Bytes, Text and Text.Strings (see [STDLIB-1.0 §10](STDLIB-1.0.md#10-release-evidence)).
 - [x] **1.0 requirement (C10):** a runnable `--heap none` client for every module advertised as heap-free. See the [module inventory](README.md#heap-free-modules) and [native checks](../oberon-ecosystem/TESTING.md#heap-free-coverage-c10).
 - [x] Benchmark large repeated-prefix misses in Bytes and Text, short-read allocation and file lookup before changing algorithms. Record compiler hash, heap mode, peak memory, sizes and median timings. Require the same answers on both builds.
-- [x] Run [native checks](../oberon-ecosystem/TESTING.md) and reference applications on both builds. Only process remains pending on Host.Children.
+- [x] Run [native checks](../oberon-ecosystem/TESTING.md) and reference applications on both builds. All 33 suites pass, process included.
 
 ## Residiuum · P10
 

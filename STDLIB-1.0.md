@@ -61,11 +61,11 @@ The memory model uses caller buffers for scratch, managed values for independent
 ### 5. Filesystem and processes
 
 - [ ] Review Files.Remove, Rename, Copy, Seek, Position, Size, Sync and Truncate, exclusive temporary creation and Directories.Remove. Specify overwrite, symlink and cross-filesystem behavior. Keep recursive deletion out of the default remove call. Path.Join is lexical and cannot enforce containment.
-  Reviewed BeginReplace, FinishReplace, CancelReplace and Position with the compiler-provided modules. RC2 adds bounded IO.Files.Copy and CopyReport. The lower-level streaming client passed across filesystems. Awaiting bindings B1–B7 in [file management operations](../oberon-ecosystem/specifications/FILES-OPERATIONS.md).
+  Reviewed BeginReplace, FinishReplace, CancelReplace and Position with the compiler-provided modules. RC2 adds bounded IO.Files.Copy and CopyReport. The lower-level streaming client passed across filesystems. The compiler provides bindings B1–B7 (and InstallDurable for B4's durable install); IO.Files and IO.Directories do not wrap them yet. See [file management operations](../oberon-ecosystem/specifications/FILES-OPERATIONS.md).
 - [x] Test missing, existing, denied, empty and large files. Inject short writes, failed close, failed publication and cleanup. Distinguish atomic visibility from durable storage. Verify copied stale identities cannot reach newly opened handles.
   Both builds passed the scripted cases, competing publishers, directory cursor reuse, and [checked Linux review](../oberon-ecosystem/specifications/FILES-OPERATIONS.md#checked-linux-acceptance). Durability remains unimplemented.
-- [ ] Decide the minimum Process execution API with a client that launches, waits, cancels and reaps a child. Use explicit arguments. Keep pools, pipes for jobs and scheduling policy in Workers.
-  [Process.Children](../oberon-ecosystem/specifications/PROCESS-CHILDREN.md) has a contract and oracle. Host.Children and the native client are missing. Workers cannot substitute for arbitrary argument vectors.
+- [x] Decide the minimum Process execution API with a client that launches, waits, cancels and reaps a child. Use explicit arguments. Keep pools, pipes for jobs and scheduling policy in Workers.
+  [Process.Children](../oberon-ecosystem/specifications/PROCESS-CHILDREN.md) has a contract and oracle. Host.Children is compiler-provided, and the process suite runs the native client through every PX case with both compilers. Workers cannot substitute for arbitrary argument vectors.
 
 ### 6. Everyday text
 
@@ -104,19 +104,19 @@ Untested means there is no qualification claim. Processing Windows-style paths o
 | Time.Now | Tested, CLOCK_MONOTONIC | Untested | Untested | time |
 | Time.Wall | Tested after the epoch. Host time before the epoch traps, not exercised | Untested | Untested | time |
 | Time arithmetic, simulation and WaitMillis | Tested, both builds, unoptimized and -O | Untested | Untested | time |
-| Process.Children (proposed) | Blocked on Host.Children | Blocked | Blocked. Terminate will be Unsupported | process is pending |
+| Process.Children | Tested with the native client, both builds | Untested, no provider | Untested, no provider. Terminate will be Unsupported | process |
 | Portable byte, text, binary, math and clock arithmetic | Tested, including the advertised heap-free subset | Untested | Untested | heap-free, host-free, binary, text, math, time |
 | Console stdin, stdout, stderr | Tested | Untested | Untested | console-host |
 | Files, position, streaming and atomic replacement | Tested, no durability promise | Untested | Untested | files-host, config-file-host, settings-host |
 | Directory creation, metadata and traversal | Tested | Untested | Untested | directories-host |
 | TCP, readiness and UDP | Loopback and remapped statuses tested | Untested | Untested | tcp, ring-tcp, udp-host, relay-tcp |
-| Additional file operations B1–B7 | Awaiting bindings | Unqualified | Unqualified | §5 |
+| Additional file operations B1–B7 | Bindings provided; no IO wrappers yet | Unqualified | Unqualified | §5 |
 
 ### 10. Release evidence
 
 - [x] Candidate package installation and fresh-consumer DX. On both pinned builds, install and restore portable and checked-host clients from empty homes, verify the locked payload and run at default and -O. Compare all 29 public 0.1.0 procedure headers and run the unchanged compatibility client.
 - [ ] Public delivery. Publish under a fresh version with migration notes for any incompatible changes. Repeat the clean install and frozen restore checks against the published capsule and verify its digest.
-- [x] Run the [native suite](../oberon-ecosystem/TESTING.md) and reference applications on identical inputs with the pinned debug and release compilers. Each passed 60 runnable suites, 12 remapped status suites and 11 heap-free suites. Profiles overlap. The process suite remains pending under §5. Repeat after any input or tool change.
+- [x] Run the [native suite](../oberon-ecosystem/TESTING.md) and reference applications on identical inputs with the pinned debug and release compilers. Each passed 60 runnable suites, 12 remapped status suites and 11 heap-free suites. Profiles overlap. The process suite now passes too. Repeat after any input or tool change.
 - [x] Benchmark repeated-prefix searches, snapshot allocation, one-byte file transfers, lookup at increasing open-handle counts and steady-state arena reuse. Record workload, peak memory and median timings before optimizing.
   RC2 integrates PERF1 block decoding, bulk snapshots and indexed handle lookup. The [file guide](docs/IO.md#iofiles) covers Copy. RC1 measured both optimized compiler outputs on Linux x86-64. Each passed 560 timed search cases, plus allocation probes on both heaps, file transfers with one-byte and 512-byte caps, lookup through 4,096 handles and seven-round arena retention and rewind. Load varied. Use medians for workload characterization only. Preserve the earlier complexity gate and rerun affected measurements after changes.
 - [x] **Release requirement: worst-case linear substring search.** Bytes.Find, Contains and FindRange, Text.Find, FindFrom, Contains and LastIndex (and through them Count, Cut, Replace and Fields), and Text.Strings.Find must do O(n + m) work in the worst case, including preprocessing and extent scans, with O(1) auxiliary words and unchanged signatures and results. Acceptance needs: a differential oracle over all short binary strings; comparison counts from an instrumented copy of the shipped code against a fixed linear bound, with the old repeated scan shown to fail it; both pinned builds at default and -O; and a rerun of the batch-17 adversarial grid. Contract, bound, proofs and acceptance: [Substring search](../oberon-ecosystem/specifications/SEARCH.md).
