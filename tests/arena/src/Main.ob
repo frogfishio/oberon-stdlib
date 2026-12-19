@@ -1,0 +1,309 @@
+MODULE Main;
+IMPORT A := Arena, Bytes, Text, U := Text.UTF8;
+
+PROCEDURE Ranges;
+VAR h, other, alias: A.Handle; b, sentinel, foreign, empty, saved, zero: A.Block;
+    src, dst: ARRAY 4 OF BYTE; hi, lo, i: INTEGER;
+BEGIN
+  hi := 9223372036854775807; lo := ORD({63});
+  ASSERT((A.Used(h) = -1) & (A.Capacity(h) = -1) & (A.Length(h, b) = -1));
+  ASSERT(A.Release(h) = A.Closed); ASSERT(A.Reset(h) = A.Closed);
+  ASSERT(A.Open(h, lo) = A.InvalidCapacity); ASSERT(A.Open(h, hi) = A.InvalidCapacity);
+  ASSERT(A.Open(h, 4) = A.Ok); alias := h;
+  ASSERT(A.Open(alias, 2) = A.Busy);
+  ASSERT(A.CopyOut(h, b, 0, 0, dst, 0) = A.InvalidBlock);
+  src[0] := 170; src[1] := 0; src[2] := 255; src[3] := 187;
+  (* M19 *)
+  ASSERT(A.Keep(h, src, 1, 2, b) = A.Ok); src[1] := 3; src[2] := 4;
+  dst[0] := 91; dst[3] := 92;
+  ASSERT(A.CopyOut(alias, b, 0, 2, dst, 1) = A.Ok);
+  ASSERT((dst[0] = 91) & (dst[1] = 0) & (dst[2] = 255) & (dst[3] = 92));
+  (* M20 *)
+  sentinel := b;
+  ASSERT(A.Keep(h, src, -1, 0, sentinel) = A.InvalidRange);
+  ASSERT(A.Keep(h, src, 0, -1, sentinel) = A.InvalidRange);
+  ASSERT(A.Keep(h, src, lo, hi, sentinel) = A.InvalidRange);
+  ASSERT(A.Keep(h, src, 1, hi, sentinel) = A.InvalidRange);
+  ASSERT(A.Keep(h, src, 3, 2, sentinel) = A.InvalidRange);
+  ASSERT((A.Used(h) = 2) & (A.Capacity(alias) = 4));
+  ASSERT(A.CopyOut(h, sentinel, 0, 2, dst, 1) = A.Ok);
+  ASSERT((dst[1] = 0) & (dst[2] = 255));
+  (* M21 *)
+  ASSERT(A.Keep(alias, src, 1, 2, saved) = A.Ok);
+  ASSERT(A.Keep(h, src, 0, 1, sentinel) = A.Full);
+  ASSERT(A.Keep(h, src, 4, 0, empty) = A.Ok);
+  ASSERT((A.Length(h, empty) = 0) & (A.Used(h) = 4));
+  ASSERT(A.CopyOut(h, empty, 0, 0, dst, 4) = A.Ok);
+  (* M22 *)
+  ASSERT(A.Open(other, 4) = A.Ok);
+  ASSERT(A.Keep(other, src, 0, 2, foreign) = A.Ok);
+  ASSERT(A.CopyOut(other, b, 0, 2, dst, 0) = A.InvalidBlock);
+  ASSERT(A.Write(h, foreign, 0, src, 0, 1) = A.InvalidBlock);
+  ASSERT(A.Write(h, b, 2, src, 1, 1) = A.InvalidRange);
+  ASSERT(A.Write(h, b, 0, src, hi, 1) = A.InvalidRange);
+  ASSERT(A.CopyOut(h, b, 0, 3, dst, 0) = A.InvalidRange);
+  ASSERT(A.CopyOut(h, b, 0, 2, dst, 3) = A.InvalidRange);
+  ASSERT(A.CopyOut(h, b, hi, lo, dst, 1) = A.InvalidRange);
+  ASSERT((dst[0] = 91) & (dst[1] = 0) & (dst[2] = 255) & (dst[3] = 92));
+  ASSERT(A.CopyOut(other, foreign, 0, 2, dst, 1) = A.Ok);
+  ASSERT((dst[1] = 170) & (dst[2] = 3));
+  ASSERT(A.CopyOut(h, saved, 0, 2, dst, 1) = A.Ok);
+  ASSERT((dst[1] = 3) & (dst[2] = 4));
+  ASSERT(A.CopyOut(h, sentinel, 0, 2, dst, 1) = A.Ok);
+  ASSERT((dst[1] = 0) & (dst[2] = 255));
+  ASSERT(A.Write(alias, b, 0, src, 3, 1) = A.Ok);
+  ASSERT(A.CopyOut(h, sentinel, 0, 1, dst, 1) = A.Ok); ASSERT(dst[1] = 187);
+  ASSERT(A.Release(other) = A.Ok);
+  (* M23 *)
+  zero := empty;
+  ASSERT(A.Reset(alias) = A.Ok);
+  ASSERT((A.Used(h) = 0) & (A.Capacity(h) = 4));
+  ASSERT(A.Keep(h, src, 0, 4, saved) = A.Ok);
+  ASSERT(A.CopyOut(h, b, 0, 0, dst, 0) = A.InvalidBlock);
+  ASSERT(A.Write(h, sentinel, 0, src, 0, 1) = A.InvalidBlock);
+  ASSERT(A.CopyOut(h, zero, 0, 0, dst, 0) = A.InvalidBlock);
+  ASSERT(A.Write(h, empty, 0, src, 0, 0) = A.InvalidBlock);
+  ASSERT(A.Length(h, b) = -1);
+  ASSERT(A.CopyOut(h, saved, 0, 4, dst, 0) = A.Ok);
+  FOR i := 0 TO 3 DO ASSERT(dst[i] = src[i]) END;
+  ASSERT(A.Release(h) = A.Ok)
+END Ranges;
+
+PROCEDURE Retain;
+VAR h: A.Handle; b: A.Block; src, copy: ARRAY 3 OF BYTE;
+    text: STRING; part: Bytes.Range; at: INTEGER;
+BEGIN
+  (* M26 *)
+  src[0] := 65; src[1] := 195; src[2] := 169;
+  ASSERT(A.Open(h, 3) = A.Ok);
+  ASSERT(A.Keep(h, src, 0, 3, b) = A.Ok);
+  ASSERT(A.CopyOut(h, b, 0, 3, copy, 0) = A.Ok);
+  ASSERT(Bytes.Prefix(copy, 3, part));
+  ASSERT(Text.DecodeField(copy, part, text, at) = U.Ok);
+  ASSERT(A.Reset(h) = A.Ok); ASSERT(A.Release(h) = A.Ok);
+  ASSERT(A.CopyOut(h, b, 0, 0, copy, 0) = A.Closed);
+  ASSERT((text = "Aé") & (copy[0] = 65) & (copy[1] = 195) & (copy[2] = 169));
+  copy[0] := 66; ASSERT(text = "Aé")
+END Retain;
+
+PROCEDURE Limits;
+VAR handles: ARRAY A.MaxOpen OF A.Handle; h: A.Handle; i: INTEGER;
+    empty, first: A.Block; src: ARRAY 1 OF BYTE;
+BEGIN
+  FOR i := 0 TO A.MaxOpen - 1 DO ASSERT(A.Open(handles[i], 0) = A.Ok) END;
+  ASSERT(A.Open(h, 0) = A.NoSlots);
+  FOR i := 0 TO A.MaxOpen - 1 DO ASSERT(A.Release(handles[i]) = A.Ok) END;
+  (* M27 *)
+  ASSERT(A.Open(h, 0) = A.Ok); ASSERT(A.Keep(h, src, 0, 0, first) = A.Ok);
+  FOR i := 1 TO 100000 DO ASSERT(A.Keep(h, src, 1, 0, empty) = A.Ok) END;
+  ASSERT((A.Used(h) = 0) & (A.Length(h, first) = 0) & (A.Length(h, empty) = 0));
+  ASSERT(A.Keep(h, src, 0, 1, empty) = A.Full);
+  ASSERT(A.Release(h) = A.Ok)
+END Limits;
+
+PROCEDURE Pages;
+VAR h: A.Handle; first, second: A.Block;
+    src, dst: ARRAY 8200 OF BYTE; i: INTEGER;
+BEGIN
+  ASSERT(A.Open(h, A.MaxBytes) = A.Ok);
+  FOR i := 0 TO 8199 DO src[i] := i MOD 251 END;
+  ASSERT(A.Keep(h, src, 0, 4095, first) = A.Ok);
+  ASSERT(A.Keep(h, src, 0, LEN(src), second) = A.Ok);
+  ASSERT(A.CopyOut(h, second, 0, LEN(dst), dst, 0) = A.Ok);
+  FOR i := 0 TO 8199 DO ASSERT(src[i] = dst[i]) END;
+  ASSERT(A.Write(h, second, 0, src, 100, 8100) = A.Ok);
+  ASSERT(A.CopyOut(h, second, 0, 8100, dst, 0) = A.Ok);
+  FOR i := 0 TO 8099 DO ASSERT(src[i + 100] = dst[i]) END;
+  ASSERT(A.CopyOut(h, first, 4094, 1, dst, 0) = A.Ok); ASSERT(dst[0] = src[4094]);
+  ASSERT(A.Release(h) = A.Ok)
+END Pages;
+
+
+(* A1-A5: Available and Alloc. Expected values are hand-derived from the spec. *)
+PROCEDURE Reserve;
+VAR h, alias, other: A.Handle; b, keep, z, foreign, sentinel: A.Block;
+    src, dst: ARRAY 8200 OF BYTE; hi, lo, i: INTEGER;
+BEGIN
+  hi := 9223372036854775807; lo := ORD({63});
+  ASSERT(A.Available(h) = -1);
+  ASSERT(A.Alloc(h, 0, b) = A.Closed); ASSERT(A.Length(h, b) = -1);
+  ASSERT(A.Open(h, 2 * 4096 + 2) = A.Ok); alias := h;
+  ASSERT(A.Available(h) = 8194);
+  (* A2: fresh pages read as zero, including across the page boundary. *)
+  ASSERT(A.Alloc(h, 4100, b) = A.Ok);
+  ASSERT((A.Length(alias, b) = 4100) & (A.Used(h) = 4100) & (A.Available(alias) = 4094));
+  FOR i := 0 TO LEN(dst) - 1 DO dst[i] := 77 END;
+  ASSERT(A.CopyOut(h, b, 0, 4100, dst, 0) = A.Ok);
+  FOR i := 0 TO 4099 DO ASSERT(dst[i] = 0) END; ASSERT(dst[4100] = 77);
+  (* A3: refusals keep b, Used and every prior byte. *)
+  FOR i := 0 TO LEN(src) - 1 DO src[i] := i MOD 253 + 1 END;
+  ASSERT(A.Write(h, b, 0, src, 0, 4100) = A.Ok);
+  sentinel := b;
+  ASSERT(A.Alloc(h, -1, sentinel) = A.InvalidRange);
+  ASSERT(A.Alloc(h, lo, sentinel) = A.InvalidRange);
+  ASSERT(A.Alloc(h, 4095, sentinel) = A.Full);
+  ASSERT(A.Alloc(h, hi, sentinel) = A.Full);
+  ASSERT((A.Used(h) = 4100) & (A.Length(h, sentinel) = 4100));
+  ASSERT(A.CopyOut(h, sentinel, 0, 4100, dst, 0) = A.Ok);
+  FOR i := 0 TO 4099 DO ASSERT(dst[i] = src[i]) END;
+  (* A5: exact fit, then zero-size requests at full capacity. *)
+  ASSERT(A.Alloc(h, 4094, keep) = A.Ok);
+  ASSERT((A.Available(h) = 0) & (A.Used(h) = 8194));
+  ASSERT(A.Alloc(h, 1, z) = A.Full);
+  ASSERT(A.Keep(h, src, 0, 1, z) = A.Full);
+  ASSERT(A.Alloc(h, 0, z) = A.Ok); ASSERT(A.Length(h, z) = 0);
+  ASSERT(A.CopyOut(h, keep, 4093, 1, dst, 0) = A.Ok); ASSERT(dst[0] = 0);
+  (* A4/A9: foreign blocks with equal coordinates. *)
+  ASSERT(A.Open(other, 8194) = A.Ok);
+  ASSERT(A.Alloc(other, 4100, foreign) = A.Ok);
+  ASSERT(A.Length(h, foreign) = -1); ASSERT(A.Length(other, b) = -1);
+  ASSERT(A.Fill(h, foreign, 0, 1, 9) = A.InvalidBlock);
+  ASSERT(A.Fill(other, b, 0, 1, 9) = A.InvalidBlock);
+  ASSERT(A.Copy(h, foreign, 0, 1, b, 0) = A.InvalidBlock);
+  ASSERT(A.Copy(h, b, 0, 1, foreign, 0) = A.InvalidBlock);
+  ASSERT(A.Release(other) = A.Ok);
+  ASSERT(A.Alloc(other, 0, foreign) = A.Closed);
+  (* A2: after Reset the same dirty offsets come back zeroed. *)
+  ASSERT(A.Reset(alias) = A.Ok);
+  ASSERT((A.Available(h) = 8194) & (A.Length(h, b) = -1) & (A.Length(h, z) = -1));
+  ASSERT(A.Keep(h, src, 0, 3, keep) = A.Ok);
+  ASSERT(A.Alloc(h, 8191, b) = A.Ok);
+  ASSERT(A.CopyOut(h, b, 0, 8191, dst, 0) = A.Ok);
+  FOR i := 0 TO 8190 DO ASSERT(dst[i] = 0) END;
+  ASSERT(A.CopyOut(h, keep, 0, 3, dst, 0) = A.Ok);
+  ASSERT((dst[0] = 1) & (dst[1] = 2) & (dst[2] = 3));
+  ASSERT(A.Release(alias) = A.Ok);
+  ASSERT((A.Available(h) = -1) & (A.Alloc(h, 0, b) = A.Closed))
+END Reserve;
+
+(* A6: Fill bounds, page crossing and preserved neighbours. *)
+PROCEDURE Fills;
+VAR h: A.Handle; b, before, after, stale: A.Block; dst: ARRAY 4200 OF BYTE;
+    one: ARRAY 1 OF BYTE; hi, i: INTEGER;
+BEGIN
+  hi := 9223372036854775807;
+  ASSERT(A.Fill(h, b, 0, 0, 1) = A.Closed);
+  ASSERT(A.Open(h, 3 * 4096) = A.Ok);
+  ASSERT(A.Alloc(h, 4000, before) = A.Ok);
+  ASSERT(A.Alloc(h, 200, b) = A.Ok);       (* offsets 4000..4199 cross 4096 *)
+  ASSERT(A.Alloc(h, 1, after) = A.Ok);
+  ASSERT(A.Fill(h, before, 0, 4000, 0AAH) = A.Ok);
+  ASSERT(A.Fill(h, after, 0, 1, 0BBH) = A.Ok);
+  ASSERT(A.Fill(h, b, 0, 200, 0FFH) = A.Ok);
+  ASSERT(A.Fill(h, b, 90, 10, 0) = A.Ok);  (* block offsets 90..99 = arena 4090..4099 *)
+  ASSERT(A.Fill(h, b, 200, 0, 1) = A.Ok);
+  ASSERT(A.Fill(h, b, 201, 0, 1) = A.InvalidRange);
+  ASSERT(A.Fill(h, b, 199, 2, 1) = A.InvalidRange);
+  ASSERT(A.Fill(h, b, -1, 1, 1) = A.InvalidRange);
+  ASSERT(A.Fill(h, b, 0, -1, 1) = A.InvalidRange);
+  ASSERT(A.Fill(h, b, 1, hi, 1) = A.InvalidRange);
+  ASSERT(A.Fill(h, b, hi, 1, 1) = A.InvalidRange);
+  ASSERT(A.Fill(h, stale, 0, 0, 1) = A.InvalidBlock);
+  ASSERT(A.CopyOut(h, b, 0, 200, dst, 0) = A.Ok);
+  FOR i := 0 TO 199 DO
+    IF (i >= 90) & (i < 100) THEN ASSERT(dst[i] = 0) ELSE ASSERT(dst[i] = 0FFH) END
+  END;
+  ASSERT(A.CopyOut(h, before, 3999, 1, one, 0) = A.Ok); ASSERT(one[0] = 0AAH);
+  ASSERT(A.CopyOut(h, after, 0, 1, one, 0) = A.Ok); ASSERT(one[0] = 0BBH);
+  stale := b; ASSERT(A.Reset(h) = A.Ok);
+  ASSERT(A.Alloc(h, 4000, before) = A.Ok); ASSERT(A.Alloc(h, 200, b) = A.Ok);
+  ASSERT(A.Fill(h, stale, 0, 1, 1) = A.InvalidBlock);
+  ASSERT(A.CopyOut(h, b, 0, 200, dst, 0) = A.Ok);
+  FOR i := 0 TO 199 DO ASSERT(dst[i] = 0) END;
+  ASSERT(A.Release(h) = A.Ok);
+  ASSERT(A.Fill(h, b, 0, 0, 1) = A.Closed)
+END Fills;
+
+(* A7: Copy inside one block in both directions across a page boundary,
+   between blocks, and refusal effects. The expected bytes come from the
+   source pattern by hand, not from Arena. *)
+PROCEDURE Copies;
+VAR h, other: A.Handle; b, c, z, foreign, stale: A.Block;
+    src, dst: ARRAY 300 OF BYTE; hi, i: INTEGER;
+BEGIN
+  hi := 9223372036854775807;
+  ASSERT(A.Open(h, 2 * 4096) = A.Ok);
+  ASSERT(A.Alloc(h, 3990, z) = A.Ok);
+  FOR i := 0 TO 299 DO src[i] := i MOD 256 END;
+  ASSERT(A.Keep(h, src, 0, 300, b) = A.Ok);     (* arena 3990..4289 *)
+  (* Forward overlap: dst before src. b[0..199] := old b[50..249]. *)
+  ASSERT(A.Copy(h, b, 50, 200, b, 0) = A.Ok);
+  ASSERT(A.CopyOut(h, b, 0, 300, dst, 0) = A.Ok);
+  FOR i := 0 TO 199 DO ASSERT(dst[i] = i + 50) END;
+  FOR i := 200 TO 299 DO ASSERT(dst[i] = i MOD 256) END;
+  (* Backward overlap: dst after src. Restore, then b[51..250] := old b[1..200]. *)
+  ASSERT(A.Write(h, b, 0, src, 0, 300) = A.Ok);
+  ASSERT(A.Copy(h, b, 1, 200, b, 51) = A.Ok);
+  ASSERT(A.CopyOut(h, b, 0, 300, dst, 0) = A.Ok);
+  FOR i := 0 TO 50 DO ASSERT(dst[i] = i) END;
+  FOR i := 51 TO 250 DO ASSERT(dst[i] = i - 50) END;
+  FOR i := 251 TO 299 DO ASSERT(dst[i] = i MOD 256) END;
+  (* One-byte shifts that straddle the page boundary at block offset 106. *)
+  ASSERT(A.Write(h, b, 0, src, 0, 300) = A.Ok);
+  ASSERT(A.Copy(h, b, 100, 12, b, 101) = A.Ok);
+  ASSERT(A.Copy(h, b, 201, 12, b, 200) = A.Ok);
+  ASSERT(A.CopyOut(h, b, 0, 300, dst, 0) = A.Ok);
+  ASSERT(dst[100] = 100);
+  FOR i := 101 TO 112 DO ASSERT(dst[i] = i - 1) END;
+  FOR i := 200 TO 211 DO ASSERT(dst[i] = i + 1) END;
+  ASSERT((dst[212] = 212) & (dst[113] = 113));
+  (* Same offsets: no change. Between blocks: c := b[0..9]. *)
+  ASSERT(A.Copy(h, b, 7, 30, b, 7) = A.Ok);
+  ASSERT(A.Alloc(h, 10, c) = A.Ok);
+  ASSERT(A.Copy(h, b, 0, 10, c, 0) = A.Ok);
+  ASSERT(A.CopyOut(h, c, 0, 10, dst, 0) = A.Ok);
+  FOR i := 0 TO 9 DO ASSERT(dst[i] = i) END;
+  (* Empty copies at the end of both blocks. *)
+  ASSERT(A.Copy(h, b, 300, 0, c, 10) = A.Ok);
+  (* Refusals change nothing. *)
+  ASSERT(A.Copy(h, b, 0, 11, c, 0) = A.InvalidRange);
+  ASSERT(A.Copy(h, b, 295, 6, c, 0) = A.InvalidRange);
+  ASSERT(A.Copy(h, b, 0, 1, c, 10) = A.InvalidRange);
+  ASSERT(A.Copy(h, b, -1, 1, c, 0) = A.InvalidRange);
+  ASSERT(A.Copy(h, b, 0, -1, c, 0) = A.InvalidRange);
+  ASSERT(A.Copy(h, b, 0, 1, c, -1) = A.InvalidRange);
+  ASSERT(A.Copy(h, b, hi, 1, c, 0) = A.InvalidRange);
+  ASSERT(A.Copy(h, b, 0, 1, c, hi) = A.InvalidRange);
+  ASSERT(A.Copy(h, b, 1, hi, b, 0) = A.InvalidRange);
+  ASSERT(A.Open(other, 2 * 4096) = A.Ok);
+  ASSERT(A.Alloc(other, 3990, foreign) = A.Ok);
+  ASSERT(A.Copy(other, foreign, 0, 1, foreign, 1) = A.Ok);
+  ASSERT(A.Copy(h, foreign, 0, 1, c, 0) = A.InvalidBlock);
+  ASSERT(A.Copy(h, c, 0, 1, foreign, 0) = A.InvalidBlock);
+  ASSERT(A.Copy(other, c, 0, 1, foreign, 0) = A.InvalidBlock);
+  ASSERT(A.Copy(h, stale, 0, 0, c, 0) = A.InvalidBlock);
+  ASSERT(A.Copy(h, c, 0, 0, stale, 0) = A.InvalidBlock);
+  ASSERT(A.CopyOut(h, c, 0, 10, dst, 0) = A.Ok);
+  FOR i := 0 TO 9 DO ASSERT(dst[i] = i) END;
+  ASSERT(A.Used(h) = 4300);
+  stale := c;
+  ASSERT(A.Reset(h) = A.Ok);
+  ASSERT(A.Alloc(h, 4300, b) = A.Ok);
+  ASSERT(A.Copy(h, stale, 0, 0, b, 0) = A.InvalidBlock);
+  ASSERT(A.Copy(h, b, 0, 0, stale, 0) = A.InvalidBlock);
+  ASSERT(A.Release(other) = A.Ok); ASSERT(A.Release(h) = A.Ok);
+  ASSERT(A.Copy(h, b, 0, 0, b, 0) = A.Closed)
+END Copies;
+
+(* A10: the full 1 MiB budget. Fill and Copy reach the last byte of the last page. *)
+PROCEDURE Full;
+VAR h: A.Handle; b, z: A.Block; one: ARRAY 2 OF BYTE;
+BEGIN
+  ASSERT(A.Open(h, A.MaxBytes) = A.Ok);
+  ASSERT(A.Alloc(h, A.MaxBytes, b) = A.Ok);
+  ASSERT(A.Available(h) = 0);
+  ASSERT(A.Fill(h, b, A.MaxBytes - 1, 1, 5) = A.Ok);
+  ASSERT(A.Copy(h, b, A.MaxBytes - 1, 1, b, 0) = A.Ok);
+  ASSERT(A.Copy(h, b, 0, 4097, b, A.MaxBytes - 4097) = A.Ok);
+  ASSERT(A.CopyOut(h, b, A.MaxBytes - 4097, 2, one, 0) = A.Ok);
+  ASSERT((one[0] = 5) & (one[1] = 0));
+  ASSERT(A.CopyOut(h, b, A.MaxBytes - 2, 2, one, 0) = A.Ok);
+  ASSERT((one[0] = 0) & (one[1] = 0));
+  ASSERT(A.Alloc(h, 1, z) = A.Full); ASSERT(A.Alloc(h, 0, z) = A.Ok);
+  ASSERT(A.Release(h) = A.Ok)
+END Full;
+
+PROCEDURE main(): INTEGER;
+BEGIN Ranges; Retain; Limits; Pages; Reserve; Fills; Copies; Full; Model
+RETURN 0 END main;
+END Main.

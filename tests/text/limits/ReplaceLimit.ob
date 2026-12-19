@@ -1,0 +1,18 @@
+MODULE Main;
+(* Built by check.py with MaxScalars reduced to 4. Replace must refuse five
+   four-byte scalars, the 16-byte boundary that Repeat, Join and Builder
+   share. Before Replace used MaxScalars it bounded results by maximum
+   INTEGER scalars, whose UTF-8 size can overflow INTEGER. *)
+IMPORT Text;
+
+PROCEDURE main*(): INTEGER;
+VAR result: STRING;
+BEGIN
+  ASSERT(Text.Replace("a", "a", "🙂🙂🙂🙂", result)); ASSERT(Text.UTF8Length(result) = 16);
+  ASSERT(Text.Replace("ab", "b", "🙂🙂🙂", result)); ASSERT(LEN(result) = 4);
+  result := "keep";
+  ASSERT(~Text.Replace("a", "a", "🙂🙂🙂🙂🙂", result)); ASSERT(result = "keep");
+  ASSERT(~Text.Replace("aa", "a", "🙂🙂🙂", result)); ASSERT(result = "keep");
+  RETURN 0
+END main;
+END Main.

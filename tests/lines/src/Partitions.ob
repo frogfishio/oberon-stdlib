@@ -1,0 +1,96 @@
+MODULE Main;
+IMPORT L := IO.Lines, Bytes;
+
+(* Independent whole-input oracle. Locate LF first, then exclude only its adjacent CR. *)
+PROCEDURE Expect(src: ARRAY OF BYTE; length: INTEGER; VAR cursor: INTEGER;
+                 number, status: INTEGER; line: L.Line; scratch: ARRAY OF BYTE);
+VAR stop, ending, n, i: INTEGER;
+BEGIN
+  ASSERT((cursor < length) & (line.number = number) & (line.part.start = 0));
+  stop := cursor;
+  WHILE (stop < length) & (src[stop] # 10) DO INC(stop) END;
+  n := stop - cursor; ending := L.Unterminated;
+  IF stop < length THEN
+    ending := L.LF;
+    IF (n > 0) & (src[stop-1] = 13) THEN DEC(n); ending := L.CRLF END;
+    INC(stop)
+  END;
+  IF n > LEN(scratch) THEN
+    ASSERT((status = L.TooLong) & (line.ending = L.Unknown) & (line.part.count = 0))
+  ELSE
+    ASSERT((status = L.Ready) & (line.ending = ending) & (line.part.count = n));
+    FOR i := 0 TO n - 1 DO ASSERT(scratch[i] = src[cursor+i]) END
+  END;
+  cursor := stop
+END Expect;
+
+(* One bit per possible cut. Test both EOF conventions with stale data after each chunk. *)
+PROCEDURE Replay(src: ARRAY OF BYTE; length, mask: INTEGER;
+                 direct: BOOLEAN; VAR scratch: ARRAY OF BYTE);
+VAR scan: L.Scanner; line, old: L.Line; pending: Bytes.Range;
+    start, stop, bits, cursor, number, status, previous: INTEGER; final: BOOLEAN;
+BEGIN
+  L.Reset(scan); start := 0; cursor := 0; number := 0; bits := mask;
+  line.number := 77; line.part.start := 88; line.part.count := 99; line.ending := 66;
+  REPEAT
+    stop := start;
+    IF start < length THEN
+      INC(stop);
+      WHILE (stop < length) & (bits MOD 2 = 0) DO INC(stop); bits := bits DIV 2 END;
+      bits := bits DIV 2
+    END;
+    final := (start = length) OR (direct & (stop = length));
+    pending.start := start; pending.count := stop - start;
+    REPEAT
+      old := line; previous := pending.start;
+      status := L.Next(scan, src, pending, final, scratch, line);
+      ASSERT((pending.start >= previous) & (pending.count >= 0) & (pending.start + pending.count = stop));
+      IF (status = L.Ready) OR (status = L.TooLong) THEN
+        INC(number);
+        Expect(src, length, cursor, number, status, line, scratch)
+      ELSE
+        ASSERT((line.number = old.number) & (line.ending = old.ending));
+        ASSERT((line.part.start = old.part.start) & (line.part.count = old.part.count));
+        ASSERT((pending.count = 0) & ((final & (status = L.End)) OR (~final & (status = L.NeedInput))))
+      END
+    UNTIL (status = L.NeedInput) OR (status = L.End);
+    IF ~final THEN
+      status := L.Next(scan, src, pending, FALSE, scratch, line);
+      ASSERT(status = L.NeedInput)
+    END;
+    start := stop
+  UNTIL final;
+  ASSERT(cursor = length);
+  status := L.Next(scan, src, pending, TRUE, scratch, line);
+  ASSERT(status = L.End)
+END Replay;
+
+PROCEDURE Partitions;
+VAR src: ARRAY 7 OF BYTE; a: ARRAY 1 OF BYTE; b: ARRAY 2 OF BYTE; c: ARRAY 3 OF BYTE;
+    n, cases, masks, code, digits, i, mask, mode: INTEGER;
+BEGIN
+  cases := 1; masks := 1;
+  FOR n := 0 TO 6 DO
+    FOR code := 0 TO cases - 1 DO
+      digits := code;
+      FOR i := 0 TO n - 1 DO
+        IF digits MOD 3 = 0 THEN src[i] := 120
+        ELSIF digits MOD 3 = 1 THEN src[i] := 13
+        ELSE src[i] := 10
+        END;
+        digits := digits DIV 3
+      END;
+      src[n] := 10;
+      FOR mask := 0 TO masks - 1 DO
+        FOR mode := 0 TO 1 DO
+          Replay(src, n, mask, mode = 1, a);
+          Replay(src, n, mask, mode = 1, b);
+          Replay(src, n, mask, mode = 1, c)
+        END
+      END
+    END;
+    cases := cases * 3;
+    IF n > 0 THEN masks := masks * 2 END
+  END
+END Partitions;
+END Main.

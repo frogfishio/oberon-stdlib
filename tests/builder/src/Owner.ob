@@ -1,0 +1,28 @@
+MODULE Owner;
+IMPORT B := Text.Builder, Helper;
+
+PROCEDURE Forward(VAR b: B.Builder);
+BEGIN
+  Helper.Extend(b); ASSERT(B.Append(b, "!"))
+END Forward;
+
+PROCEDURE Saved*(): STRING;
+VAR b: B.Builder;
+BEGIN
+  ASSERT(B.Init(b, 7)); Forward(b); ASSERT(B.Length(b) = 7);
+  RETURN B.Snapshot(b)
+END Saved;
+
+PROCEDURE Grow*(VAR copy: B.Builder): STRING;
+VAR b: B.Builder; saved: STRING; i: INTEGER;
+BEGIN
+  ASSERT(B.Init(b, 5000)); ASSERT(B.Append(b, "ab"));
+  saved := B.Snapshot(b); copy := b;
+  FOR i := 1 TO 1024 DO
+    ASSERT(B.Append(b, "🙂")); ASSERT(B.Append(copy, "é"))
+  END;
+  ASSERT((B.Length(b) = 1026) & (B.UTF8Length(b) = 4098));
+  B.Reset(b); ASSERT(B.Init(b, 0));
+  RETURN saved
+END Grow;
+END Owner.

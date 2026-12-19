@@ -1,0 +1,16 @@
+MODULE Main;
+IMPORT IO, Replay, F := IO.Files, L := IO.Memory.Lines;
+PROCEDURE Document(path: STRING; fixture: INTEGER);
+VAR r: L.Reader; data: BYTES; report: F.Report;
+BEGIN
+  ASSERT(F.ReadAll(path, 1000010, data, report) = IO.Ok);
+  L.Init(r, data); Replay.Check(r, fixture); L.Clear(r)
+END Document;
+
+PROCEDURE main*(): INTEGER;
+BEGIN
+  Document("café config", 2); Document("limits", 12);
+  Document("invalid", 15); Document("huge", 18);
+  RETURN 0
+END main;
+END Main.

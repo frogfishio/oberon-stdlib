@@ -1,0 +1,40 @@
+MODULE Main;
+IMPORT C := IO.Console, Fmt := IO.Fmt, IO, Bytes;
+
+(* A consumer owns pending input and output across WouldBlock. *)
+CONST Limit = 4294967296;
+TYPE Dump = RECORD
+       row: ARRAY 16 OF BYTE;
+       line: ARRAY 58 OF BYTE;
+       pending: Bytes.Range;
+       used, offset, consumed, written: INTEGER;
+       excess: BOOLEAN
+     END;
+
+PROCEDURE Pump(VAR d: Dump): INTEGER;
+VAR n, status: INTEGER;
+BEGIN
+  status := IO.Ok;
+  WHILE status = IO.Ok DO
+    IF d.pending.count > 0 THEN
+      status := C.WriteAllRange(C.Stdout,d.line,d.pending,n);
+      d.written := d.written + n;
+      d.pending.start := d.pending.start + n; d.pending.count := d.pending.count - n;
+      IF d.pending.count = 0 THEN d.offset := d.offset + d.used; d.used := 0 END
+    ELSIF d.offset = Limit THEN
+      status := C.ReadSome(d.row,0,1,n);
+      IF status = IO.Ok THEN INC(d.consumed); d.excess := TRUE; status := IO.Failed END
+    ELSE
+      status := C.ReadSome(d.row,d.used,LEN(d.row)-d.used,n);
+      d.used := d.used + n; d.consumed := d.consumed + n;
+      IF (d.used = LEN(d.row)) OR ((status = IO.End) & (d.used > 0)) THEN
+        d.pending.start := 0;
+        d.pending.count := Fmt.HexPrefix(d.offset,d.used,d.row,d.line);
+        ASSERT(d.pending.count = 10 + 3*d.used); status := IO.Ok
+      END
+    END
+  END;
+  RETURN status
+END Pump;
+
+END Main.

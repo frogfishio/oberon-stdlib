@@ -1,0 +1,112 @@
+MODULE Main;
+IMPORT U := Text.UTF8, Bytes, Text;
+
+(* Check the public API with exact-length inputs. A negative scalar marks an error. *)
+PROCEDURE Vector(src: ARRAY OF BYTE; expected, scalar: INTEGER);
+VAR part: Bytes.Range; guarded: ARRAY 8 OF BYTE;
+    dst: ARRAY 6 OF BYTE; status, at, value, i, n, pos, start: INTEGER;
+BEGIN
+  n := LEN(src);
+  IF expected = U.Ok THEN ValueCase(BYTES(src), expected, -1, STR(CHR(scalar)))
+  ELSE ValueCase(BYTES(src), expected, 0, "")
+  END;
+  part.start := 0; part.count := n; at := 77;
+  status := U.Validate(src, part, at);
+  ASSERT((status = expected) & (part.start = 0) & (part.count = n));
+  value := 77;
+  status := U.Next(src, part, value);
+  ASSERT(status = expected);
+  IF scalar >= 0 THEN
+    ASSERT(U.Valid(src) & (U.Count(src) = 1) & (U.Width(scalar) = n));
+    ASSERT((at = -1) & (value = scalar) & (part.start = n) & (part.count = 0));
+    status := U.Next(src, part, value);
+    ASSERT((status = U.Done) & (value = scalar) & (part.start = n) & (part.count = 0));
+    at := 77; status := U.Validate(src, part, at);
+    ASSERT((status = U.Ok) & (at = -1));
+    FOR i := 1 TO n - 1 DO
+      part.start := 0; part.count := i; at := 77; value := 77;
+      status := U.Validate(src, part, at);
+      ASSERT((status = U.NeedMore) & (at = 0));
+      status := U.Next(src, part, value);
+      ASSERT((status = U.NeedMore) & (value = 77) & (part.start = 0) & (part.count = i));
+      part.count := n;
+      status := U.Next(src, part, value);
+      ASSERT((status = U.Ok) & (value = scalar) & (part.start = n) & (part.count = 0))
+    END;
+    FOR start := 1 TO 7 - n DO
+      FOR i := 0 TO 5 DO dst[i] := 170 END;
+      pos := start;
+      status := U.Encode(dst, pos, scalar);
+      IF start + n > 6 THEN
+        ASSERT((status = U.NoSpace) & (pos = start));
+        FOR i := 0 TO 5 DO ASSERT(dst[i] = 170) END
+      ELSE
+        ASSERT((status = U.Ok) & (pos = start + n));
+        FOR i := 0 TO 5 DO
+          IF (i >= start) & (i < pos) THEN ASSERT(dst[i] = src[i - start])
+          ELSE ASSERT(dst[i] = 170)
+          END
+        END
+      END
+    END
+  ELSE
+    ASSERT(~U.Valid(src) & (U.Count(src) = -1));
+    ASSERT((at = 0) & (part.start = 0) & (part.count = n) & (value = 77));
+    guarded[0] := 65; guarded[1] := 0; guarded[2] := 66;
+    FOR i := 0 TO n - 1 DO guarded[3 + i] := src[i] END;
+    guarded[3 + n] := 128;
+    part.start := 0; part.count := 3 + n; at := 77;
+    status := U.Validate(guarded, part, at);
+    ASSERT((status = expected) & (at = 3));
+    FOR i := 0 TO 2 DO
+      status := U.Next(guarded, part, value);
+      ASSERT((status = U.Ok) & (value = guarded[i]))
+    END;
+    at := 77; value := 77;
+    status := U.Validate(guarded, part, at);
+    ASSERT((status = expected) & (at = 3));
+    status := U.Next(guarded, part, value);
+    ASSERT((status = expected) & (part.start = 3) & (part.count = n) & (value = 77))
+  END
+END Vector;
+
+PROCEDURE Vectors;
+VAR a: ARRAY 1 OF BYTE; b: ARRAY 2 OF BYTE; c: ARRAY 3 OF BYTE; d: ARRAY 4 OF BYTE;
+BEGIN
+  (* A01 *) a[0] := 000H; Vector(a, U.Ok, 00000H);
+  (* A02 *) a[0] := 07FH; Vector(a, U.Ok, 0007FH);
+  (* A03 *) b[0] := 0C2H; b[1] := 080H; Vector(b, U.Ok, 00080H);
+  (* A04 *) b[0] := 0C3H; b[1] := 0A9H; Vector(b, U.Ok, 000E9H);
+  (* A05 *) b[0] := 0DFH; b[1] := 0BFH; Vector(b, U.Ok, 007FFH);
+  (* A06 *) c[0] := 0E0H; c[1] := 0A0H; c[2] := 080H; Vector(c, U.Ok, 00800H);
+  (* A07 *) c[0] := 0E2H; c[1] := 082H; c[2] := 0ACH; Vector(c, U.Ok, 020ACH);
+  (* A08 *) c[0] := 0EDH; c[1] := 09FH; c[2] := 0BFH; Vector(c, U.Ok, 0D7FFH);
+  (* A09 *) c[0] := 0EEH; c[1] := 080H; c[2] := 080H; Vector(c, U.Ok, 0E000H);
+  (* A10 *) c[0] := 0EFH; c[1] := 0BBH; c[2] := 0BFH; Vector(c, U.Ok, 0FEFFH);
+  (* A11 *) c[0] := 0EFH; c[1] := 0BFH; c[2] := 0BDH; Vector(c, U.Ok, 0FFFDH);
+  (* A12 *) c[0] := 0EFH; c[1] := 0BFH; c[2] := 0BFH; Vector(c, U.Ok, 0FFFFH);
+  (* A13 *) d[0] := 0F0H; d[1] := 090H; d[2] := 080H; d[3] := 080H; Vector(d, U.Ok, 010000H);
+  (* A14 *) d[0] := 0F0H; d[1] := 09FH; d[2] := 098H; d[3] := 080H; Vector(d, U.Ok, 01F600H);
+  (* A15 *) d[0] := 0F4H; d[1] := 08FH; d[2] := 0BFH; d[3] := 0BFH; Vector(d, U.Ok, 010FFFFH);
+  (* B01 *) a[0] := 080H; Vector(a, U.Malformed, -1);
+  (* B02 *) a[0] := 0BFH; Vector(a, U.Malformed, -1);
+  (* B03 *) b[0] := 0C0H; b[1] := 080H; Vector(b, U.Malformed, -1);
+  (* B04 *) b[0] := 0C1H; b[1] := 0BFH; Vector(b, U.Malformed, -1);
+  (* B05 *) b[0] := 0C2H; b[1] := 041H; Vector(b, U.Malformed, -1);
+  (* B06 *) b[0] := 0E0H; b[1] := 09FH; Vector(b, U.Malformed, -1);
+  (* B07 *) b[0] := 0EDH; b[1] := 0A0H; Vector(b, U.Malformed, -1);
+  (* B08 *) c[0] := 0EDH; c[1] := 0BFH; c[2] := 0BFH; Vector(c, U.Malformed, -1);
+  (* B09 *) c[0] := 0E2H; c[1] := 082H; c[2] := 041H; Vector(c, U.Malformed, -1);
+  (* B10 *) b[0] := 0F0H; b[1] := 08FH; Vector(b, U.Malformed, -1);
+  (* B11 *) b[0] := 0F4H; b[1] := 090H; Vector(b, U.Malformed, -1);
+  (* B12 *) d[0] := 0F5H; d[1] := 080H; d[2] := 080H; d[3] := 080H; Vector(d, U.Malformed, -1);
+  (* B13 *) a[0] := 0FFH; Vector(a, U.Malformed, -1);
+  (* B14 *) c[0] := 0F0H; c[1] := 09FH; c[2] := 041H; Vector(c, U.Malformed, -1);
+  (* B15 *) d[0] := 0F0H; d[1] := 09FH; d[2] := 098H; d[3] := 041H; Vector(d, U.Malformed, -1);
+  (* B16 *) a[0] := 0C2H; Vector(a, U.NeedMore, -1);
+  (* B17 *) b[0] := 0E0H; b[1] := 0A0H; Vector(b, U.NeedMore, -1);
+  (* B18 *) c[0] := 0F4H; c[1] := 08FH; c[2] := 0BFH; Vector(c, U.NeedMore, -1);
+  (* B19 *) b[0] := 0F0H; b[1] := 09FH; Vector(b, U.NeedMore, -1);
+  (* B20 *) c[0] := 0F0H; c[1] := 09FH; c[2] := 098H; Vector(c, U.NeedMore, -1);
+END Vectors;
+END Main.

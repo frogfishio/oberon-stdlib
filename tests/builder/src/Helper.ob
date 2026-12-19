@@ -1,0 +1,8 @@
+MODULE Helper;
+IMPORT B := Text.Builder;
+
+PROCEDURE Extend*(VAR b: B.Builder);
+BEGIN
+  ASSERT(B.Append(b, "helper"))
+END Extend;
+END Helper.

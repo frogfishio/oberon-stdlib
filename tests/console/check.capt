@@ -1,0 +1,420 @@
+;; Run console and process contracts in fresh native processes, as
+;; tests/console/check.py does.
+;;
+;; Without --provided, Host.Console and Host.Process are the scripted
+;; profile/Console.ob and profile/Process.ob, the reference greeting is kept
+;; with its entry renamed to Greeting, and the client (built with --heap-stats)
+;; runs once per case, each a fresh process that must print `completed`, exit
+;; with the case's code and leave no live record. Portable.ob is then built
+;; against the same interface. With --provided, the reference greeting is Main
+;; on the compiler's own providers, checked as the reference driver
+;; console_process.py checks it, then the platform client.
+;;
+;; The platform client runs as `tool-alias` with octet arguments (-bad\xff),
+;; exactly the environment a case names (GREET_NAME=\xff among them), its
+;; input given, and its standard output or error on /dev/full, on a pipe
+;; nobody reads, or closed; then its prompt must arrive before it is
+;; answered. Where check.py let a child inherit its own environment, the
+;; child gets none: Captain gives a child its whole environment (DR-0046 §5)
+;; and cannot read its own, and those modes read none. /dev/full is a write,
+;; so `provided` must be run with `--allow-write /dev/full`.
+;;
+;; The reference is ../oberon-ecosystem/specifications/reference beside the
+;; stdlib, as check.py finds it.
+;;
+;;   models stdlib: P     console_process.py's model of the greeting and of
+;;                        output stops; reads only
+;;   native stdlib: P scratch: S gritpack: G [compiler: C]
+;;                        check.py: the scripted providers
+;;   provided stdlib: P scratch: S gritpack: G [compiler: C]
+;;                        check.py --provided
+module Oberon::ConsoleCheck.
+
+use Oberon::Suite.
+use Std::FileTree.
+use Std::Json.
+use Std::Programs.
+
+reference stdlib: Path -> Result[Path] [
+  above := try Suite::parent path: stdlib.
+  ret FileTree::join root: above relative: "oberon-ecosystem/specifications/reference".
+].
+
+client workspace: Suite::Workspace -> Text [ ret (Suite::suiteName workspace: workspace) append: "/src". ].
+
+;; Remove the client's sources, keeping those named.
+clear workspace: Suite::Workspace keeping: List[Text] -> Result[i32] [
+  dir := client workspace: workspace.
+  sources := try FileTree::entries root: (workspace root) prefix: dir excludedRoot: (List empty: Text).
+  (sources select: [ :e | ((e kind) = #file) & ((e path) endsWith: ".ob") ]) forEach: [ :e |
+    parts := (e path) splitOn: "/".
+    (keeping includes: (parts at: (parts count) - 1)) ifFalse: [ try Suite::drop workspace: workspace relative: (e path) ].
+  ].
+  ret Ok { v: 0 }.
+].
+
+stage workspace: Suite::Workspace host: bool -> Result[i32] [
+  try Suite::addBoth workspace: workspace.
+  ref := try reference stdlib: (workspace stdlib).
+  dir := client workspace: workspace.
+  host ifTrue: [
+    try clear workspace: workspace keeping: (List empty: Text).
+    try Suite::copy workspace: workspace root: ref relative: "greeting.ob" to: (dir append: "/Main.ob").
+    ret Ok { v: 0 }.
+  ].
+  ;; Keep the actual greeting body. Rename just the entry so the harness can
+  ;; inspect scripted output and the return value before shutdown.
+  greeting := try Suite::readText root: ref relative: "greeting.ob".
+  try Suite::require that: (((greeting occurrencesOf: "main*()") = 1) & ((greeting occurrencesOf: "END main;") = 1))
+    else: "greeting.ob must have one main*() and one END main;".
+  try Suite::write workspace: workspace relative: (dir append: "/Greeting.ob")
+    content: ((greeting replace: "main*()" with: "Greeting()") replace: "END main;" with: "END Greeting;").
+  lib := (Suite::stdlibName workspace: workspace) append: "/src".
+  #( "Console", "Process" ) forEach: [ :name |
+    try Suite::copy workspace: workspace root: (workspace suite) relative: (("profile/" append: name) append: ".ob")
+      to: (((lib append: "/Host") append: name) append: ".ob").
+  ].
+  ret Ok { v: 0 }.
+].
+
+;; --- the reference driver's model (console_process.py check_model) -------------------
+
+struct Step { status: Text, n: i32 }.
+struct Written { status: Text, sent: i32 }.
+
+step status: Text n: i32 -> Step [ ret Step { status: status, n: n } ].
+
+;; Count only successful bytes. Each next offer begins at that offset.
+write size: i32 schedule: List[Step] -> Result[Written] [
+  sent := 0.
+  schedule forEach: [ :s |
+    try Suite::require that: (sent < size) else: "extra call after completion".
+    (((s n) < 0) | (((s n) > (size - sent)) | (((s status) != "Ok") & ((s n) != 0))))
+      ifTrue: [ ret Ok { v: Written { status: "ProviderError", sent: sent } } ].
+    ((s status) = "Ok")
+      ifTrue: [
+        ((s n) = 0) ifTrue: [ ret Ok { v: Written { status: "NoProgress", sent: sent } } ].
+        sent := sent + (s n).
+      ]
+      ifFalse: [
+        (#( "WouldBlock", "NoSpace", "Closed", "Failed" ) includes: (s status))
+          ifTrue: [ ret Ok { v: Written { status: (s status), sent: sent } } ].
+        ret Ok { v: Written { status: "ProviderError", sent: sent } }.
+      ].
+  ].
+  try Suite::require that: (sent = size) else: "schedule ended before the data".
+  ret Ok { v: Written { status: "Ok", sent: sent } }.
+].
+
+wrote size: i32 schedule: List[Step] status: Text sent: i32 where: Text -> Result[i32] [
+  got := try write size: size schedule: schedule.
+  ret Suite::require that: (((got status) = status) & ((got sent) = sent))
+    else: ((((where append: ": ") append: (got status)) append: " ") append: (Text from: (got sent))).
+].
+
+;; One reference greeting case: arguments, GREET_NAME if set, and the answer.
+struct Case { args: List[Text], name: Option[Text], code: i32, stdout: Text, stderr: Text }.
+
+greetings set: Text -> List[Case] [
+  none := List empty: Text.
+  t := List empty: Case.
+  t := t push: Case { args: none, name: None, code: 0, stdout: "Hello, world!\n", stderr: "" }.
+  t := t push: Case { args: none, name: Some { v: "" }, code: 0, stdout: "Hello, !\n", stderr: "" }.
+  t := t push: Case { args: none, name: Some { v: "café 🙂" }, code: 0, stdout: "Hello, café 🙂!\n", stderr: "" }.
+  t := t push: Case { args: (none push: ""), name: Some { v: "unused" }, code: 0, stdout: "Hello, !\n", stderr: "" }.
+  t := t push: Case { args: (none push: "--"), name: None, code: 0, stdout: "Hello, --!\n", stderr: "" }.
+  t := t push: Case { args: (none push: "a b"), name: Some { v: "unused" }, code: 0, stdout: "Hello, a b!\n", stderr: "" }.
+  t := t push: Case { args: ((none push: "a") push: "b"), name: None, code: 64, stdout: "", stderr: "usage: greet [NAME]\n" }.
+  ret t.
+].
+
+model set: Text -> Result[Text] [
+  cases := greetings set: set.
+  cases forEach: [ :c |
+    code := 64.
+    out := "".
+    err := "usage: greet [NAME]\n".
+    (((c args) count) > 1) ifFalse: [
+      name := (((c args) count) = 1) ifTrue: [ (c args) at: 0 ] ifFalse: [ (c name) ifSome: [ :n | n ] ifNone: [ "world" ] ].
+      code := 0.
+      out := ("Hello, " append: name) append: "!\n".
+      err := "".
+    ].
+    try Suite::require that: (((code = (c code)) & (out = (c stdout))) & (err = (c stderr)))
+      else: ("greeting model disagrees: " append: (c stdout)).
+  ].
+  accent := try Text fromCodePoint: 769.
+  raw := Octets fromUtf8: (("café\0\r\n🙂e" append: accent)).
+  try Suite::require that: ((raw hex) = "636166c3a9000d0af09f998265cc81") else: "raw octets".
+  none := List empty: Step.
+  try wrote size: 0 schedule: none status: "Ok" sent: 0 where: "empty".
+  hexes := List empty: Text.
+  i := 0.
+  [ i < 16 ] whileTrue: [
+    hexes := hexes push: ((Octets fromU8: i) hex).
+    i := i + 1.
+  ].
+  row := Octets fromUtf8: (("00000000: " append: (hexes join: " ")) append: "\n").
+  try Suite::require that: ((row count) = 58) else: "row length".
+  try wrote size: (row count) schedule: ((none push: (step status: "Ok" n: 5)) push: (step status: "WouldBlock" n: 0))
+    status: "WouldBlock" sent: 5 where: "row blocked".
+  try wrote size: ((row count) - 5) schedule: ((none push: (step status: "Ok" n: 1)) push: (step status: "Ok" n: 52))
+    status: "Ok" sent: 53 where: "row resumed".
+  runs := 0.
+  datas := (((List empty: Octets) push: row) push: (raw append: (Octets fromUtf8: "\n"))) push: (Octets fromUtf8: "\n").
+  datas := datas push: (Octets fromUtf8: "x\n\n").
+  datas forEach: [ :data |
+    size := (data count).
+    cut := 0.
+    [ cut < size ] whileTrue: [
+      #( "WouldBlock", "NoSpace", "Failed", "Closed" ) forEach: [ :stop |
+        schedule := (cut > 0) ifTrue: [ none push: (step status: "Ok" n: cut) ] ifFalse: [ none ].
+        try wrote size: size schedule: (schedule push: (step status: stop n: 0)) status: stop sent: cut where: stop.
+        ((stop = "WouldBlock") | (stop = "NoSpace")) ifTrue: [
+          ones := none.
+          k := 0.
+          [ k < (size - cut) ] whileTrue: [
+            ones := ones push: (step status: "Ok" n: 1).
+            k := k + 1.
+          ].
+          try wrote size: (size - cut) schedule: ones status: "Ok" sent: (size - cut) where: "resumed".
+        ].
+        runs := runs + 1.
+      ].
+      cut := cut + 1.
+    ].
+  ].
+  outcomes := ((((none push: (step status: "Ok" n: 0)) push: (step status: "Ok" n: (0 - 1)))
+    push: (step status: "Ok" n: 4)) push: (step status: "Failed" n: 1)) push: (step status: "End" n: 0).
+  outcomes forEach: [ :o |
+    expected := (((o status) = "Ok") & ((o n) = 0)) ifTrue: [ "NoProgress" ] ifFalse: [ "ProviderError" ].
+    try wrote size: 4 schedule: ((none push: (step status: "Ok" n: 1)) push: o) status: expected sent: 1 where: "abcd".
+  ].
+  ret Ok { v: ((((("Console and Process model passed " append: (Text from: (cases count))) append: " greetings and ")
+    append: (Text from: runs)) append: " output stops")) }.
+].
+
+;; --- the clients ------------------------------------------------------------------------
+
+;; What a child is given beside its arguments.
+struct Given {
+  octets: List[Octets], environment: List[ProgramVariable], input: Octets,
+  output: ProgramOutput, errors: ProgramOutput
+}.
+
+;; A child with no environment, no input and both streams captured.
+given -> Given [
+  ret Given { octets: (List empty: Octets), environment: (List empty: ProgramVariable),
+    input: (Octets fromUtf8: ""), output: Captured, errors: Captured }.
+].
+
+variable name: Text value: Octets -> ProgramVariable [ ret ProgramVariable { name: name, value: value }. ].
+
+;; The client run as `tool-alias` in the workspace, as console_process.py's
+;; `child` and check.py's `launch` run it, within 5 s.
+child workspace: Suite::Workspace program: Path args: List[Text] given: Given -> ProcessObservation [
+  ret observeProcess program: program args: args directory: (workspace root)
+    timeout: 5s stdoutLimit: 16MiB stderrLimit: 16MiB
+    input: (given input) name: "tool-alias" environment: (given environment)
+    output: (given output) errors: (given errors) octetArguments: (given octets).
+].
+
+;; The child exited with `code`, and each stream given said exactly that.
+answered o: ProcessObservation code: i32 stdout: Option[Octets] stderr: Option[Octets] where: Text -> Result[i32] [
+  out := (stdout ifSome: [ :b | ((o stdout) hex) = (b hex) ] ifNone: [ true ]).
+  err := (stderr ifSome: [ :b | ((o stderr) hex) = (b hex) ] ifNone: [ true ]).
+  ret Suite::require that: ((((Suite::exitOf o: o) = code) & out) & err)
+    else: ((where append: ": ") append: (Suite::said o: o)).
+].
+
+bytes text: Text -> Option[Octets] [ ret Some { v: (Octets fromUtf8: text) }. ].
+
+;; console_process.py check_client: each reference case, then (where the
+;; system has /dev/full) output that cannot be written and a name that is not
+;; UTF-8.
+greetingChild workspace: Suite::Workspace program: Path -> Result[Text] [
+  (greetings set: "greetings") forEach: [ :c |
+    environment := (c name) ifSome: [ :n | #( (variable name: "GREET_NAME" value: (Octets fromUtf8: n)) ) ]
+      ifNone: [ List empty: ProgramVariable ].
+    g := given.
+    o := child workspace: workspace program: program args: (c args)
+      given: Given { octets: (g octets), environment: environment, input: (g input), output: (g output), errors: (g errors) }.
+    try answered o: o code: (c code) stdout: (bytes text: (c stdout)) stderr: (bytes text: (c stderr))
+      where: ("greeting " append: ((c args) join: " ")).
+  ].
+  full := try observePath root: "/"#path relativePath: "dev/full".
+  ((full kind) = #Missing) ifFalse: [
+    g := given.
+    none := List empty: Text.
+    device := Into { path: "/dev/full"#path }.
+    o := child workspace: workspace program: program args: none
+      given: Given { octets: (g octets), environment: (g environment), input: (g input), output: device, errors: (g errors) }.
+    try answered o: o code: 1 stdout: None stderr: (bytes text: "cannot write greeting\n") where: "greeting to /dev/full".
+    o := child workspace: workspace program: program args: #( "a", "b" )
+      given: Given { octets: (g octets), environment: (g environment), input: (g input), output: (g output), errors: device }.
+    try answered o: o code: 64 stdout: (bytes text: "") stderr: None where: "usage to /dev/full".
+    ff := try Octets fromHex: "ff".
+    invalid := #( (variable name: "GREET_NAME" value: ff) ).
+    o := child workspace: workspace program: program args: none
+      given: Given { octets: (g octets), environment: invalid, input: (g input), output: (g output), errors: (g errors) }.
+    try answered o: o code: 1 stdout: (bytes text: "") stderr: (bytes text: "cannot read name\n") where: "GREET_NAME=\\xff".
+    o := child workspace: workspace program: program args: #( "ok" )
+      given: Given { octets: (g octets), environment: invalid, input: (g input), output: (g output), errors: (g errors) }.
+    try answered o: o code: 0 stdout: (bytes text: "Hello, ok!\n") stderr: (bytes text: "") where: "ok with GREET_NAME=\\xff".
+  ].
+  ret Ok { v: "Greeting child checks passed" }.
+].
+
+;; cases.json's hexdump cases: input as hex, and the dump it must print.
+struct Reference { hexdump: List[List[Text]] }.
+
+;; check.py's platform_checks: the greeting as a child, then Portable.ob.
+platform workspace: Suite::Workspace -> Result[Text] [
+  ;; The exact greeting, without heap statistics, which would be on stderr.
+  program := try Suite::build workspace: workspace flags: (List empty: Text) out: "client" timeout: 10min.
+  ;; console_process.py --client: its model, then the greeting as a child.
+  line := try model set: "greetings".
+  report text: line.
+  line := try greetingChild workspace: workspace program: program.
+  report text: line.
+
+  dir := client workspace: workspace.
+  try Suite::copy workspace: workspace root: (workspace suite) relative: "Portable.ob" to: (dir append: "/Main.ob").
+  try Suite::copy workspace: workspace root: (workspace suite) relative: "src/Pump.ob" to: (dir append: "/Pump.ob").
+  program := try Suite::build workspace: workspace flags: (List empty: Text) out: "client" timeout: 10min.
+  g := given.
+  none := List empty: Text.
+  empty := bytes text: "".
+  handled := bytes text: "handled\n".
+
+  ;; Arguments, one of them not UTF-8, and exactly this environment.
+  bad := try Octets fromHex: "ff".
+  environment := #( (variable name: "Δ" value: (Octets fromUtf8: "a=b\nc")),
+    (variable name: "MODE" value: (Octets fromUtf8: "UPPER")),
+    (variable name: "Mode" value: (Octets fromUtf8: "mixed")) ).
+  o := child workspace: workspace program: program args: #( "arguments", "", "café 🙂" )
+    given: Given { octets: #( ((Octets fromUtf8: "-bad") append: bad), (Octets fromUtf8: "-x") ),
+      environment: environment, input: (g input), output: (g output), errors: (g errors) }.
+  try answered o: o code: 0 stdout: empty stderr: empty where: "arguments".
+
+  ;; Every octet, then UTF-8 and a line break, copied from input to output.
+  data := Octets fromUtf8: "".
+  i := 0.
+  [ i < 256 ] whileTrue: [
+    data := data append: (Octets fromU8: i).
+    i := i + 1.
+  ].
+  data := data append: (Octets fromUtf8: "🙂\r\n").
+  o := child workspace: workspace program: program args: #( "copy" )
+    given: Given { octets: (g octets), environment: (g environment), input: data, output: (g output), errors: (g errors) }.
+  try answered o: o code: 0 stdout: Some { v: data } stderr: empty where: "copy".
+
+  ref := try reference stdlib: (workspace stdlib).
+  cases := try Suite::readText root: ref relative: "cases.json".
+  table := try Json decodeStrict: cases as: Reference maxBytes: 16MiB maxDepth: 64 maxEntries: 100000 maxNodes: 1000000.
+  (table hexdump) forEach: [ :pair |
+    try Suite::require that: ((pair count) = 2) else: "cases.json: a hexdump case is not [input, dump]".
+    input := try Octets fromHex: (pair at: 0).
+    o := child workspace: workspace program: program args: #( "dump" )
+      given: Given { octets: (g octets), environment: (g environment), input: input, output: (g output), errors: (g errors) }.
+    try answered o: o code: 0 stdout: (bytes text: (pair at: 1)) stderr: empty where: ("dump " append: (pair at: 0)).
+  ].
+
+  ;; Output that fails: a full device, a pipe nobody reads, and none at all.
+  device := Into { path: "/dev/full"#path }.
+  o := child workspace: workspace program: program args: #( "full" )
+    given: Given { octets: (g octets), environment: (g environment), input: (g input), output: device, errors: (g errors) }.
+  try answered o: o code: 42 stdout: None stderr: handled where: "full to /dev/full".
+  o := child workspace: workspace program: program args: #( "dump" )
+    given: Given { octets: (g octets), environment: (g environment), input: (Octets fromUtf8: "a"), output: device, errors: (g errors) }.
+  try answered o: o code: 1 stdout: None stderr: (bytes text: "dump failed\n") where: "dump to /dev/full".
+  o := child workspace: workspace program: program args: #( "pipe" )
+    given: Given { octets: (g octets), environment: (g environment), input: (g input), output: NoReader, errors: (g errors) }.
+  try answered o: o code: 42 stdout: None stderr: handled where: "pipe to a pipe nobody reads".
+  o := child workspace: workspace program: program args: #( "closed" )
+    given: Given { octets: (g octets), environment: (g environment), input: (g input), output: Closed, errors: (g errors) }.
+  try answered o: o code: 42 stdout: None stderr: handled where: "closed with no standard output".
+
+  ;; An interactive prompt: `?` arrives before any answer is sent, then `y`
+  ;; ends the program, which says nothing more.
+  p := startProgram program: program args: #( "prompt" ) directory: (workspace root)
+    stdoutLimit: 16MiB stderrLimit: 16MiB.
+  seen := (awaitOutput program: p text: "?" timeout: 5s)
+    ifOk: [ :b | b ]
+    ifFail: [ :e | ret Fail { err: (Suite::problem why: ("prompt was buffered: " append: (e message))) } ].
+  try Suite::require that: ((seen hex) = ((Octets fromUtf8: "?") hex)) else: ("prompt: " append: (seen utf8Lossy)).
+  sendTo program: p content: (Octets fromUtf8: "y") last: true.
+  done := finishProgram program: p timeout: 5s.
+  try answered o: done code: 0 stdout: (bytes text: "?") stderr: empty where: "prompt".
+  ret Ok { v: "Platform arguments, environment, redirected streams, prompt and failures passed" }.
+].
+
+cases set: Text -> List[Text] [
+  ret ("\s+"#regex split: ("text input pending lines ranges selector lf closed broken zero negative excess "
+    append: ("direction mixed process default empty unicode invalid full operand dash "
+    append: "space usage diagnostic dump-empty dump-one dump-row dump-fail dump-resume limit excess-byte"))).
+].
+
+struct Run { args: List[Text], code: i32 }.
+
+scripted workspace: Suite::Workspace -> Result[Text] [
+  program := try Suite::build workspace: workspace flags: #( "--heap-stats" ) out: "client" timeout: 10min.
+  runs := (cases set: "scripted") collect: [ :c | Run { args: ((List empty: Text) push: c), code: 0 } ].
+  #( 0, 1, 2, 42, 64 ) forEach: [ :code |
+    runs := runs push: Run { args: (((List empty: Text) push: "exit") push: (Text from: code)), code: code }.
+  ].
+  runs forEach: [ :r |
+    o := Suite::observe workspace: workspace program: program args: (r args) timeout: 10s.
+    try Suite::require that: ((((Suite::exitOf o: o) = (r code)) & (((o stdout) hex) = ((Octets fromUtf8: "completed") hex)))
+        & (Suite::clean stderr: ((o stderr) utf8Lossy)))
+      else: ((((r args) join: " ") append: ": ") append: (Suite::said o: o)).
+  ].
+  ;; Type-check the platform-only driver against the same interface even
+  ;; before the real checked provider is available.
+  try clear workspace: workspace keeping: #( "Pump.ob" ).
+  try Suite::copy workspace: workspace root: (workspace suite) relative: "Portable.ob"
+    to: ((client workspace: workspace) append: "/Main.ob").
+  try Suite::build workspace: workspace flags: (List empty: Text) out: "client" timeout: 10min.
+  ret Ok { v: (("Console and Process passed " append: (Text from: (runs count)))
+    append: " isolated native runs with scripted providers") }.
+].
+
+inside workspace: Suite::Workspace host: bool -> Result[Text] [
+  try stage workspace: workspace host: host.
+  graph := try Suite::bindImports workspace: workspace
+    requiring: #( "Main", "IO.Console", "Process", "Host.Console", "Host.Process" ).
+  try Suite::requireProvider graph: graph provider: "Host.Console" supplied: host.
+  try Suite::requireProvider graph: graph provider: "Host.Process" supplied: host.
+  (workspace compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: "passed, without a compiler" } ].
+  host ifTrue: [
+    line := try platform workspace: workspace.
+    report text: line.
+    ret Ok { v: "passed" }.
+  ].
+  line := try scripted workspace: workspace.
+  report text: line.
+  ret Ok { v: "passed" }.
+].
+
+check stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] host: bool -> Result[Text] [
+  w := try Suite::open stdlib: stdlib suite: "console" scratch: scratch gritpack: gritpack compiler: compiler.
+  ret Suite::close workspace: w outcome: (inside workspace: w host: host).
+].
+
+;; --- entries ------------------------------------------------------------------------------
+
+;; The reference driver's own model, as `python3 console_process.py` runs it
+;; with neither --probe nor --client. check.py runs it under --provided.
+export models stdlib: Path -> Result[Text] [
+  line := try model set: "greetings".
+  report text: line.
+  ret Ok { v: "passed" }.
+].
+
+export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
+  ret check stdlib: stdlib scratch: scratch gritpack: gritpack compiler: compiler host: false.
+].
+
+export provided stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
+  ret check stdlib: stdlib scratch: scratch gritpack: gritpack compiler: compiler host: true.
+].

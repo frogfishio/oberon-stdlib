@@ -1,0 +1,75 @@
+MODULE Host.Console;
+IMPORT IO;
+
+TYPE Step = RECORD status, count: INTEGER END;
+     Stream = RECORD
+       steps: ARRAY 16 OF Step;
+       used, calls, length: INTEGER;
+       data: ARRAY 4096 OF BYTE
+     END;
+VAR streams: ARRAY 3 OF Stream; input: BYTES; pos: INTEGER;
+
+PROCEDURE Source*(data: BYTES);
+BEGIN input := data; pos := 0 END Source;
+
+PROCEDURE Offer*(stream, status, count: INTEGER);
+VAR i: INTEGER;
+BEGIN
+  i := streams[stream].used;
+  streams[stream].steps[i].status := status;
+  streams[stream].steps[i].count := count;
+  INC(streams[stream].used)
+END Offer;
+
+PROCEDURE Calls*(stream: INTEGER): INTEGER;
+BEGIN RETURN streams[stream].calls END Calls;
+
+PROCEDURE Matches*(stream: INTEGER; expected: BYTES): BOOLEAN;
+VAR i: INTEGER;
+BEGIN
+  i := 0;
+  WHILE (i < LEN(expected)) & (streams[stream].data[i] = expected[i]) DO INC(i) END;
+  RETURN (i = LEN(expected)) & (streams[stream].length = i)
+END Matches;
+
+PROCEDURE Transfer(VAR s: Stream; count: INTEGER; VAR n: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF s.calls < s.used THEN
+    status := s.steps[s.calls].status; n := s.steps[s.calls].count
+  ELSE status := IO.Ok; n := count
+  END;
+  INC(s.calls);
+  RETURN status
+END Transfer;
+
+PROCEDURE ReadSome*(VAR dst: ARRAY OF BYTE; start, count: INTEGER; VAR n: INTEGER): INTEGER;
+VAR status, i, available: INTEGER;
+BEGIN
+  ASSERT(count > 0);
+  available := LEN(input) - pos;
+  IF available > count THEN available := count END;
+  status := Transfer(streams[0], available, n);
+  IF (streams[0].calls > streams[0].used) & (n = 0) THEN status := IO.End END;
+  IF (status = IO.Ok) & (n > 0) & (n <= count) THEN
+    FOR i := 0 TO n - 1 DO dst[start+i] := input[pos+i] END;
+    pos := pos + n
+  END;
+  RETURN status
+END ReadSome;
+
+PROCEDURE WriteSome*(output: INTEGER; src: ARRAY OF BYTE;
+                     start, count: INTEGER; VAR n: INTEGER): INTEGER;
+VAR status, i: INTEGER;
+BEGIN
+  ASSERT((output = 1) OR (output = 2)); ASSERT(count > 0);
+  status := Transfer(streams[output], count, n);
+  IF (status = IO.Ok) & (n > 0) & (n <= count) THEN
+    FOR i := 0 TO n - 1 DO
+      streams[output].data[streams[output].length] := src[start+i];
+      INC(streams[output].length)
+    END
+  END;
+  RETURN status
+END WriteSome;
+END Host.Console.

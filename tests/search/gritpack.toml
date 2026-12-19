@@ -1,0 +1,10 @@
+[package]
+name = "@oberon/test-search"
+version = "0.1.0"
+dialect = "oberon/07z"
+encoding = "source/utf8"
+description = "Linear substring search: differential oracle, instrumented work counts."
+files = ["src/**"]
+
+[dependencies]
+"@oberon/stdlib" = "=1.0.0-rc.3"

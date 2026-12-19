@@ -1,0 +1,40 @@
+MODULE Text;
+
+(* n >= 1 items starting at first. Balanced halves bound the stack depth. *)
+PROCEDURE Joined(items: ARRAY OF STRING; first, n: INTEGER; separator: STRING): STRING;
+VAR half: INTEGER; result: STRING;
+BEGIN
+  IF n = 1 THEN result := items[first]
+  ELSE
+    half := n DIV 2;
+    result := Joined(items, first, half, separator) + separator
+              + Joined(items, first + half, n - half, separator)
+  END;
+  RETURN result
+END Joined;
+
+(* Join the first count items. Sum lengths by subtraction from MaxScalars,
+   so the size check itself cannot overflow. *)
+PROCEDURE Join*(items: ARRAY OF STRING; count: INTEGER; separator: STRING;
+                VAR result: STRING): BOOLEAN;
+VAR i, room: INTEGER; ok: BOOLEAN;
+BEGIN
+  ok := (count >= 0) & (count <= LEN(items));
+  room := MaxScalars; i := 0;
+  WHILE ok & (i < count) DO
+    IF i > 0 THEN
+      ok := LEN(separator) <= room;
+      IF ok THEN room := room - LEN(separator) END
+    END;
+    IF ok THEN
+      ok := LEN(items[i]) <= room;
+      IF ok THEN room := room - LEN(items[i]) END
+    END;
+    INC(i)
+  END;
+  IF ok THEN
+    IF count = 0 THEN result := "" ELSE result := Joined(items, 0, count, separator) END
+  END;
+  RETURN ok
+END Join;
+END Text.

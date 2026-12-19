@@ -1,0 +1,134 @@
+MODULE Main;
+IMPORT B := Binary, Bytes, SYSTEM;
+
+CONST Max = 9223372036854775807; Min = -Max - 1;
+TYPE Packet = ARRAY 12 OF BYTE;
+
+PROCEDURE Guard(VAR data: Packet);
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO 11 DO data[i] := 165 END
+END Guard;
+
+PROCEDURE Unchanged(data: Packet);
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO 11 DO ASSERT(data[i] = 165) END
+END Unchanged;
+
+PROCEDURE CheckBytes(data, expected: Packet; start, size: INTEGER);
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO 11 DO
+    IF (i >= start) & (i < start + size) THEN ASSERT(data[i] = expected[1 + i - start])
+    ELSE ASSERT(data[i] = 165) END
+  END
+END CheckBytes;
+
+PROCEDURE Reject(src: Packet; start, count, reason: INTEGER);
+VAR part: Bytes.Range; u: UINT64; v: INTEGER;
+BEGIN
+  u := SYSTEM.VAL(UINT64, 77); v := 77;
+  part.start := start; part.count := count;
+  ASSERT(B.TakeVarU64(src, part, u) = reason);
+  ASSERT((u = SYSTEM.VAL(UINT64, 77)) & (part.start = start) & (part.count = count));
+  ASSERT(B.TakeVarI64(src, part, v) = reason);
+  ASSERT((v = 77) & (part.start = start) & (part.count = count))
+END Reject;
+
+PROCEDURE Malformed;
+VAR src: Packet; n, i, last: INTEGER;
+BEGIN
+  Guard(src);
+  FOR i := 1 TO 9 DO src[i] := 128 END;
+  FOR n := 0 TO 9 DO Reject(src, 1, n, B.NeedMore) END;
+  FOR n := 2 TO 10 DO
+    src[n] := 0;
+    Reject(src, 1, n, B.NonCanonical);
+    src[n] := 128
+  END;
+  FOR last := 0 TO 255 DO
+    src[1] := last;
+    IF last >= 128 THEN src[2] := 0; Reject(src, 1, 2, B.NonCanonical) END
+  END;
+  FOR i := 1 TO 9 DO src[i] := 255 END;
+  src[11] := 1;
+  FOR last := 0 TO 255 DO
+    src[10] := last;
+    IF last = 0 THEN Reject(src, 1, 11, B.NonCanonical)
+    ELSIF last = 1 THEN
+      CheckVarU64(src, 10, SYSTEM.VAL(UINT64, -1)); CheckVarI64(src, 10, Min)
+    ELSE
+      Reject(src, 1, 10, B.Overflow); Reject(src, 1, 11, B.Overflow)
+    END
+  END;
+  FOR i := 1 TO 9 DO src[i] := 128 END;
+  src[10] := 2; Reject(src, 1, 10, B.Overflow);
+  src[10] := 128; Reject(src, 1, 10, B.Overflow);
+  src[1] := 255; src[3] := 0; Reject(src, 1, 3, B.NonCanonical)
+END Malformed;
+
+PROCEDURE Trial(src: Packet; VAR live, payload: Bytes.Range): INTEGER;
+VAR trial: Bytes.Range; length, code: INTEGER;
+BEGIN
+  trial := live;
+  code := B.TakeU16BE(src, trial, length);
+  IF code = B.Ready THEN
+    IF length > 1024 THEN code := B.Overflow
+    ELSIF Bytes.Take(trial, length, payload) = Bytes.Ready THEN live := trial
+    ELSE code := B.NeedMore END
+  END
+RETURN code
+END Trial;
+
+PROCEDURE Header(VAR dst: Packet; VAR pos: INTEGER; size: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := Bytes.ValidRange(LEN(dst), pos, 6) & (size >= 0) & (size <= 4294967295);
+  IF ok THEN ok := B.WriteU16BE(dst, pos, 513) & B.WriteU32LE(dst, pos, size) END
+RETURN ok
+END Header;
+
+PROCEDURE Sequences;
+VAR data: Packet; live, payload: Bytes.Range; i, pos, value: INTEGER; u: UINT64;
+BEGIN
+  data[1] := 2; data[2] := 171; data[3] := 205;
+  live.count := 2;
+  ASSERT(B.TakeU32BE(data, live, value) = B.NeedMore);
+  ASSERT(B.TakeU16BE(data, live, value) = B.Ready); ASSERT(value = 2);
+  ASSERT(B.ReadU32BE(data, pos, value) & (value = 175053));
+  data[1] := 3; data[2] := 65; data[3] := 66; data[4] := 67;
+  payload.start := 77; payload.count := 88;
+  FOR i := 0 TO 4 DO
+    live.start := 0; live.count := i;
+    ASSERT(Trial(data, live, payload) = B.NeedMore);
+    ASSERT((live.start = 0) & (live.count = i) & (payload.start = 77) & (payload.count = 88))
+  END;
+  live.count := 7;
+  ASSERT(Trial(data, live, payload) = B.Ready);
+  ASSERT((payload.start = 2) & (payload.count = 3) & (live.start = 5) & (live.count = 2));
+  ASSERT(Trial(data, live, payload) = B.Ready);
+  ASSERT((payload.start = 7) & (payload.count = 0) & (live.start = 7) & (live.count = 0));
+  data[0] := 255; data[1] := 255; live.start := 0; live.count := 2;
+  ASSERT(Trial(data, live, payload) = B.Overflow);
+  ASSERT((live.start = 0) & (live.count = 2) & (payload.start = 7));
+  data[0] := 150; data[1] := 1; data[2] := 0; data[3] := 3; live.count := 4;
+  ASSERT(B.TakeVarU64(data, live, u) = B.Ready);
+  ASSERT((u = SYSTEM.VAL(UINT64, 150)) & (live.start = 2));
+  ASSERT(B.TakeVarU64(data, live, u) = B.Ready);
+  ASSERT((u = SYSTEM.VAL(UINT64, 0)) & (live.start = 3));
+  ASSERT(B.TakeVarU64(data, live, u) = B.Ready);
+  ASSERT((u = SYSTEM.VAL(UINT64, 3)) & (live.start = 4) & (live.count = 0));
+  Guard(data); pos := 7; ASSERT(~Header(data, pos, 305419896) & (pos = 7)); Unchanged(data);
+  pos := 0; ASSERT(~Header(data, pos, -1) & (pos = 0)); Unchanged(data);
+  ASSERT(Header(data, pos, 305419896) & (pos = 6));
+  ASSERT((data[0] = 2) & (data[1] = 1) & (data[2] = 120) & (data[3] = 86)
+         & (data[4] = 52) & (data[5] = 18) & (data[6] = 165))
+END Sequences;
+
+PROCEDURE main*(): INTEGER;
+BEGIN
+  FixedVectors; VariableVectors; SmallVarints; Malformed; Sequences; EveryEOF; Forwarding
+RETURN 0
+END main;
+END Main.

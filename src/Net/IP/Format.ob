@@ -1,0 +1,97 @@
+MODULE Net.IP;
+
+(* 39 characters for eight full groups, brackets, colon, five port digits
+   and a terminator. Only the final STRING escapes. *)
+TYPE Buffer = RECORD data: ARRAY 48 OF CHAR; used: INTEGER END;
+
+PROCEDURE Put(VAR b: Buffer; ch: CHAR);
+BEGIN b.data[b.used] := ch; INC(b.used) END Put;
+
+PROCEDURE Number(VAR b: Buffer; n, base: INTEGER);
+VAR divisor, d: INTEGER;
+BEGIN
+  divisor := 1;
+  WHILE divisor <= n DIV base DO divisor := divisor * base END;
+  WHILE divisor > 0 DO
+    d := n DIV divisor;
+    IF d < 10 THEN Put(b, CHR(48 + d)) ELSE Put(b, CHR(87 + d)) END;
+    n := n MOD divisor; divisor := divisor DIV base
+  END
+END Number;
+
+PROCEDURE WriteFour(VAR b: Buffer; a: Address; offset: INTEGER);
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO 3 DO
+    IF i > 0 THEN Put(b, ".") END;
+    Number(b, a.octets[offset + i], 10)
+  END
+END WriteFour;
+
+PROCEDURE Mapped(a: Address): BOOLEAN;
+VAR i: INTEGER;
+BEGIN
+  i := 0;
+  WHILE (i < 10) & (a.octets[i] = 0) DO INC(i) END;
+  RETURN (i = 10) & (a.octets[10] = 255) & (a.octets[11] = 255)
+END Mapped;
+
+PROCEDURE WriteSix(VAR b: Buffer; a: Address);
+VAR groups: ARRAY 8 OF INTEGER; i, run, best, gap: INTEGER;
+BEGIN
+  (* A run must beat the current best. This keeps the first tie and
+     excludes a single zero group. *)
+  run := 0; best := 1; gap := -1;
+  FOR i := 0 TO 7 DO
+    groups[i] := a.octets[2 * i] * 256 + a.octets[2 * i + 1];
+    IF groups[i] = 0 THEN
+      INC(run);
+      IF run > best THEN best := run; gap := i + 1 - run END
+    ELSE run := 0
+    END
+  END;
+  i := 0;
+  WHILE i < 8 DO
+    IF i = gap THEN
+      Put(b, ":"); Put(b, ":"); INC(i, best)
+    ELSE
+      IF (i > 0) & (i # gap + best) THEN Put(b, ":") END;
+      Number(b, groups[i], 16); INC(i)
+    END
+  END
+END WriteSix;
+
+PROCEDURE WriteAddress(VAR b: Buffer; a: Address);
+BEGIN
+  IF ~a.v6 THEN WriteFour(b, a, 0)
+  ELSIF Mapped(a) THEN
+    Put(b, ":"); Put(b, ":"); Number(b, 65535, 16); Put(b, ":"); WriteFour(b, a, 12)
+  ELSE WriteSix(b, a)
+  END
+END WriteAddress;
+
+PROCEDURE Format*(a: Address): STRING;
+VAR b: Buffer;
+BEGIN
+  WriteAddress(b, a); b.data[b.used] := 0X;
+  RETURN STR(b.data)
+END Format;
+
+PROCEDURE FormatEndpoint*(e: Endpoint): STRING;
+VAR b: Buffer;
+BEGIN
+  IF e.addr.v6 THEN Put(b, "[") END;
+  WriteAddress(b, e.addr);
+  IF e.addr.v6 THEN Put(b, "]") END;
+  Put(b, ":"); Number(b, e.port, 10); b.data[b.used] := 0X;
+  RETURN STR(b.data)
+END FormatEndpoint;
+
+PROCEDURE FormatPrefix*(p: Prefix): STRING;
+VAR b: Buffer;
+BEGIN
+  WriteAddress(b, p.network); Put(b, "/"); Number(b, p.length, 10); b.data[b.used] := 0X;
+  RETURN STR(b.data)
+END FormatPrefix;
+
+END Net.IP.

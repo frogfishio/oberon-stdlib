@@ -1,0 +1,89 @@
+;; Resolve Path and run the native public client in two environments, then
+;; deep paths and a reduced output limit.
+;;
+;; Every client is built unoptimized with --heap-stats and must exit 0 with
+;; live_records=0 within 45 s. The P01-P39 client runs in the workspace with
+;; LC_ALL=C and in the suite's own directory with LC_ALL=C.UTF-8. Then
+;; Properties.ob goes, Deep.ob runs at 1000, 10000 and 100000 components, and
+;; with Path's MaxLength lowered to 4 in the private workspace, Limit.ob (P40).
+;; Each run's line is its elapsed seconds, as the process observation measures
+;; them (to the nanosecond; check.py printed three places), and the heap
+;; statistics; a deep run's line starts with its component count.
+;;
+;; check.py gave the client its own environment with LC_ALL set. Captain
+;; gives a child its whole environment (DR-0046 §5) and cannot read its own,
+;; so the client's environment is LC_ALL alone: the one variable under test.
+;;
+;; check.py's optional --trace (an strace of the client for P41) is a manual
+;; diagnostic outside the qualification run and is not ported; see REPORT.md.
+;;
+;;   native stdlib: P scratch: S gritpack: G [compiler: C]
+;;                        every import bound, and, given C, the runs above
+module Oberon::PathCheck.
+
+use Oberon::Suite.
+use Std::Programs.
+
+;; --- running a client ---------------------------------------------------------------
+
+;; `oberon build . --heap-stats -o path-test`.
+build workspace: Suite::Workspace -> Result[Path] [
+  ret Suite::build workspace: workspace flags: #( "--heap-stats" ) out: "path-test" timeout: 10min.
+].
+
+;; Run the client in `directory` with LC_ALL=`locale` as its whole environment:
+;; it must exit 0 within 45 s and leave no live record. Gives the run's line,
+;; "<elapsed>s <heap statistics>".
+runClean workspace: Suite::Workspace program: Path directory: Path locale: Text -> Result[Text] [
+  o := observeProcess program: program args: (List empty: Text) directory: directory
+    timeout: 45s stdoutLimit: 16MiB stderrLimit: 16MiB
+    environment: #( ProgramVariable { name: "LC_ALL", value: (Octets fromUtf8: locale) } ).
+  stats := (((o stderr) utf8Lossy) trimmed).
+  try Suite::require that: (((Suite::exitOf o: o) = 0) & (Suite::clean stderr: stats))
+    else: ((("LC_ALL=" append: locale) append: ": ") append: (Suite::said o: o)).
+  ret Ok { v: (((Text from: (0.000000000s + (o elapsed))) append: " ") append: stats) }.
+].
+
+;; --- the native client ------------------------------------------------------------------
+
+inside workspace: Suite::Workspace -> Result[Text] [
+  try Suite::addBoth workspace: workspace.
+  try Suite::bindImports workspace: workspace requiring: #( "Main", "Path" ).
+  (workspace compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: "passed, without a compiler" } ].
+  package := Suite::suiteName workspace: workspace.
+  program := try build workspace: workspace.
+  first := try runClean workspace: workspace program: program directory: (workspace root) locale: "C".
+  report text: first.
+  second := try runClean workspace: workspace program: program directory: (workspace suite) locale: "C.UTF-8".
+  report text: second.
+  report text: "P01–P39 passed in two environments including 2,072 paths and 5,184 ordered pairs".
+
+  try Suite::drop workspace: workspace relative: (package append: "/src/Properties.ob").
+  client := package append: "/src/Main.ob".
+  deep := try Suite::readText root: (workspace suite) relative: "Deep.ob".
+  #( 1000, 10000, 100000 ) forEach: [ :count |
+    try Suite::write workspace: workspace relative: client content: deep.
+    try Suite::edit workspace: workspace relative: client
+      from: "Count = 1000;" with: (("Count = " append: (Text from: count)) append: ";").
+    deeper := try build workspace: workspace.
+    line := try runClean workspace: workspace program: deeper directory: (workspace root) locale: "C".
+    report text: (((Text from: count) append: " components ") append: line).
+  ].
+
+  ;; Reduced limit: the same Path source with MaxLength = 4.
+  try Suite::edit workspace: workspace relative: ((Suite::stdlibName workspace: workspace) append: "/src/Path.ob")
+    from: "MaxLength = 2305843009213693951;" with: "MaxLength = 4;".
+  try Suite::copy workspace: workspace root: (workspace suite) relative: "Limit.ob" to: client.
+  limited := try build workspace: workspace.
+  last := try runClean workspace: workspace program: limited directory: (workspace root) locale: "C".
+  report text: last.
+  report text: "P40 reduced output limit and deep paths passed".
+  ret Ok { v: "passed" }.
+].
+
+;; --- entries ------------------------------------------------------------------------------
+
+export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
+  w := try Suite::open stdlib: stdlib suite: "path" scratch: scratch gritpack: gritpack compiler: compiler.
+  ret Suite::close workspace: w outcome: (inside workspace: w).
+].

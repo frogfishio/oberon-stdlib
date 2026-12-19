@@ -1,0 +1,27 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+MODULE Text.Parse;
+
+(* Read exactly the validated interval [start, limit). Positions stay in src.
+   Decimal is base 10 of the shared radix reader in Radix.ob. *)
+PROCEDURE DecimalSpan(src: ARRAY OF BYTE; start, limit: INTEGER;
+                      VAR value, errorAt: INTEGER): INTEGER;
+BEGIN RETURN RadixSpan(src, start, limit, 10, value, errorAt)
+END DecimalSpan;
+
+(* Preserve the 0.1.0 invalid-count diagnostic for existing callers. *)
+PROCEDURE IntegerBytesPrefix*(src: ARRAY OF BYTE; count: INTEGER;
+                              VAR value: INTEGER; VAR errorAt: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF (count < 0) OR (count > LEN(src)) THEN
+    errorAt := 0; status := InvalidDigit
+  ELSE status := DecimalSpan(src, 0, count, value, errorAt)
+  END;
+  RETURN status
+END IntegerBytesPrefix;
+
+PROCEDURE IntegerBytes*(src: ARRAY OF BYTE; VAR value: INTEGER; VAR errorAt: INTEGER): INTEGER;
+BEGIN RETURN IntegerBytesPrefix(src, LEN(src), value, errorAt) END IntegerBytes;
+END Text.Parse.

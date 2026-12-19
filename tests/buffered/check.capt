@@ -1,0 +1,31 @@
+;; Resolve IO.Buffered and run the native public client, as
+;; tests/buffered/check.py does.
+;;
+;; The client is built heap-free (--heap none), unoptimized and with -O, and
+;; each build runs once and must exit 0. The suite has no fixture models.
+;;
+;;   native stdlib: P scratch: S gritpack: G [compiler: C]
+;;                        every import bound, and, given C, the client built
+;;                        and run at both optimization levels
+module Oberon::BufferedCheck.
+
+use Oberon::Suite.
+
+inside workspace: Suite::Workspace -> Result[Text] [
+  try Suite::addBoth workspace: workspace.
+  try Suite::bindImports workspace: workspace requiring: #( "Main", "IO.Buffered" ).
+  (workspace compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: "passed, without a compiler" } ].
+  try Suite::buildAndRun workspace: workspace flags: #( "--heap", "none" )
+    out: "buffered-test" building: 60s running: 30s.
+  try Suite::buildAndRun workspace: workspace flags: #( "--heap", "none", "-O" )
+    out: "buffered-test" building: 60s running: 30s.
+  report text: "Heap-free IO.Buffered checked at both optimization levels".
+  ret Ok { v: "passed" }.
+].
+
+;; --- entries ------------------------------------------------------------------------------
+
+export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
+  w := try Suite::open stdlib: stdlib suite: "buffered" scratch: scratch gritpack: gritpack compiler: compiler.
+  ret Suite::close workspace: w outcome: (inside workspace: w).
+].

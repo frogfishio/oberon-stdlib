@@ -1,0 +1,118 @@
+MODULE Main;
+IMPORT A := Arena;
+
+(* A reply encoder that keeps request fields across scratch reuse and then
+   reserves, initializes and fills one frame inside the request arena.
+
+   Frame: 4-byte big-endian payload length (bytes after the length field),
+   1 type byte, a 16-byte key padded with spaces, the value bytes and
+   zero padding to a multiple of 8. The frame size depends on the request,
+   so no fixed scratch array can hold every frame. *)
+CONST KeyWidth = 16; Head = 5; Body = Head + KeyWidth;
+      Space = 20H; Reply = 82H; Chunk = 512;
+
+TYPE Socket = RECORD data: ARRAY 8192 OF BYTE; sent: INTEGER END;
+
+VAR scratch: ARRAY 6000 OF BYTE;
+
+(* Encode returns an Arena status. Refusals reserve nothing. *)
+PROCEDURE Encode(VAR h: A.Handle; key, value: A.Block; type: BYTE;
+                 VAR frame: A.Block): INTEGER;
+VAR klen, vlen, size, status: INTEGER; head: ARRAY Head OF BYTE;
+BEGIN
+  klen := A.Length(h, key); vlen := A.Length(h, value);
+  IF (klen < 0) OR (vlen < 0) THEN status := A.InvalidBlock
+  ELSIF klen > KeyWidth THEN status := A.InvalidRange
+  ELSIF vlen > A.Available(h) - Body THEN status := A.Full
+  ELSE
+    size := Body + vlen;
+    status := A.Alloc(h, (size + 7) DIV 8 * 8, frame);
+    IF status = A.Ok THEN
+      head[0] := (size - 4) DIV 1000000H MOD 100H; head[1] := (size - 4) DIV 10000H MOD 100H;
+      head[2] := (size - 4) DIV 100H MOD 100H; head[3] := (size - 4) MOD 100H;
+      head[4] := type;
+      ASSERT(A.Write(h, frame, 0, head, 0, Head) = A.Ok);
+      ASSERT(A.Fill(h, frame, Head, KeyWidth, Space) = A.Ok);
+      ASSERT(A.Copy(h, key, 0, klen, frame, Head) = A.Ok);
+      ASSERT(A.Copy(h, value, 0, vlen, frame, Body) = A.Ok)
+      (* The tail after the value stays zero: Alloc initializes. *)
+    END
+  END
+RETURN status END Encode;
+
+(* Stream the frame through a small fixed chunk, as a socket writer would. *)
+PROCEDURE Send(h: A.Handle; frame: A.Block; VAR out: Socket);
+VAR chunk: ARRAY Chunk OF BYTE; done, n, i: INTEGER;
+BEGIN
+  done := 0;
+  WHILE done < A.Length(h, frame) DO
+    n := A.Length(h, frame) - done;
+    IF n > Chunk THEN n := Chunk END;
+    ASSERT(A.CopyOut(h, frame, done, n, chunk, 0) = A.Ok);
+    FOR i := 0 TO n - 1 DO out.data[out.sent + i] := chunk[i] END;
+    INC(out.sent, n); INC(done, n)
+  END
+END Send;
+
+PROCEDURE Pattern(i: INTEGER): INTEGER;
+RETURN (i * 7 + 3) MOD 255 + 1 END Pattern;
+
+(* The request parser kept two fields from scratch. *)
+PROCEDURE Request(VAR h: A.Handle; keyText: STRING; vlen: INTEGER;
+                  VAR key, value: A.Block);
+VAR i, klen: INTEGER;
+BEGIN
+  klen := LEN(keyText);
+  FOR i := 0 TO klen - 1 DO scratch[i] := ORD(keyText[i]) END;
+  FOR i := 0 TO vlen - 1 DO scratch[100 + i] := Pattern(i) END;
+  ASSERT(A.Keep(h, scratch, 0, klen, key) = A.Ok);
+  ASSERT(A.Keep(h, scratch, 100, vlen, value) = A.Ok);
+  (* Reuse scratch: the kept fields must not change. *)
+  FOR i := 0 TO LEN(scratch) - 1 DO scratch[i] := 0EEH END
+END Request;
+
+PROCEDURE main(): INTEGER;
+VAR h: A.Handle; key, value, frame, saved: A.Block; out: Socket;
+    i, used: INTEGER;
+BEGIN
+  ASSERT(A.Open(h, 3 * 4096) = A.Ok);
+  (* Request 1: 5000-byte value, the frame crosses a page boundary. *)
+  Request(h, "alpha", 5000, key, value);
+  ASSERT(A.Available(h) = 3 * 4096 - 5005);
+  ASSERT(Encode(h, key, value, Reply, frame) = A.Ok);
+  ASSERT(A.Length(h, frame) = 5024);
+  ASSERT(A.Available(h) = 3 * 4096 - 5005 - 5024);
+  out.sent := 0; Send(h, frame, out);
+  ASSERT(out.sent = 5024);
+  (* 5021 - 4 = 5017 = 0000 1399H *)
+  ASSERT((out.data[0] = 0) & (out.data[1] = 0) & (out.data[2] = 13H) & (out.data[3] = 99H));
+  ASSERT(out.data[4] = Reply);
+  ASSERT((out.data[5] = ORD("a")) & (out.data[9] = ORD("a")));
+  FOR i := 10 TO 20 DO ASSERT(out.data[i] = Space) END;
+  FOR i := 0 TO 4999 DO ASSERT(out.data[21 + i] = Pattern(i)) END;
+  FOR i := 5021 TO 5023 DO ASSERT(out.data[i] = 0) END;
+  (* A frame that cannot fit reserves nothing and leaves the arena intact. *)
+  saved := frame; used := A.Used(h);
+  ASSERT(Encode(h, key, value, Reply, frame) = A.Full);
+  ASSERT(A.Alloc(h, A.Available(h) + 1, frame) = A.Full);
+  ASSERT((A.Used(h) = used) & (A.Length(h, frame) = 5024));
+  ASSERT(A.CopyOut(h, saved, 0, 4, out.data, 0) = A.Ok);
+
+  (* Request 2 reuses dirty pages after Reset. Padding must still be zero. *)
+  ASSERT(A.Reset(h) = A.Ok);
+  ASSERT((A.Length(h, frame) = -1) & (A.Length(h, key) = -1));
+  ASSERT(Encode(h, key, value, Reply, frame) = A.InvalidBlock);
+  Request(h, "be", 4, key, value);
+  ASSERT(Encode(h, key, value, 1, frame) = A.Ok);
+  ASSERT(A.Length(h, frame) = 32);
+  out.sent := 0; Send(h, frame, out);
+  ASSERT(out.sent = 32);
+  ASSERT((out.data[0] = 0) & (out.data[1] = 0) & (out.data[2] = 0) & (out.data[3] = 21));
+  ASSERT((out.data[4] = 1) & (out.data[5] = ORD("b")) & (out.data[6] = ORD("e")));
+  FOR i := 7 TO 20 DO ASSERT(out.data[i] = Space) END;
+  FOR i := 0 TO 3 DO ASSERT(out.data[21 + i] = Pattern(i)) END;
+  FOR i := 25 TO 31 DO ASSERT(out.data[i] = 0) END;
+  ASSERT(A.Release(h) = A.Ok);
+  ASSERT(Encode(h, key, value, 1, frame) = A.InvalidBlock)
+RETURN 0 END main;
+END Main.

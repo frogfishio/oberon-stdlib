@@ -1,0 +1,31 @@
+MODULE Main;
+IMPORT TCP := Net.TCP, IP := Net.IP, IO;
+
+PROCEDURE Errors(host: STRING);
+VAR listener: TCP.Listener; client, peer: TCP.Stream; data: ARRAY 1 OF BYTE;
+    address: IP.Address; endpoint: IP.Endpoint; port, code, n: INTEGER;
+BEGIN
+  ASSERT(IP.Parse(host, address)); ASSERT(IP.MakeEndpoint(address, 0, endpoint));
+  ASSERT(TCP.Listen(listener, endpoint, 4) = IO.Ok);
+  ASSERT(TCP.Port(listener, port) = IO.Ok); ASSERT(IP.MakeEndpoint(address, port, endpoint));
+  Pair(listener, endpoint, client, peer);
+  (* Closing with unread input resets the stream. The next write must
+     report failure without terminating this process with SIGPIPE. *)
+  ASSERT(TCP.WriteSome(client, data, 0, 1, n) = IO.Ok); ASSERT(n = 1);
+  Ready(peer, TCP.Readable); ASSERT(TCP.Close(peer) = IO.Ok);
+  Ready(client, TCP.Readable);
+  ASSERT(TCP.ReadSome(client, data, 0, 1, n) = IO.Failed); ASSERT(n = 0);
+  ASSERT(TCP.WriteSome(client, data, 0, 1, n) = IO.Closed); ASSERT(n = 0);
+  ASSERT(TCP.Close(client) = IO.Ok); ASSERT(TCP.CloseListener(listener) = IO.Ok);
+  (* Writability alone does not imply a successful connect. *)
+  code := TCP.Connect(client, endpoint);
+  IF code = IO.WouldBlock THEN
+    Ready(client, TCP.Writable);
+    ASSERT(TCP.Finish(client) = IO.Failed);
+    ASSERT(TCP.Finish(client) = IO.Busy);
+    ASSERT(TCP.SetNoDelay(client, TRUE) = IO.Busy);
+    ASSERT(TCP.Close(client) = IO.Ok)
+  ELSE ASSERT(code = IO.Failed)
+  END
+END Errors;
+END Main.

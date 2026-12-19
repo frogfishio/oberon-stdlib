@@ -1,0 +1,167 @@
+;; Managed UINT64 text: Text.ParseUInt, ParseUIntBase, FromUInt and
+;; FromUIntBase, as tests/parse-unsigned-text/check.py checks them.
+;;
+;; Expected values come from Oberon::ParseOracle, the port of
+;; tests/parse/oracle.py: the unsigned sequence digests per base in Digests.ob
+;; (from Oberon::UnsignedVectors, the port of unsigned_vectors.py's expect_proc),
+;; and every named Read row in src/Main.ob, replayed through the oracle before
+;; anything is built. Given a compiler, the managed client runs unoptimized and
+;; with -O. Then Control.ob, FromUIntBase(5, 2), must exit 103, and Trap.ob,
+;; FromUIntBase(5, 1), must exit 1 with "runtime error: assertion failed".
+;;
+;;   models stdlib: P     the oracle self-test and the named rows; reads only
+;;   native stdlib: P scratch: S gritpack: G [compiler: C]
+;;                        the models, every import bound, and, given C, the
+;;                        client built and run, the control and the trap
+module Oberon::ParseUnsignedTextCheck.
+
+use Oberon::ParseOracle.
+use Oberon::Suite.
+use Oberon::UnsignedVectors.
+use Std::TextUtilities.
+
+;; A concatenation of STRING literals and `long`, the run of 8,192 zeros.
+textOf expression: Text -> Result[Text] [
+  out := "".
+  (expression splitOn: " + ") forEach: [ :part |
+    (part = "long")
+      ifTrue: [ out := out append: (ParseOracle::repeat text: "0" count: 8192) ]
+      ifFalse: [
+        try Suite::require that: ((part startsWith: "\"") & (part endsWith: "\"") & ((part size) >= 2))
+          else: ("not a literal: " append: part).
+        body := TextUtilities::slice text: part from: 1 to: (part size) - 1.
+        out := out append: (body replace: "\\0" with: "\0").
+      ].
+  ].
+  ret Ok { v: out }.
+].
+
+;; Main.ob's constants.
+names of: i32 -> List[Text] [ ret #( "Min", "Max" ). ].
+values of: i32 -> List[Decimal] [
+  ret ((List empty: Decimal) push: (ParseOracle::bound name: "min")) push: (ParseOracle::bound name: "max").
+].
+
+;; A sweep call, checked by the digests instead.
+sweep expression: Text -> bool [
+  ret (expression = "s") | (expression endsWith: " + s") | (expression contains: "UpperASCII").
+].
+
+checkRows stdlib: Path -> Result[Text] [
+  source := try Suite::readText root: stdlib relative: "tests/parse-unsigned-text/src/Main.ob".
+  named := 0.
+  (source lines) forEach: [ :line |
+    ("^\s*Read\((.+), ([-\w ]+), P\.(\w+), (-?\d+), W\(([^()]+)\)\);"#regex find: line) ifSome: [ :m |
+      g := (m groups).
+      expression := g at: 1.
+      (sweep expression: expression) ifFalse: [
+        text := try textOf expression: expression.
+        base := try ParseOracle::constant expression: (g at: 2) names: (names of: 0) values: (values of: 0).
+        got := ParseOracle::parseUnsigned data: (text codePoints) base: base.
+        status := g at: 3.
+        offset := try Int parse: (g at: 4).
+        want := ParseOracle::failed status: status at: offset.
+        (status = "Ok") ifTrue: [
+          answer := try ParseOracle::constant expression: (g at: 5) names: (names of: 0) values: (values of: 0).
+          want := ParseOracle::outcome status: status at: offset value: (ParseOracle::pattern value: answer).
+        ].
+        shown := ((expression size) > 40) ifTrue: [ TextUtilities::slice text: expression from: 0 to: 40 ] ifFalse: [ expression ].
+        try Suite::require that: ((ParseOracle::describe parsed: got) = (ParseOracle::describe parsed: want))
+          else: ((((((shown append: " base ") append: (g at: 2)) append: ": the oracle gives ")
+            append: (ParseOracle::describe parsed: got)) append: ", the client expects ") append: (ParseOracle::describe parsed: want)).
+        named := named + 1.
+      ].
+    ] ifNone: [ ].
+  ].
+  try Suite::require that: (named >= 40) else: (("only " append: (Text from: named)) append: " named rows").
+  ret Ok { v: (("Oracle self-test passed; " append: (Text from: named)) append: " named STRING rows agree with the oracle") }.
+].
+
+;; --- the native client --------------------------------------------------------------------
+
+mode flags: List[Text] -> Text [
+  (flags isEmpty) ifTrue: [ ret "unoptimized" ].
+  ret ("['" append: (flags join: "', '")) append: "']".
+].
+
+digestsModule of: i32 -> Result[Text] [
+  expect := try UnsignedVectors::expectProc of: 0.
+  ret Ok { v: (("MODULE Digests;\n\n" append: expect) append: "END Digests.\n") }.
+].
+
+bind workspace: Suite::Workspace -> Result[i32] [
+  try Suite::addBoth workspace: workspace.
+  digests := try digestsModule of: 0.
+  try Suite::write workspace: workspace relative: ((Suite::suiteName workspace: workspace) append: "/src/Digests.ob")
+    content: digests.
+  try Suite::initialise workspace: workspace.
+  graph := try Suite::capture workspace: workspace.
+  resolved := Suite::resolvedNames graph: graph.
+  missing := #( "Text", "Text.Unsigned", "Text.Parse", "SYSTEM", "Main" ) reject: [ :n | resolved includes: n ].
+  try Suite::require that: (missing isEmpty) else: ("Gritpack did not resolve " append: (missing join: ", ")).
+  host := resolved select: [ :n | n startsWith: "Host" ].
+  try Suite::require that: (host isEmpty) else: ("Host modules reached: " append: (host join: ", ")).
+  report text: (("Gritpack resolved all " append: (Text from: ((graph imports) count))) append: " imports; no Host module reached").
+  ret Ok { v: 0 }.
+].
+
+;; A STRING result cannot refuse, so an invalid base must fail the
+;; precondition ASSERT: status 1 with "assertion failed". The control makes
+;; the same call with base 2 and must exit 103, so a broken build or call
+;; cannot pass as a trap.
+traps workspace: Suite::Workspace -> Result[i32] [
+  package := Suite::suiteName workspace: workspace.
+  try Suite::drop workspace: workspace relative: (package append: "/src/Digests.ob").
+  programs := #( "Control.ob", "Trap.ob" ).
+  bases := #( 2, 1 ).
+  wants := #( 103, 1 ).
+  i := 0.
+  [ i < 2 ] whileTrue: [
+    base := Text from: (bases at: i).
+    want := wants at: i.
+    try Suite::copy workspace: workspace root: (workspace suite) relative: (programs at: i) to: (package append: "/src/Main.ob").
+    program := try Suite::build workspace: workspace flags: (List empty: Text) out: "uint-trap" timeout: 600s.
+    o := Suite::observe workspace: workspace program: program args: (List empty: Text) timeout: 60s.
+    code := Suite::exitOf o: o.
+    stderr := ((o stderr) utf8Lossy).
+    (code = want) ifFalse: [
+      ret Fail { err: (Suite::problem why: ((((("FromUIntBase(5, " append: base) append: ") exit ") append: (Text from: code))
+        append: (", expected " append: (Text from: want))) append: (": " append: stderr))) }.
+    ].
+    ((want = 1) & ((stderr contains: "runtime error: assertion failed") not)) ifTrue: [
+      ret Fail { err: (Suite::problem why: ("FromUIntBase(5, 1) did not fail its assertion: " append: stderr)) }.
+    ].
+    report text: ((((("FromUIntBase(5, " append: base) append: ") exits ") append: (Text from: want)) append: " ")
+      append: (stderr trimmed)).
+    i := i + 1.
+  ].
+  ret Ok { v: 0 }.
+].
+
+inside workspace: Suite::Workspace -> Result[Text] [
+  try bind workspace: workspace.
+  (workspace compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: "passed, without a compiler" } ].
+  modes := ((List empty: List[Text]) push: (List empty: Text)) push: #( "-O" ).
+  modes forEach: [ :flags |
+    try Suite::buildAndRun workspace: workspace flags: flags out: "uint-text" building: 600s running: 600s.
+    report text: ("Managed UINT64 text client passed " append: (mode flags: flags)).
+  ].
+  try traps workspace: workspace.
+  report text: "Native managed UINT64 text assertions passed".
+  ret Ok { v: "passed" }.
+].
+
+;; --- entries ------------------------------------------------------------------------------
+
+export models stdlib: Path -> Result[Text] [
+  try ParseOracle::selfTest of: 0.
+  rows := try checkRows stdlib: stdlib.
+  report text: rows.
+  ret Ok { v: "passed" }.
+].
+
+export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
+  try models stdlib: stdlib.
+  w := try Suite::open stdlib: stdlib suite: "parse-unsigned-text" scratch: scratch gritpack: gritpack compiler: compiler.
+  ret Suite::close workspace: w outcome: (inside workspace: w).
+].

@@ -1,0 +1,579 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+MODULE Text.Real;
+(* Binary64 REAL <-> locale-independent decimal text. See CONVERSIONS-REAL.md.
+
+   Parsing is correctly rounded (nearest, ties to even, gradual underflow);
+   overflow is refused. Formatting gives the shortest spelling that parses
+   back to the same bits; FixedBytes rounds the exact value once to a number
+   of places. Infinities and NaN have no spelling.
+
+   Exact rational arithmetic on fixed-size big integers (32-bit limbs held in
+   INTEGER). No heap, no module state, no SYSTEM: the encoding is reached with
+   UNPK, PACK, FLOOR and FLT only, so clients need no platform package.
+   Statuses are Text.Parse's. *)
+IMPORT Bytes, P := Text.Parse;
+
+CONST
+  MaxBytes* = 24;         (* longest shortest spelling: -2.2250738585072014e-308 *)
+  FixedMaxBytes* = 329;   (* -max finite at MaxPlaces: sign, 309 digits, point, 18 *)
+  MaxPlaces* = 18;
+  (* A Scanner consumes at most MaxUnits units, and only units whose index
+     origin + fed is representable; the unit that would cross either bound
+     latches InvalidRange. A position Finish must report (the MissingDigits
+     end) that is not representable is InvalidRange too. Within the bound the
+     point offset and the exponent sum are exact INTEGERs, and a saturated
+     exponent (>= ExpCap) decides Overflow or zero exactly, because
+     |point| <= MaxUnits = ExpCap DIV 10 (CONVERSIONS-REAL.md). *)
+  MaxUnits* = 10000000000000000;   (* 10^16 *)
+  MaxInt = 9223372036854775807;    (* MAX(INTEGER) *)
+
+  (* Every midpoint between adjacent binary64 values has at most 768
+     significant digits, so 768 kept digits plus one sticky digit decide the
+     rounding exactly (proof in CONVERSIONS-REAL.md, Bounds). *)
+  Kept = 768;
+  (* Largest parse operand: 769 digits scaled by 2^1074 (3,629 bits) or
+     10^1092 (3,628 bits). 118 limbs hold 3,776 bits. *)
+  Limbs = 118;
+  Radix = 100000000H;              (* 2^32 *)
+  Billion = 1000000000;
+  ExpCap = 100000000000000000;     (* exponent digits saturate at 10^17 *)
+  Two52 = 4503599627370496;
+  Scale52 = 4503599627370496.0;
+  MaxFinite = 1.7976931348623157E+308;
+
+  (* Scanner phases *)
+  Begin = 0; Signed = 1; Whole = 2; Point = 3; Fraction = 4;
+  Mark = 5; ExpSigned = 6; Exponent = 7; Failed = 8;
+
+TYPE
+  Big = RECORD len: INTEGER; w: ARRAY Limbs OF INTEGER END;
+
+  (* The grammar fed one unit at a time. A unit is any INTEGER (a byte or a
+     scalar value in practice); every unit outside the ASCII grammar is
+     invalid. room = MAX(INTEGER) - origin: an offset fed is a representable
+     position exactly when fed <= room. *)
+  Scanner* = RECORD
+    origin, fed, room, phase, status, errorAt: INTEGER;
+    negative, expNegative, sticky: BOOLEAN;
+    count, point, exponent: INTEGER;
+    digits: ARRAY Kept OF BYTE
+  END;
+
+(* ---- Big integers: little-endian limbs below 2^32, len limbs in use ---- *)
+
+PROCEDURE Pow2(k: INTEGER): INTEGER;
+BEGIN RETURN LSL(1, k) END Pow2;
+
+PROCEDURE Pow10(k: INTEGER): INTEGER;
+VAR p: INTEGER;
+BEGIN p := 1; WHILE k > 0 DO p := p * 10; DEC(k) END; RETURN p
+END Pow10;
+
+PROCEDURE Normalize(VAR a: Big);
+BEGIN WHILE (a.len > 0) & (a.w[a.len - 1] = 0) DO DEC(a.len) END
+END Normalize;
+
+(* a := v for 0 <= v. *)
+PROCEDURE SetInt(VAR a: Big; v: INTEGER);
+BEGIN
+  a.len := 0;
+  WHILE v > 0 DO a.w[a.len] := v MOD Radix; v := v DIV Radix; INC(a.len) END
+END SetInt;
+
+PROCEDURE Append(VAR a: Big; limb: INTEGER);
+BEGIN ASSERT(a.len < Limbs); a.w[a.len] := limb; INC(a.len)
+END Append;
+
+(* a := a * c for 2 <= c <= 10^9: each product is below 2^62. *)
+PROCEDURE MulSmall(VAR a: Big; c: INTEGER);
+VAR i, carry, p: INTEGER;
+BEGIN
+  carry := 0;
+  FOR i := 0 TO a.len - 1 DO
+    p := a.w[i] * c + carry; a.w[i] := p MOD Radix; carry := p DIV Radix
+  END;
+  IF carry > 0 THEN Append(a, carry) END
+END MulSmall;
+
+(* a := a + c for 0 <= c < 2^32. *)
+PROCEDURE AddSmall(VAR a: Big; c: INTEGER);
+VAR i, p: INTEGER;
+BEGIN
+  i := 0;
+  WHILE c > 0 DO
+    IF i = a.len THEN Append(a, 0) END;
+    p := a.w[i] + c; a.w[i] := p MOD Radix; c := p DIV Radix; INC(i)
+  END
+END AddSmall;
+
+PROCEDURE MulPow10(VAR a: Big; k: INTEGER);
+BEGIN
+  WHILE k >= 9 DO MulSmall(a, Billion); DEC(k, 9) END;
+  IF k > 0 THEN MulSmall(a, Pow10(k)) END
+END MulPow10;
+
+(* a := a * 2^n for n >= 0. *)
+PROCEDURE ShiftLeft(VAR a: Big; n: INTEGER);
+VAR i, words, bits, carry, p, low: INTEGER;
+BEGIN
+  IF a.len > 0 THEN
+    words := n DIV 32; bits := n MOD 32;
+    IF bits > 0 THEN
+      carry := 0; low := Pow2(32 - bits);
+      FOR i := 0 TO a.len - 1 DO
+        p := a.w[i];
+        a.w[i] := p MOD low * Pow2(bits) + carry;
+        carry := p DIV low
+      END;
+      IF carry > 0 THEN Append(a, carry) END
+    END;
+    IF words > 0 THEN
+      ASSERT(a.len + words <= Limbs);
+      FOR i := a.len - 1 TO 0 BY -1 DO a.w[i + words] := a.w[i] END;
+      FOR i := 0 TO words - 1 DO a.w[i] := 0 END;
+      a.len := a.len + words
+    END
+  END
+END ShiftLeft;
+
+(* a := a DIV 2^n for n >= 0. *)
+PROCEDURE ShiftRight(VAR a: Big; n: INTEGER);
+VAR i, words, bits, low: INTEGER;
+BEGIN
+  words := n DIV 32; bits := n MOD 32;
+  IF words >= a.len THEN a.len := 0
+  ELSE
+    IF words > 0 THEN
+      FOR i := 0 TO a.len - words - 1 DO a.w[i] := a.w[i + words] END;
+      a.len := a.len - words
+    END;
+    IF bits > 0 THEN
+      low := Pow2(bits);
+      FOR i := 0 TO a.len - 1 DO
+        a.w[i] := a.w[i] DIV low;
+        IF i + 1 < a.len THEN a.w[i] := a.w[i] + a.w[i + 1] MOD low * Pow2(32 - bits) END
+      END;
+      Normalize(a)
+    END
+  END
+END ShiftRight;
+
+PROCEDURE Compare(VAR a, b: Big): INTEGER;
+VAR i, c: INTEGER;
+BEGIN
+  IF a.len # b.len THEN c := a.len - b.len
+  ELSE
+    i := a.len - 1;
+    WHILE (i >= 0) & (a.w[i] = b.w[i]) DO DEC(i) END;
+    IF i < 0 THEN c := 0 ELSE c := a.w[i] - b.w[i] END
+  END;
+  RETURN c
+END Compare;
+
+(* a := a - b for a >= b. *)
+PROCEDURE Sub(VAR a, b: Big);
+VAR i, borrow, d: INTEGER;
+BEGIN
+  borrow := 0;
+  FOR i := 0 TO a.len - 1 DO
+    d := a.w[i] - borrow;
+    IF i < b.len THEN d := d - b.w[i] END;
+    IF d < 0 THEN d := d + Radix; borrow := 1 ELSE borrow := 0 END;
+    a.w[i] := d
+  END;
+  ASSERT(borrow = 0);
+  Normalize(a)
+END Sub;
+
+(* a := a + b. *)
+PROCEDURE Add(VAR a, b: Big);
+VAR i, carry, s: INTEGER;
+BEGIN
+  carry := 0; i := 0;
+  WHILE (i < b.len) OR (carry > 0) DO
+    IF i = a.len THEN Append(a, 0) END;
+    s := a.w[i] + carry;
+    IF i < b.len THEN s := s + b.w[i] END;
+    a.w[i] := s MOD Radix; carry := s DIV Radix; INC(i)
+  END
+END Add;
+
+PROCEDURE BitLength(VAR a: Big): INTEGER;
+VAR n, top: INTEGER;
+BEGIN
+  n := 0;
+  IF a.len > 0 THEN
+    n := (a.len - 1) * 32; top := a.w[a.len - 1];
+    WHILE top > 0 DO INC(n); top := top DIV 2 END
+  END;
+  RETURN n
+END BitLength;
+
+PROCEDURE Bit(VAR a: Big; i: INTEGER): BOOLEAN;
+BEGIN RETURN (i DIV 32 < a.len) & ODD(a.w[i DIV 32] DIV Pow2(i MOD 32))
+END Bit;
+
+(* Any bit below position n is set. *)
+PROCEDURE LowBits(VAR a: Big; n: INTEGER): BOOLEAN;
+VAR i: INTEGER; found: BOOLEAN;
+BEGIN
+  found := FALSE; i := 0;
+  WHILE ~found & (i < n DIV 32) & (i < a.len) DO found := a.w[i] # 0; INC(i) END;
+  IF ~found & (n DIV 32 < a.len) & (n MOD 32 > 0) THEN
+    found := a.w[n DIV 32] MOD Pow2(n MOD 32) # 0
+  END;
+  RETURN found
+END LowBits;
+
+(* a := a DIV c, returning a MOD c, for 2 <= c <= 10^9. *)
+PROCEDURE DivSmall(VAR a: Big; c: INTEGER): INTEGER;
+VAR i, r, p: INTEGER;
+BEGIN
+  r := 0;
+  FOR i := a.len - 1 TO 0 BY -1 DO
+    p := r * Radix + a.w[i]; a.w[i] := p DIV c; r := p MOD c
+  END;
+  Normalize(a);
+  RETURN r
+END DivSmall;
+
+(* Binary long division for a quotient known to be below 2^61. Returns
+   a DIV b and leaves a MOD b in a. *)
+PROCEDURE Divide(VAR a, b: Big): INTEGER;
+VAR t: Big; s, i, q: INTEGER;
+BEGIN
+  q := 0; s := BitLength(a) - BitLength(b);
+  IF s >= 0 THEN
+    ASSERT(s <= 60);
+    t := b; ShiftLeft(t, s);
+    FOR i := s TO 0 BY -1 DO
+      q := q * 2;
+      IF Compare(a, t) >= 0 THEN Sub(a, t); INC(q) END;
+      IF i > 0 THEN ShiftRight(t, 1) END
+    END
+  END;
+  RETURN q
+END Divide;
+
+(* ---- Binary64 access ---- *)
+
+PROCEDURE Finite(x: REAL): BOOLEAN;
+BEGIN RETURN (x = x) & (ABS(x) <= MaxFinite)
+END Finite;
+
+(* The sign bit of a non-NaN value, also for -0.0. *)
+PROCEDURE Negative(x: REAL): BOOLEAN;
+BEGIN RETURN (x < 0.0) OR (x = 0.0) & (1.0 / x < 0.0)
+END Negative;
+
+(* x = m * 2^e exactly for finite x > 0, with e >= -1074 and m < 2^53. A
+   subnormal keeps the subnormal spacing: e = -1074, m < 2^52. *)
+PROCEDURE Decompose(x: REAL; VAR m, e: INTEGER);
+VAR n: INTEGER;
+BEGIN
+  UNPK(x, n); m := FLOOR(x * Scale52); e := n - 52;
+  IF e < -1074 THEN m := ASR(m, -1074 - e); e := -1074 END
+END Decompose;
+
+(* ---- Parsing ---- *)
+
+(* Latch a terminal failure: later units are ignored and Finish repeats it. *)
+PROCEDURE Stop(VAR s: Scanner; status, errorAt: INTEGER);
+BEGIN s.status := status; s.errorAt := errorAt; s.phase := Failed
+END Stop;
+
+(* Reset s for a token whose first unit is at origin. Every earlier state
+   is discarded. A negative origin latches InvalidRange (errorAt -1). *)
+PROCEDURE Start*(VAR s: Scanner; origin: INTEGER);
+BEGIN
+  s.origin := origin; s.fed := 0; s.phase := Begin;
+  s.status := P.Ok; s.errorAt := -1;
+  s.negative := FALSE; s.expNegative := FALSE; s.sticky := FALSE;
+  s.count := 0; s.point := 0; s.exponent := 0;
+  IF origin < 0 THEN s.room := -1; Stop(s, P.InvalidRange, -1)
+  ELSE s.room := MaxInt - origin
+  END
+END Start;
+
+PROCEDURE Keep(VAR s: Scanner; d: INTEGER);
+BEGIN
+  IF s.count < Kept THEN s.digits[s.count] := d; INC(s.count)
+  ELSIF d # 0 THEN s.sticky := TRUE
+  END
+END Keep;
+
+(* Accept one more unit. Its index origin + fed must be representable and
+   fewer than MaxUnits units may have been consumed; otherwise InvalidRange
+   (errorAt -1) is latched before the unit is classified, and nothing is
+   consumed. Returns FALSE once a failure is latched; later units are then
+   ignored. *)
+PROCEDURE Feed*(VAR s: Scanner; unit: INTEGER): BOOLEAN;
+VAR digit, sign: BOOLEAN;
+BEGIN
+  IF (s.phase # Failed) & ((s.fed > s.room) OR (s.fed >= MaxUnits)) THEN
+    Stop(s, P.InvalidRange, -1)
+  ELSIF s.phase # Failed THEN
+    digit := (unit >= 48) & (unit <= 57);
+    sign := (unit = 43) OR (unit = 45);
+    IF (s.phase <= Whole) & digit THEN
+      s.phase := Whole;
+      IF (s.count > 0) OR (unit # 48) THEN Keep(s, unit - 48); INC(s.point) END
+    ELSIF (s.phase = Begin) & sign THEN
+      s.negative := unit = 45; s.phase := Signed
+    ELSIF (s.phase = Whole) & (unit = 46) THEN
+      s.phase := Point
+    ELSIF ((s.phase = Point) OR (s.phase = Fraction)) & digit THEN
+      s.phase := Fraction;
+      IF (s.count = 0) & (unit = 48) THEN DEC(s.point) ELSE Keep(s, unit - 48) END
+    ELSIF ((s.phase = Whole) OR (s.phase = Fraction)) & ((unit = 101) OR (unit = 69)) THEN
+      s.phase := Mark
+    ELSIF (s.phase = Mark) & sign THEN
+      s.expNegative := unit = 45; s.phase := ExpSigned
+    ELSIF (s.phase >= Mark) & digit THEN
+      s.phase := Exponent;
+      IF s.exponent < ExpCap THEN s.exponent := s.exponent * 10 + (unit - 48) END
+    ELSE Stop(s, P.InvalidDigit, s.origin + s.fed)
+    END;
+    IF s.phase # Failed THEN INC(s.fed) END
+  END;
+  RETURN s.phase # Failed
+END Feed;
+
+(* Round the kept digits (with the sticky digit) times 10^(x - count) to
+   binary64 for -323 <= x <= 309. Returns Ok or Overflow. *)
+PROCEDURE Convert(VAR s: Scanner; x: INTEGER; VAR value: REAL): INTEGER;
+VAR num, den, t: Big; i, k, chunk, e10, l, shift, q, c, status: INTEGER; r: REAL;
+BEGIN
+  num.len := 0; i := 0;
+  WHILE i < s.count DO
+    chunk := 0; k := 0;
+    WHILE (k < 9) & (i < s.count) DO chunk := chunk * 10 + s.digits[i]; INC(i); INC(k) END;
+    MulSmall(num, Pow10(k)); AddSmall(num, chunk)
+  END;
+  e10 := x - s.count;
+  IF s.sticky THEN MulSmall(num, 10); AddSmall(num, 1); DEC(e10) END;
+  SetInt(den, 1);
+  IF e10 >= 0 THEN MulPow10(num, e10) ELSE MulPow10(den, -e10) END;
+  (* 2^l <= num / den < 2^(l + 1) *)
+  l := BitLength(num) - BitLength(den);
+  IF l >= 0 THEN t := den; ShiftLeft(t, l); c := Compare(num, t)
+  ELSE t := num; ShiftLeft(t, -l); c := Compare(t, den)
+  END;
+  IF c < 0 THEN DEC(l) END;
+  (* The unit in the last place, never below the subnormal spacing. *)
+  shift := l - 52;
+  IF shift < -1074 THEN shift := -1074 END;
+  IF shift >= 0 THEN ShiftLeft(den, shift) ELSE ShiftLeft(num, -shift) END;
+  q := Divide(num, den);                         (* q < 2^53, num := remainder *)
+  ShiftLeft(num, 1); c := Compare(num, den);
+  IF (c > 0) OR (c = 0) & ODD(q) THEN INC(q) END;
+  IF q = 2 * Two52 THEN q := Two52; INC(shift) END;
+  IF shift > 971 THEN status := P.Overflow
+  ELSE
+    r := FLT(q); PACK(r, shift);                 (* exact: q * 2^shift is representable *)
+    value := r; status := P.Ok
+  END;
+  RETURN status
+END Convert;
+
+(* The status for the units fed so far. Ok writes value and errorAt -1;
+   every failure leaves value unchanged. MissingDigits reports the exclusive
+   end origin + fed; when that end is not representable the result is
+   InvalidRange (-1). Finish does not change s, so it is repeatable and gives
+   the same result until the next Feed or Start. *)
+PROCEDURE Finish*(VAR s: Scanner; VAR value: REAL; VAR errorAt: INTEGER): INTEGER;
+VAR status, x: INTEGER; r: REAL;
+BEGIN
+  IF s.phase = Failed THEN status := s.status; errorAt := s.errorAt
+  ELSIF (s.phase # Whole) & (s.phase # Fraction) & (s.phase # Exponent) THEN
+    IF s.fed > s.room THEN status := P.InvalidRange; errorAt := -1
+    ELSE status := P.MissingDigits; errorAt := s.origin + s.fed
+    END
+  ELSE
+    status := P.Ok; r := 0.0;
+    IF s.count > 0 THEN
+      IF s.expNegative THEN x := s.point - s.exponent ELSE x := s.point + s.exponent END;
+      (* value = 0.d1 d2 ... * 10^x *)
+      IF x > 309 THEN status := P.Overflow
+      ELSIF x >= -323 THEN status := Convert(s, x, r)
+      END                                        (* below: under 2^-1075, so zero *)
+    END;
+    IF status = P.Ok THEN
+      IF s.negative THEN r := -r END;
+      value := r; errorAt := -1
+    ELSE errorAt := s.origin
+    END
+  END;
+  RETURN status
+END Finish;
+
+(* One real token in exactly the selected bytes. InvalidRange (errorAt -1)
+   for invalid coordinates. Positions are indices in src. *)
+PROCEDURE ParseField*(src: ARRAY OF BYTE; part: Bytes.Range;
+                      VAR value: REAL; VAR errorAt: INTEGER): INTEGER;
+VAR s: Scanner; i, limit, status: INTEGER;
+BEGIN
+  IF ~Bytes.ValidRange(LEN(src), part.start, part.count) THEN
+    errorAt := -1; status := P.InvalidRange
+  ELSE
+    Start(s, part.start); i := part.start; limit := part.start + part.count;
+    WHILE (i < limit) & Feed(s, src[i]) DO INC(i) END;
+    status := Finish(s, value, errorAt)
+  END;
+  RETURN status
+END ParseField;
+
+(* ---- Formatting ---- *)
+
+(* Shortest digits of finite x > 0: q has n digits (no trailing zero) and
+   x is close to 0.q * 10^k. Steele-White / Dragon4 free format with exact
+   bounds: stop at the first length where a candidate lies inside the
+   rounding interval (inclusive when m is even, since ties go to even),
+   then take the nearer candidate, ties to even. *)
+PROCEDURE Shortest(x: REAL; VAR q, n, k: INTEGER);
+VAR r, s, mp, mm, t: Big; m, e, b, d, c: INTEGER; even, low, high, done: BOOLEAN;
+BEGIN
+  Decompose(x, m, e);
+  even := ~ODD(m);
+  SetInt(r, m);
+  (* r / s = x; mp / s and mm / s are the distances to the interval ends. *)
+  IF (m = Two52) & (e > -1074) THEN    (* lower neighbour is twice as close *)
+    ShiftLeft(r, 2); SetInt(mp, 2); SetInt(mm, 1);
+    IF e >= 0 THEN ShiftLeft(r, e); ShiftLeft(mp, e); ShiftLeft(mm, e); SetInt(s, 4)
+    ELSE SetInt(s, 1); ShiftLeft(s, 2 - e)
+    END
+  ELSE
+    ShiftLeft(r, 1); SetInt(mp, 1); SetInt(mm, 1);
+    IF e >= 0 THEN ShiftLeft(r, e); ShiftLeft(mp, e); ShiftLeft(mm, e); SetInt(s, 2)
+    ELSE SetInt(s, 1); ShiftLeft(s, 1 - e)
+    END
+  END;
+  (* b = floor(log2 x). floor(b * log10 2) = (b * 78913) DIV 2^18 for
+     |b| <= 1650, so floor(log10 x) + 1 is k or k + 1. *)
+  t.len := 0; SetInt(t, m); b := e + BitLength(t) - 1;
+  k := (b * 78913) DIV 262144 + 1;
+  IF k >= 0 THEN MulPow10(s, k) ELSE MulPow10(r, -k); MulPow10(mp, -k); MulPow10(mm, -k) END;
+  IF Compare(r, s) >= 0 THEN INC(k); MulSmall(s, 10) END;
+  (* 10^(k-1) <= x < 10^k *)
+  q := 0; n := 0; done := FALSE;
+  REPEAT
+    MulSmall(r, 10); MulSmall(mp, 10); MulSmall(mm, 10);
+    d := 0;
+    WHILE Compare(r, s) >= 0 DO Sub(r, s); INC(d) END;
+    q := q * 10 + d; INC(n);
+    ASSERT(n <= 17);
+    c := Compare(r, mm); low := (c < 0) OR even & (c = 0);
+    t := r; Add(t, mp); c := Compare(t, s); high := (c > 0) OR even & (c = 0);
+    IF low & high THEN
+      t := r; ShiftLeft(t, 1); c := Compare(t, s);
+      IF (c > 0) OR (c = 0) & ODD(q) THEN INC(q) END;
+      done := TRUE
+    ELSIF high THEN INC(q); done := TRUE
+    ELSIF low THEN done := TRUE
+    END
+  UNTIL done;
+  IF q = Pow10(n) THEN q := 1; n := 1; INC(k)      (* 99..9 rounded up *)
+  ELSE
+    WHILE q MOD 10 = 0 DO q := q DIV 10; DEC(n) END
+  END
+END Shortest;
+
+(* Writes the canonical shortest spelling of a finite value from index zero
+   and returns its length (at most MaxBytes), with no terminator. Fixed
+   notation for decimal exponents -4 .. 15, otherwise d.ddde-x. A nonfinite
+   value or a short dst returns -1 with dst unchanged. *)
+PROCEDURE FormatBytes*(VAR dst: ARRAY OF BYTE; value: REAL): INTEGER;
+VAR digits: ARRAY 17 OF BYTE; out: ARRAY MaxBytes OF BYTE;
+    q, n, k, x, i, size, used: INTEGER;
+BEGIN
+  used := -1;
+  IF Finite(value) THEN
+    size := 0;
+    IF Negative(value) THEN out[0] := 45; size := 1 END;
+    IF value = 0.0 THEN
+      out[size] := 48; out[size + 1] := 46; out[size + 2] := 48; size := size + 3
+    ELSE
+      Shortest(ABS(value), q, n, k);
+      FOR i := n - 1 TO 0 BY -1 DO digits[i] := 48 + q MOD 10; q := q DIV 10 END;
+      x := k - 1;                                  (* value = d1.d2... * 10^x *)
+      IF (x >= 0) & (x < 16) THEN
+        FOR i := 0 TO x DO
+          IF i < n THEN out[size] := digits[i] ELSE out[size] := 48 END; INC(size)
+        END;
+        out[size] := 46; INC(size);
+        IF n <= x + 1 THEN out[size] := 48; INC(size)
+        ELSE FOR i := x + 1 TO n - 1 DO out[size] := digits[i]; INC(size) END
+        END
+      ELSIF (x < 0) & (x >= -4) THEN
+        out[size] := 48; out[size + 1] := 46; size := size + 2;
+        FOR i := 1 TO -x - 1 DO out[size] := 48; INC(size) END;
+        FOR i := 0 TO n - 1 DO out[size] := digits[i]; INC(size) END
+      ELSE
+        out[size] := digits[0]; INC(size);
+        IF n > 1 THEN
+          out[size] := 46; INC(size);
+          FOR i := 1 TO n - 1 DO out[size] := digits[i]; INC(size) END
+        END;
+        out[size] := 101; INC(size);
+        IF x < 0 THEN out[size] := 45; INC(size); x := -x END;
+        IF x >= 100 THEN out[size] := 48 + x DIV 100; INC(size) END;
+        IF x >= 10 THEN out[size] := 48 + x DIV 10 MOD 10; INC(size) END;
+        out[size] := 48 + x MOD 10; INC(size)
+      END
+    END;
+    IF size <= LEN(dst) THEN
+      FOR i := 0 TO size - 1 DO dst[i] := out[i] END;
+      used := size
+    END
+  END;
+  RETURN used
+END FormatBytes;
+
+(* Writes value rounded once to places fractional digits (nearest, ties to
+   even): optional minus (kept for -0.0 and for results that round to
+   zero), at least one integer digit, then a point and exactly places digits
+   when places > 0. No exponent. Returns the length, at most FixedMaxBytes,
+   or -1 with dst unchanged for a nonfinite value, places outside
+   0 .. MaxPlaces or a short dst. *)
+PROCEDURE FixedBytes*(VAR dst: ARRAY OF BYTE; value: REAL; places: INTEGER): INTEGER;
+VAR a: Big; rev: ARRAY FixedMaxBytes + 9 OF BYTE; out: ARRAY FixedMaxBytes OF BYTE;
+    m, e, nd, r, j, i, size, used: INTEGER; up: BOOLEAN;
+BEGIN
+  used := -1;
+  IF Finite(value) & (places >= 0) & (places <= MaxPlaces) THEN
+    a.len := 0;
+    IF value # 0.0 THEN
+      Decompose(ABS(value), m, e); SetInt(a, m);
+      IF e >= 0 THEN ShiftLeft(a, e); MulPow10(a, places)
+      ELSE
+        MulPow10(a, places);
+        (* a / 2^-e rounded: round bit -e - 1, sticky below, ties to even *)
+        up := Bit(a, -e - 1) & (LowBits(a, -e - 1) OR Bit(a, -e));
+        ShiftRight(a, -e);
+        IF up THEN AddSmall(a, 1) END
+      END
+    END;
+    nd := 0;
+    REPEAT
+      r := DivSmall(a, Billion);
+      FOR j := 1 TO 9 DO rev[nd] := 48 + r MOD 10; r := r DIV 10; INC(nd) END
+    UNTIL a.len = 0;
+    WHILE nd < places + 1 DO rev[nd] := 48; INC(nd) END;
+    WHILE (nd > places + 1) & (rev[nd - 1] = 48) DO DEC(nd) END;
+    size := 0;
+    IF Negative(value) THEN out[0] := 45; size := 1 END;
+    FOR i := nd - 1 TO places BY -1 DO out[size] := rev[i]; INC(size) END;
+    IF places > 0 THEN
+      out[size] := 46; INC(size);
+      FOR i := places - 1 TO 0 BY -1 DO out[size] := rev[i]; INC(size) END
+    END;
+    IF size <= LEN(dst) THEN
+      FOR i := 0 TO size - 1 DO dst[i] := out[i] END;
+      used := size
+    END
+  END;
+  RETURN used
+END FixedBytes;
+END Text.Real.

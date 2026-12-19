@@ -1,0 +1,69 @@
+MODULE Main;
+IMPORT Text, U := Text.UTF8, Bytes;
+
+PROCEDURE CheckField(data: ARRAY OF BYTE; start, count, expected, offset: INTEGER;
+                     VAR saved: STRING; VAR at: INTEGER);
+VAR part: Bytes.Range; old: STRING; status: INTEGER;
+BEGIN
+  old := saved; part.start := start; part.count := count;
+  status := Text.DecodeField(data, part, saved, at);
+  ASSERT((status = expected) & (at = offset));
+  ASSERT((part.start = start) & (part.count = count));
+  IF status # U.Ok THEN ASSERT(saved = old) END
+END CheckField;
+
+PROCEDURE LongField;
+VAR raw: ARRAY 2060 OF BYTE; i, at: INTEGER; saved: STRING;
+BEGIN
+  FOR i := 1 TO 2053 DO raw[i] := 97 END;
+  raw[1025] := 0; raw[1026] := 0;
+  raw[1027] := 240; raw[1028] := 159; raw[1029] := 153; raw[1030] := 130;
+  raw[2053] := 0; raw[2054] := 255;
+  CheckField(raw, 1, 2053, U.Ok, -1, saved, at);
+  CheckField(raw, 1, 2054, U.Malformed, 2054, saved, at);
+  FOR i := 1 TO 2053 DO raw[i] := 0 END;
+  ASSERT(LEN(saved) = 2050);
+  FOR i := 0 TO 2049 DO
+    IF (i = 1024) OR (i = 1025) OR (i = 2049) THEN ASSERT(ORD(saved[i]) = 0)
+    ELSIF i = 1026 THEN ASSERT(ORD(saved[i]) = 128578)
+    ELSE ASSERT(ORD(saved[i]) = 97) END
+  END
+END LongField;
+
+PROCEDURE Fields;
+VAR a: ARRAY 6 OF BYTE; b: ARRAY 2 OF BYTE; data: ARRAY 513 OF BYTE;
+    saved, copy: STRING; i, at: INTEGER;
+BEGIN
+  LongField;
+  saved := "previous"; at := 77;
+  a[0] := 255; a[1] := 65; a[2] := 226; a[3] := 130; a[4] := 172; a[5] := 255;
+  CheckField(a, 1, 3, U.NeedMore, 2, saved, at);
+  CheckField(a, 1, 4, U.Ok, -1, saved, at);
+  ASSERT(saved = "A€");
+  CheckField(a, 2, 4, U.Malformed, 5, saved, at);
+  CheckField(a, 5, 2, U.InvalidRange, -1, saved, at);
+  CheckField(a, -1, 0, U.InvalidRange, -1, saved, at);
+  CheckField(a, 1, 9223372036854775807, U.InvalidRange, -1, saved, at);
+  FOR i := 0 TO 5 DO a[i] := 0 END;
+  ASSERT(saved = "A€");
+  b[0] := 65; b[1] := 255;
+  CheckField(b, 0, 2, U.Malformed, 1, saved, at);
+  CheckField(b, 1, 2, U.InvalidRange, -1, saved, at);
+  CheckField(b, 0, 1, U.Ok, -1, saved, at);
+  ASSERT(saved = "A");
+  CheckField(b, 2, 0, U.Ok, -1, saved, at);
+  ASSERT(saved = "");
+  FOR i := 0 TO 512 DO data[i] := 97 END;
+  data[0] := 239; data[1] := 187; data[2] := 191;
+  data[3] := 0; data[4] := 240; data[5] := 159; data[6] := 152; data[7] := 128;
+  data[8] := 101; data[9] := 204; data[10] := 129; data[512] := 0;
+  CheckField(data, 0, 513, U.Ok, -1, saved, at);
+  copy := saved; saved := "";
+  FOR i := 0 TO 512 DO data[i] := 255 END;
+  ASSERT(LEN(copy) = 507);
+  ASSERT((ORD(copy[0]) = 65279) & (ORD(copy[1]) = 0) & (ORD(copy[2]) = 128512));
+  ASSERT((ORD(copy[3]) = 101) & (ORD(copy[4]) = 769));
+  FOR i := 5 TO 505 DO ASSERT(ORD(copy[i]) = 97) END;
+  ASSERT(ORD(copy[506]) = 0)
+END Fields;
+END Main.

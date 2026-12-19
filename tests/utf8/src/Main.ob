@@ -1,0 +1,166 @@
+MODULE Main;
+IMPORT U := Text.UTF8, Bytes;
+
+CONST Max = 9223372036854775807;
+
+PROCEDURE InvalidPart(start, count: INTEGER);
+VAR data: ARRAY 6 OF BYTE; part: Bytes.Range; status, scalar, at: INTEGER;
+BEGIN
+  part.start := start; part.count := count; scalar := 77; at := 77;
+  status := U.Validate(data, part, at);
+  ASSERT((status = U.InvalidRange) & (at = -1));
+  ASSERT((part.start = start) & (part.count = count));
+  status := U.Next(data, part, scalar);
+  ASSERT((status = U.InvalidRange) & (scalar = 77));
+  ASSERT((part.start = start) & (part.count = count))
+END InvalidPart;
+
+PROCEDURE Refuse(start, scalar, expected: INTEGER);
+VAR data: ARRAY 4 OF BYTE; pos, status, i: INTEGER;
+BEGIN
+  FOR i := 0 TO 3 DO data[i] := 170 END;
+  IF expected = U.InvalidScalar THEN ASSERT(U.Width(scalar) = -1) END;
+  pos := start;
+  status := U.Encode(data, pos, scalar);
+  ASSERT((status = expected) & (pos = start));
+  FOR i := 0 TO 3 DO ASSERT(data[i] = 170) END
+END Refuse;
+
+(* Check every lead and every second byte whose legality depends on the lead. *)
+PROCEDURE Prefixes;
+VAR data: ARRAY 2 OF BYTE; r: Bytes.Range;
+    lead, b, scalar, status, expected: INTEGER;
+BEGIN
+  FOR lead := 0 TO 255 DO
+    data[0] := lead; r.start := 0; r.count := 1; scalar := 77;
+    status := U.Next(data, r, scalar);
+    IF lead < 128 THEN ASSERT((status = U.Ok) & (scalar = lead))
+    ELSIF (lead >= 194) & (lead <= 244) THEN ASSERT(status = U.NeedMore)
+    ELSE ASSERT(status = U.Malformed)
+    END;
+    IF (lead = 224) OR (lead = 237) OR (lead = 240) OR (lead = 244) THEN
+      FOR b := 0 TO 255 DO
+        data[1] := b; r.start := 0; r.count := 2; scalar := 77;
+        expected := U.Malformed;
+        IF (b >= 128) & (b <= 191) THEN
+          IF ((lead = 224) & (b >= 160)) OR ((lead = 237) & (b < 160))
+             OR ((lead = 240) & (b >= 144)) OR ((lead = 244) & (b < 144)) THEN
+            expected := U.NeedMore
+          END
+        END;
+        status := U.Next(data, r, scalar);
+        ASSERT((status = expected) & (scalar = 77) & (r.start = 0) & (r.count = 2))
+      END
+    END
+  END
+END Prefixes;
+
+PROCEDURE RoundTrips;
+VAR data: ARRAY 4 OF BYTE; r: Bytes.Range; cp, pos, status, value: INTEGER;
+BEGIN
+  FOR cp := 0 TO 10FFFFH DO
+    IF (cp < 0D800H) OR (cp > 0DFFFH) THEN
+      pos := 0;
+      status := U.Encode(data, pos, cp);
+      ASSERT((status = U.Ok) & (pos = U.Width(cp)));
+      r.start := 0; r.count := pos;
+      status := U.Next(data, r, value);
+      ASSERT((status = U.Ok) & (value = cp) & (r.start = pos) & (r.count = 0))
+    ELSE ASSERT(U.Width(cp) = -1)
+    END
+  END
+END RoundTrips;
+
+(* Reveal a mixed sequence at an arbitrary cut or a byte at a time. *)
+PROCEDURE Replay(first, step: INTEGER);
+VAR data, encoded: ARRAY 11 OF BYTE; values, ends: ARRAY 5 OF INTEGER;
+    r: Bytes.Range; limit, pos, i, value, status: INTEGER;
+BEGIN
+  data[0] := 65; data[1] := 0; data[2] := 195; data[3] := 169;
+  data[4] := 226; data[5] := 130; data[6] := 172;
+  data[7] := 240; data[8] := 159; data[9] := 152; data[10] := 128;
+  values[0] := 65; values[1] := 0; values[2] := 233; values[3] := 8364; values[4] := 128512;
+  ends[0] := 1; ends[1] := 2; ends[2] := 4; ends[3] := 7; ends[4] := 11;
+  ASSERT(U.Count(data) = 5);
+  i := 0; pos := 0; limit := first; r.start := 0;
+  REPEAT
+    r.count := limit - r.start;
+    REPEAT
+      status := U.Next(data, r, value);
+      IF status = U.Ok THEN
+        ASSERT((i < 5) & (value = values[i]) & (r.start = ends[i]));
+        status := U.Encode(encoded, pos, value);
+        ASSERT((status = U.Ok) & (pos = ends[i]));
+        INC(i)
+      END
+    UNTIL status # U.Ok;
+    IF r.count = 0 THEN ASSERT(status = U.Done) ELSE ASSERT(status = U.NeedMore) END;
+    IF limit < 11 THEN
+      limit := limit + step;
+      IF limit > 11 THEN limit := 11 END
+    ELSE limit := 12
+    END
+  UNTIL limit = 12;
+  ASSERT((i = 5) & (pos = 11) & (r.count = 0));
+  FOR i := 0 TO 10 DO ASSERT(encoded[i] = data[i]) END
+END Replay;
+
+PROCEDURE Refill;
+VAR data: ARRAY 5 OF BYTE; r: Bytes.Range; status, value, at, base: INTEGER; ok: BOOLEAN;
+BEGIN
+  data[0] := 65; data[1] := 240; data[2] := 159; data[3] := 152; data[4] := 128;
+  base := 100; r.start := 0; r.count := 3;
+  status := U.Next(data, r, value);
+  ASSERT((status = U.Ok) & (value = 65));
+  status := U.Next(data, r, value);
+  ASSERT((status = U.NeedMore) & (base + r.start = 101) & (r.count = 2));
+  ok := Bytes.Move(data, r.start, r.count, 0);
+  ASSERT(ok);
+  base := base + r.start; r.start := 0;
+  status := U.Validate(data, r, at);
+  ASSERT((status = U.NeedMore) & (base + at = 101));
+  data[2] := 65; r.count := 3;
+  status := U.Validate(data, r, at);
+  ASSERT((status = U.Malformed) & (base + at = 101));
+  data[2] := 152; data[3] := 128; data[4] := 66; r.count := 5;
+  status := U.Next(data, r, value);
+  ASSERT((status = U.Ok) & (value = 128512));
+  status := U.Next(data, r, value);
+  ASSERT((status = U.Ok) & (value = 66) & (base + r.start = 106));
+  data[0] := 255; data[1] := 65; data[2] := 195; data[3] := 169; data[4] := 255;
+  r.start := 1; r.count := 3;
+  status := U.Validate(data, r, at);
+  ASSERT((status = U.Ok) & (at = -1));
+  status := U.Next(data, r, value);
+  ASSERT((status = U.Ok) & (value = 65));
+  status := U.Next(data, r, value);
+  ASSERT((status = U.Ok) & (value = 233) & (r.start = 4) & (r.count = 0))
+END Refill;
+
+PROCEDURE main*(): INTEGER;
+VAR i: INTEGER; decomposed: ARRAY 3 OF BYTE;
+BEGIN
+  Vectors;
+  Fields;
+  Values;
+  CoreText;
+  ScanText;
+  ConvertText;
+  Prefixes;
+  decomposed[0] := 101; decomposed[1] := 204; decomposed[2] := 129;
+  ASSERT(U.Count(decomposed) = 2);
+  InvalidPart(-1, 1); InvalidPart(0, -1); InvalidPart(7, 0); InvalidPart(6, 1);
+  InvalidPart(1, Max); InvalidPart(Max, 1); InvalidPart(-Max - 1, 0);
+  Refuse(0, -1, U.InvalidScalar); Refuse(4, 0D800H, U.InvalidScalar);
+  Refuse(0, 0DFFFH, U.InvalidScalar); Refuse(0, 110000H, U.InvalidScalar);
+  Refuse(0, -Max - 1, U.InvalidScalar); Refuse(0, Max, U.InvalidScalar);
+  Refuse(-1, 0D800H, U.InvalidRange); Refuse(5, 0D800H, U.InvalidRange);
+  Refuse(-Max - 1, 0D800H, U.InvalidRange); Refuse(Max, 0D800H, U.InvalidRange);
+  Refuse(4, 0, U.NoSpace);
+  FOR i := 0 TO 11 DO Replay(i, 11) END;
+  Replay(1, 1);
+  Refill;
+  RoundTrips;
+  RETURN 0
+END main;
+END Main.

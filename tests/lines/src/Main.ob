@@ -1,0 +1,145 @@
+MODULE Main;
+IMPORT L := IO.Lines, Memory := IO.Memory, Bytes, U := Text.UTF8, P := Text.Parse;
+
+PROCEDURE Recovery;
+VAR scan: L.Scanner; line: L.Line; p: Bytes.Range; chunk: ARRAY 8 OF BYTE;
+    scratch: ARRAY 3 OF BYTE; status, i: INTEGER;
+BEGIN
+  FOR i := 0 TO 3 DO chunk[i] := 97 + i END;
+  chunk[4] := 10; chunk[5] := 111; chunk[6] := 107; chunk[7] := 10;
+  L.Reset(scan); p.start := 0; p.count := 8;
+  status := L.Next(scan, chunk, p, TRUE, scratch, line);
+  ASSERT((status = L.TooLong) & (line.number = 1) & (p.start = 4) & (p.count = 4));
+  status := L.Next(scan, chunk, p, TRUE, scratch, line);
+  ASSERT((status = L.Ready) & (line.number = 2) & (line.part.count = 2));
+  ASSERT((scratch[0] = 111) & (scratch[1] = 107) & (p.count = 0));
+  L.Reset(scan); chunk[3] := 13; p.start := 0; p.count := 4;
+  status := L.Next(scan, chunk, p, FALSE, scratch, line);
+  ASSERT(status = L.NeedInput);
+  chunk[0] := 120; chunk[1] := 10; chunk[2] := 111; chunk[3] := 107; chunk[4] := 10;
+  p.start := 0; p.count := 5;
+  status := L.Next(scan, chunk, p, FALSE, scratch, line);
+  ASSERT((status = L.TooLong) & (line.number = 1) & (p.start = 1) & (p.count = 4));
+  ASSERT((line.part.count = 0) & (line.ending = L.Unknown));
+  status := L.Next(scan, chunk, p, FALSE, scratch, line);
+  ASSERT((status = L.Ready) & (line.number = 2) & (line.part.count = 2))
+END Recovery;
+
+PROCEDURE State;
+VAR scan: L.Scanner; line: L.Line; p: Bytes.Range; data: ARRAY 7 OF BYTE;
+    scratch: ARRAY 3 OF BYTE; other: ARRAY 2 OF BYTE; status: INTEGER;
+BEGIN
+  L.Reset(scan); p.start := 0; p.count := 2;
+  data[0] := 97; data[1] := 13; data[2] := 10; data[3] := 98; data[4] := 10;
+  line.number := 77; line.part.start := 7; line.part.count := 8; line.ending := 9;
+  status := L.Next(scan, data, p, FALSE, scratch, line);
+  ASSERT(status = L.NeedInput);
+  p.count := 9223372036854775807;
+  status := L.Next(scan, data, p, TRUE, other, line);
+  ASSERT((status = L.InvalidRange) & (p.start = 2) & (p.count = 9223372036854775807));
+  p.count := 3;
+  status := L.Next(scan, data, p, TRUE, other, line);
+  ASSERT((status = L.InvalidState) & (p.start = 2) & (p.count = 3));
+  ASSERT((scratch[0] = 97) & (line.number = 77) & (line.ending = 9));
+  ASSERT((line.part.start = 7) & (line.part.count = 8));
+  status := L.Next(scan, data, p, TRUE, scratch, line);
+  ASSERT((status = L.Ready) & (line.number = 1) & (line.ending = L.CRLF));
+  ASSERT((p.start = 3) & (p.count = 2) & (line.part.count = 1));
+  status := L.Next(scan, data, p, FALSE, scratch, line);
+  ASSERT((status = L.InvalidState) & (p.start = 3) & (p.count = 2));
+  p.count := 1;
+  status := L.Next(scan, data, p, TRUE, scratch, line);
+  ASSERT((status = L.InvalidState) & (p.start = 3) & (p.count = 1));
+  p.count := 2;
+  status := L.Next(scan, data, p, TRUE, scratch, line);
+  ASSERT((status = L.Ready) & (line.number = 2) & (scratch[0] = 98));
+  status := L.Next(scan, data, p, TRUE, scratch, line);
+  ASSERT(status = L.End);
+  p.start := 0; p.count := 1;
+  status := L.Next(scan, data, p, TRUE, scratch, line);
+  ASSERT((status = L.InvalidState) & (p.count = 1));
+  L.Reset(scan);
+  status := L.Next(scan, data, p, TRUE, scratch, line);
+  ASSERT((status = L.Ready) & (line.number = 1) & (line.ending = L.Unterminated))
+END State;
+
+PROCEDURE LongLine;
+VAR scan: L.Scanner; line: L.Line; p: Bytes.Range; data: ARRAY 31 OF BYTE;
+    scratch: ARRAY 4 OF BYTE; i, remaining, status: INTEGER;
+BEGIN
+  L.Reset(scan);
+  FOR i := 0 TO 30 DO data[i] := 120 END;
+  remaining := 1000000;
+  WHILE remaining > 0 DO
+    p.start := 0; p.count := 31;
+    IF remaining < 31 THEN p.count := remaining END;
+    remaining := remaining - p.count;
+    status := L.Next(scan, data, p, FALSE, scratch, line);
+    IF remaining = 999969 THEN
+      ASSERT((status = L.TooLong) & (line.number = 1) & (p.start = 5));
+      status := L.Next(scan, data, p, FALSE, scratch, line)
+    END;
+    ASSERT((status = L.NeedInput) & (p.count = 0))
+  END;
+  data[0] := 10; data[1] := 121; data[2] := 101; data[3] := 115; data[4] := 10;
+  p.start := 0; p.count := 5;
+  status := L.Next(scan, data, p, TRUE, scratch, line);
+  ASSERT((status = L.Ready) & (line.number = 2) & (line.part.count = 3));
+  ASSERT((scratch[0] = 121) & (scratch[1] = 101) & (scratch[2] = 115))
+END LongLine;
+
+(* name=café CRLF port=42 LF, through the same three input bytes. *)
+PROCEDURE Settings;
+VAR data: ARRAY 20 OF BYTE; chunk: ARRAY 3 OF BYTE; scratch: ARRAY 12 OF BYTE;
+    saved: ARRAY 5 OF BYTE; scan: L.Scanner; line: L.Line; p, key, field: Bytes.Range;
+    final, copied: BOOLEAN; pos, n, status, at, port, seen: INTEGER;
+BEGIN
+  data[0] := 110; data[1] := 97; data[2] := 109; data[3] := 101; data[4] := 61;
+  data[5] := 99; data[6] := 97; data[7] := 102; data[8] := 195; data[9] := 169;
+  data[10] := 13; data[11] := 10;
+  data[12] := 112; data[13] := 111; data[14] := 114; data[15] := 116;
+  data[16] := 61; data[17] := 52; data[18] := 50; data[19] := 10;
+  L.Reset(scan); p.start := 0; p.count := 0; pos := 0; final := FALSE; seen := 0;
+  REPEAT
+    status := L.Next(scan, chunk, p, final, scratch, line);
+    IF status = L.NeedInput THEN
+      ASSERT((p.count = 0) & ~final);
+      n := Memory.Read(data, pos, chunk);
+      ASSERT(n >= 0);
+      p.start := 0; p.count := n; final := n = 0
+    ELSIF status = L.Ready THEN
+      INC(seen);
+      ASSERT((line.number = seen) & (line.part.start = 0));
+      n := U.Validate(scratch, line.part, at);
+      ASSERT(n = U.Ok);
+      n := Bytes.CutByte(scratch, line.part, 61, key, field);
+      ASSERT((n = Bytes.Found) & (field.start = 5));
+      IF seen = 1 THEN
+        ASSERT((line.ending = L.CRLF) & (line.part.count = 10) & (field.count = 5));
+        copied := Bytes.Copy(scratch, field.start, field.count, saved, 0);
+        ASSERT(copied)
+      ELSE
+        ASSERT((seen = 2) & (line.ending = L.LF) & (line.part.count = 7));
+        n := P.IntegerField(scratch, field, port, at);
+        ASSERT((n = P.Ok) & (port = 42))
+      END
+    ELSE ASSERT(status = L.End)
+    END
+  UNTIL status = L.End;
+  ASSERT((seen = 2) & (saved[0] = 99) & (saved[1] = 97) & (saved[2] = 102));
+  ASSERT((saved[3] = 195) & (saved[4] = 169))
+END Settings;
+
+PROCEDURE main(): INTEGER;
+BEGIN
+  Recovery;
+  Managed;
+  BoundedText;
+  Interruptions;
+  State;
+  LongLine;
+  Settings;
+  Partitions;
+  RETURN 0
+END main;
+END Main.

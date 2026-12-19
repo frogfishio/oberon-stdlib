@@ -1,0 +1,73 @@
+MODULE Sweep;
+(* Regenerate the oracle's unsigned sequence with modular SYSTEM operations,
+   proving each product fits with MULHI64 first. Fold every emitted spelling
+   into a digest the oracle computed from its own spellings. *)
+IMPORT U := Text.Unsigned, P := Text.Parse, C := Check, O := Oracle, SYSTEM;
+
+CONST Min = -9223372036854775807 - 1; Max = 9223372036854775807;
+      P1 = 2147483647; P2 = 1000000007;
+
+VAR h1, h2, count: INTEGER; out: ARRAY 80 OF BYTE;
+
+PROCEDURE Fold(unit: INTEGER);
+BEGIN
+  h1 := (h1 * 257 + unit + 1) MOD P1;
+  h2 := (h2 * 263 + unit + 1) MOD P2
+END Fold;
+
+PROCEDURE Visit(value: UINT64; base: INTEGER);
+VAR i, n: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(out) - 1 DO out[i] := 255 END;
+  n := U.FormatBytes(out, value, base);
+  ASSERT((n > 0) & (n <= U.MaxBytes));
+  FOR i := 0 TO n - 1 DO Fold(out[i]) END;
+  Fold(10); INC(count);
+
+  C.SetCanon(out, n); C.Ok(value, base);
+  C.SetText(out, n); C.Upper; C.Unsigned(base, P.Ok, -1, value);
+  C.SetText(out, n); C.Pad(40); C.Unsigned(base, P.Ok, -1, value);
+  C.SetText(out, n); C.Sign(43); C.Fail(base, P.InvalidDigit, 0);
+  C.SetText(out, n); C.Sign(45); C.Fail(base, P.InvalidDigit, 0)
+END Visit;
+
+PROCEDURE W(i: INTEGER): UINT64;
+BEGIN RETURN SYSTEM.VAL(UINT64, i)
+END W;
+
+PROCEDURE Run(base: INTEGER);
+VAR p, b, one: UINT64; c, e1, e2: INTEGER;
+BEGIN
+  h1 := 0; h2 := 0; count := 0;
+  b := W(base); one := W(1);
+  Visit(W(0), base); Visit(one, base); Visit(W(Max), base); Visit(W(Min), base);
+  Visit(W(Min + 1), base); Visit(W(-2), base); Visit(W(-1), base);
+  p := one;
+  WHILE SYSTEM.MULHI64(p, b) = W(0) DO
+    p := SYSTEM.MUL64(p, b);
+    Visit(SYSTEM.SUB64(p, one), base); Visit(p, base); Visit(SYSTEM.ADD64(p, one), base)
+  END;
+  O.Expect(base, c, e1, e2);
+  ASSERT(count = c); ASSERT(h1 = e1); ASSERT(h2 = e2)
+END Run;
+
+PROCEDURE Ranges(base: INTEGER);
+CONST Bad = P.InvalidRange;
+BEGIN
+  C.Field(-1, 0, base, Bad); C.Field(0, -1, base, Bad); C.Field(5, 0, base, Bad);
+  C.Field(3, 2, base, Bad); C.Field(1, Max, base, Bad); C.Field(Min, 0, base, Bad);
+  C.Field(Max, 1, base, Bad)
+END Ranges;
+
+PROCEDURE All*;
+VAR base: INTEGER;
+BEGIN
+  ASSERT(U.MaxBytes = 64);
+  O.Run;
+  FOR base := 2 TO 36 DO Run(base) END;
+  Ranges(10); Ranges(1); Ranges(Min); Ranges(Max);
+  C.Field(0, 0, Min, P.InvalidBase); C.Field(0, 4, Max, P.InvalidBase);
+  C.Field(4, 0, 1, P.InvalidBase); C.Field(2, 2, 37, P.InvalidBase);
+  C.Field(0, 1, 0, P.InvalidBase); C.Field(1, 1, -1, P.InvalidBase)
+END All;
+END Sweep.

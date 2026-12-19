@@ -1,0 +1,540 @@
+;; Run the native Mark/Rewind clients, as tests/arena-mark/check.py runs them.
+;;
+;; The workspace holds the stdlib as `stdlib` and this suite's package as
+;; `client`, as check.py names them. Every client is built unoptimized and
+;; with -O, each with --heap-size 1M and --heap-stats, and must exit 0 with
+;; live_records=0:
+;;
+;;   Arena marks                             src/Main.ob
+;;   Arena mark model replay                 the generated Main.ob, in its place
+;;   Arena mark depth and serial exhaustion  exhaustion/Main.ob over Main.ob,
+;;                                           against a private Arena.ob with
+;;                                           MaxMarks = 2 and MaxIdentity = 3
+;;
+;; The generated Main.ob is a 450-operation replay, written as mark_model.py
+;; wrote it: an independent model of Mark/Rewind decides every expected
+;; status, query and copied-out digest, and the replay asserts each one
+;; natively. Its operations are drawn from Std::Samples with seed 20261219
+;; (mark_model.py used random.Random(20261219)): the same kinds of operation,
+;; in the same proportions and the same number, not the same values (DR-0046
+;; decision 2). The seed and the count of every operation kind are reported.
+;;
+;;   native stdlib: P scratch: S gritpack: G [compiler: C]
+;;                        the workspace made a Gritpack workspace, and, given
+;;                        C, the replay generated and every client built and run
+;;   models stdlib: P     generates the replay and reports its operations, as
+;;                        `python3 mark_model.py` did; reads and writes nothing
+module Oberon::ArenaMarkCheck.
+
+use Oberon::Suite.
+use Std::Samples.
+
+;; --- what mark_model.py took from tests/arena/model.py --------------------------------------
+
+page -> i64 [ ret 4096. ].
+sourceSize -> i64 [ ret 9000. ].
+modulus -> i64 [ ret 1000000007. ].
+
+;; A model position as an octet index. Only positions the model has already
+;; found valid are narrowed, so a failure here is a fault in the model.
+small n: i64 -> Result[i32] [ ret n tryAs: i32. ].
+
+nothing -> Octets [ ret (Octets fromU8: 0) sliceFrom: 0 to: 0. ].
+
+;; `count` octets, each `value`.
+repeated value: i32 count: i64 -> Octets [
+  out := nothing.
+  piece := Octets fromU8: value.
+  n := count.
+  [ n > 0 ] whileTrue: [
+    ((n modulo: 2) = 1) ifTrue: [ out := out append: piece ].
+    piece := piece append: piece.
+    n := n / 2.
+  ].
+  ret out.
+].
+
+;; The client's src array: (i * 37 + 11) MOD 256.
+source -> Octets [
+  out := nothing.
+  i := 0.
+  [ (i as: i64) < sourceSize ] whileTrue: [
+    out := out append: (Octets fromU8: (((i * 37) + 11) modulo: 256)).
+    i := i + 1.
+  ].
+  ret out.
+].
+
+;; The client's Digest: d := (d * 131 + byte + 1) MOD 1000000007 over all of it.
+digest data: Octets -> i64 [
+  d := 0 as: i64.
+  i := 0.
+  [ i < (data count) ] whileTrue: [
+    d := (((d * 131) + ((data at: i) as: i64)) + 1) modulo: modulus.
+    i := i + 1.
+  ].
+  ret d.
+].
+
+;; size >= 0, 0 <= start <= size and 0 <= count <= size - start; each test only
+;; once the one before it holds, so no difference is taken of an extreme value.
+validRange size: i64 start: i64 count: i64 -> bool [
+  (size < 0) ifTrue: [ ret false ].
+  ((start < 0) | (start > size)) ifTrue: [ ret false ].
+  ret (count >= 0) & (count <= (size - start)).
+].
+
+;; `part` written over `into` from `at`.
+put part: Octets into: Octets at: i64 -> Result[Octets] [
+  p := try small n: at.
+  ret Ok { v: (((into sliceFrom: 0 to: p) append: part) append: (into sliceFrom: p + (part count) to: (into count))) }.
+].
+
+;; `count` octets of `data` from `start`.
+range data: Octets start: i64 count: i64 -> Result[Octets] [
+  s := try small n: start.
+  e := try small n: start + count.
+  ret Ok { v: (data sliceFrom: s to: e) }.
+].
+
+;; --- the independent model, as mark_model.py ---------------------------------------------
+;;
+;; The oracle is semantic, not structural: it records every issued block and
+;; mark with an explicit live flag and a list of open marks. Rewind(m) is valid
+;; only while m is open. It marks dead every block and mark issued after m
+;; (including m), and restores used. Reset marks everything dead. The Oberon
+;; implementation instead uses per-depth generations; this model shares none
+;; of that representation.
+
+capacity -> i64 [ ret (page * 2) + 50. ].
+slots -> i32 [ ret 16. ].
+markSlots -> i32 [ ret 8. ].
+maxMarks -> i32 [ ret 16. ].
+seed -> i64 [ ret 20261219. ].
+steps -> i64 [ ret 450. ].
+
+;; Every block and mark issued, in issue order: `order` is its place in that
+;; order from 1. A mark's `used` is the used count it restores.
+struct Item { order: i64, start: i64, count: i64, used: i64, live: bool }.
+
+;; A block or marker variable holds the order of what it was given, 0 for the
+;; zero value, or `foreign` for the other arena's: never valid for h. The
+;; foreign block is 10 bytes long.
+foreign -> i64 [ ret (0 as: i64) - 1. ].
+
+struct Model {
+  data: Octets, used: i64, issued: List[Item], blocks: List[i64], marks: List[i64],
+  ;; The open marks, outermost first, by order.
+  open: List[i64],
+  dst: Octets, src: Octets
+}.
+struct Outcome { model: Model, status: Text }.
+
+fresh -> Model [
+  blocks := List empty: i64.
+  [ (blocks count) < slots ] whileTrue: [ blocks := blocks push: (0 as: i64) ].
+  marks := List empty: i64.
+  [ (marks count) < markSlots ] whileTrue: [ marks := marks push: (0 as: i64) ].
+  ret Model { data: (repeated value: 0 count: capacity), used: 0, issued: (List empty: Item), blocks: blocks,
+    marks: marks, open: (List empty: i64), dst: (repeated value: 0 count: sourceSize), src: source }.
+].
+
+outcome model: Model status: Text -> Result[Outcome] [ ret Ok { v: Outcome { model: model, status: status } }. ].
+
+;; The item a variable holds, if it holds one of h's.
+held model: Model order: i64 -> Result[Option[Item]] [
+  (order <= 0) ifTrue: [ ret Ok { v: None } ].
+  k := try small n: order - 1.
+  ret Ok { v: Some { v: ((model issued) at: k) } }.
+].
+
+liveItem model: Model order: i64 -> Result[bool] [
+  item := try held model: model order: order.
+  ret Ok { v: (item ifSome: [ :it | (it live) ] ifNone: [ false ]) }.
+].
+
+valid model: Model slot: i32 -> Result[bool] [ ret liveItem model: model order: ((model blocks) at: slot). ].
+
+;; The block's length as the generator reads it, valid or not: the zero
+;; block's is 0 and the foreign one's 10.
+extent model: Model slot: i32 -> Result[i64] [
+  order := (model blocks) at: slot.
+  (order = foreign) ifTrue: [ ret Ok { v: 10 } ].
+  item := try held model: model order: order.
+  ret Ok { v: (item ifSome: [ :it | (it count) ] ifNone: [ 0 as: i64 ]) }.
+].
+
+;; Issue a block of `bytes` into `slot`.
+retain model: Model slot: i32 bytes: Octets -> Result[Outcome] [
+  data := try put part: bytes into: (model data) at: (model used).
+  count := ((bytes count) as: i64).
+  order := (((model issued) count) as: i64) + 1.
+  item := Item { order: order, start: (model used), count: count, used: 0, live: true }.
+  ret outcome model: Model { data: data, used: (model used) + count, issued: ((model issued) push: item),
+    blocks: ((model blocks) at: slot put: order), marks: (model marks), open: (model open), dst: (model dst),
+    src: (model src) } status: "Ok".
+].
+
+keep model: Model slot: i32 start: i64 count: i64 -> Result[Outcome] [
+  (validRange size: sourceSize start: start count: count) ifFalse: [ ret outcome model: model status: "InvalidRange" ].
+  (count > (capacity - (model used))) ifTrue: [ ret outcome model: model status: "Full" ].
+  bytes := try range data: (model src) start: start count: count.
+  ret retain model: model slot: slot bytes: bytes.
+].
+
+alloc model: Model slot: i32 count: i64 -> Result[Outcome] [
+  (count < 0) ifTrue: [ ret outcome model: model status: "InvalidRange" ].
+  (count > (capacity - (model used))) ifTrue: [ ret outcome model: model status: "Full" ].
+  ret retain model: model slot: slot bytes: (repeated value: 0 count: count).
+].
+
+mark model: Model slot: i32 -> Result[Outcome] [
+  (((model open) count) = maxMarks) ifTrue: [ ret outcome model: model status: "TooDeep" ].
+  order := (((model issued) count) as: i64) + 1.
+  item := Item { order: order, start: 0, count: 0, used: (model used), live: true }.
+  ret outcome model: Model { data: (model data), used: (model used), issued: ((model issued) push: item),
+    blocks: (model blocks), marks: ((model marks) at: slot put: order), open: ((model open) push: order),
+    dst: (model dst), src: (model src) } status: "Ok".
+].
+
+;; Everything issued from `order` on is dead.
+retire issued: List[Item] from: i64 -> List[Item] [
+  ret issued collect: [ :it |
+    ((it order) >= from)
+      ifTrue: [ Item { order: (it order), start: (it start), count: (it count), used: (it used), live: false } ]
+      ifFalse: [ it ]
+  ].
+].
+
+rewind model: Model slot: i32 -> Result[Outcome] [
+  order := (model marks) at: slot.
+  item := try held model: model order: order.
+  m := item ifSome: [ :it | it ] ifNone: [ ret outcome model: model status: "InvalidMark" ].
+  (m live) ifFalse: [ ret outcome model: model status: "InvalidMark" ].
+  ;; The open marks before m stay open.
+  open := List empty: i64.
+  reached := false.
+  (model open) forEach: [ :o |
+    (o = order) ifTrue: [ reached := true ].
+    reached ifFalse: [ open := open push: o ].
+  ].
+  reached ifFalse: [ ret Fail { err: (Suite::problem why: "the model holds a live mark that is not open") } ].
+  ret outcome model: Model { data: (model data), used: (m used), issued: (retire issued: (model issued) from: order),
+    blocks: (model blocks), marks: (model marks), open: open, dst: (model dst), src: (model src) } status: "Ok".
+].
+
+reset model: Model -> Model [
+  ret Model { data: (model data), used: 0, issued: (retire issued: (model issued) from: 1), blocks: (model blocks),
+    marks: (model marks), open: (List empty: i64), dst: (model dst), src: (model src) }.
+].
+
+;; The live block a slot holds, as a Some, if it holds one.
+block model: Model slot: i32 -> Result[Option[Item]] [
+  ok := try valid model: model slot: slot.
+  ok ifFalse: [ ret Ok { v: None } ].
+  ret held model: model order: ((model blocks) at: slot).
+].
+
+fill model: Model slot: i32 offset: i64 count: i64 value: i32 -> Result[Outcome] [
+  found := try block model: model slot: slot.
+  b := found ifSome: [ :it | it ] ifNone: [ ret outcome model: model status: "InvalidBlock" ].
+  (validRange size: (b count) start: offset count: count) ifFalse: [ ret outcome model: model status: "InvalidRange" ].
+  data := try put part: (repeated value: value count: count) into: (model data) at: (b start) + offset.
+  ret outcome model: Model { data: data, used: (model used), issued: (model issued), blocks: (model blocks),
+    marks: (model marks), open: (model open), dst: (model dst), src: (model src) } status: "Ok".
+].
+
+copyOut model: Model slot: i32 offset: i64 count: i64 at: i64 -> Result[Outcome] [
+  found := try block model: model slot: slot.
+  b := found ifSome: [ :it | it ] ifNone: [ ret outcome model: model status: "InvalidBlock" ].
+  ((validRange size: (b count) start: offset count: count) & (validRange size: sourceSize start: at count: count))
+    ifFalse: [ ret outcome model: model status: "InvalidRange" ].
+  bytes := try range data: (model data) start: (b start) + offset count: count.
+  dst := try put part: bytes into: (model dst) at: at.
+  ret outcome model: Model { data: (model data), used: (model used), issued: (model issued), blocks: (model blocks),
+    marks: (model marks), open: (model open), dst: dst, src: (model src) } status: "Ok".
+].
+
+length model: Model slot: i32 -> Result[i64] [
+  found := try block model: model slot: slot.
+  ret Ok { v: (found ifSome: [ :it | (it count) ] ifNone: [ (0 as: i64) - 1 ]) }.
+].
+
+;; --- the replay, drawn from Std::Samples, as mark_model.py's generate --------------------
+;;
+;; Step n draws only samples n * 32 to n * 32 + 31 of the seed, each at a fixed
+;; place, so any step can be drawn again from its number alone.
+
+;; True with probability `percent` / 100 (mark_model.py's `rng.random() < p`).
+chance percent: i64 at: i64 -> bool [ ret (Samples below: 100 at: at seed: seed) < percent. ].
+
+;; From `low` to `high`, each as likely (randint).
+between low: i64 high: i64 at: i64 -> i64 [ ret low + (Samples below: (high - low) + 1 at: at seed: seed). ].
+
+;; From 0 to `n` - 1, each as likely (randrange).
+below n: i32 at: i64 -> Result[i32] [ ret small n: (Samples below: (n as: i64) at: at seed: seed). ].
+
+;; One item of a list, each as likely (choice).
+choose from: List[i64] at: i64 -> Result[i64] [
+  k := try below n: (from count) at: at.
+  ret Ok { v: (from at: k) }.
+].
+
+;; A slot: a live one 80 times in 100 when there is one, else any. Draws `at`
+;; to `at + 2`.
+pick model: Model at: i64 -> Result[i32] [
+  live := List empty: i64.
+  k := 0.
+  [ k < slots ] whileTrue: [
+    ok := try valid model: model slot: k.
+    ok ifTrue: [ live := live push: (k as: i64) ].
+    k := k + 1.
+  ].
+  any := try below n: slots at: at + 2.
+  (((live isEmpty) not) & (chance percent: 80 at: at)) ifTrue: [
+    chosen := try choose from: live at: at + 1.
+    any := try small n: chosen.
+  ].
+  ret Ok { v: any }.
+].
+
+num n: i64 -> Text [ ret Text from: n. ].
+int n: i32 -> Text [ ret Text from: n. ].
+
+;; One step's effect: the model after it, the lines it asserts and the kind
+;; of operation it was, as mark_model.py's note.
+struct Step { model: Model, lines: List[Text], note: Text }.
+
+once model: Model line: Text note: Text -> Result[Step] [
+  ret Ok { v: Step { model: model, lines: #( line ), note: note } }.
+].
+
+;; One of mark_model.py's steps, from samples `at` to `at + 31`.
+step model: Model at: i64 -> Result[Step] [
+  m := model.
+  op := Samples below: 100 at: at seed: seed.
+  i := try pick model: m at: at + 1.
+  (op < 20) ifTrue: [
+    room := capacity - (m used).
+    counts := #( (0 as: i64), 0, 1, 2, 3, (between low: 1 high: 300 at: at + 8),
+      (between low: page - 4 high: page + 4 at: at + 9), room, room + 1 ).
+    n := try choose from: counts at: at + 10.
+    (chance percent: 50 at: at + 11) ifTrue: [
+      c := (n <= sourceSize) ifTrue: [ n ] ifFalse: [ sourceSize + 1 ].
+      o := try keep model: m slot: i start: 0 count: c.
+      ret once model: (o model)
+        line: (#( "  ASSERT(A.Keep(h, src, 0, ", (num n: c), ", blk[", (int n: i), "]) = A.", (o status), ");" ) join: "")
+        note: ("Keep " append: (o status)).
+    ].
+    o := try alloc model: m slot: i count: n.
+    ret once model: (o model)
+      line: (#( "  ASSERT(A.Alloc(h, ", (num n: n), ", blk[", (int n: i), "]) = A.", (o status), ");" ) join: "")
+      note: ("Alloc " append: (o status)).
+  ].
+  (op < 36) ifTrue: [
+    k := try below n: markSlots - 1 at: at + 8.
+    o := try mark model: m slot: k.
+    ret once model: (o model)
+      line: (#( "  ASSERT(A.Mark(h, mk[", (int n: k), "]) = A.", (o status), ");" ) join: "")
+      note: ("Mark " append: (o status)).
+  ].
+  (op < 50) ifTrue: [
+    ;; Prefer open marks, sometimes stale or foreign ones.
+    opened := List empty: i64.
+    j := 0.
+    [ j < markSlots ] whileTrue: [
+      ok := try liveItem model: m order: ((m marks) at: j).
+      ok ifTrue: [ opened := opened push: (j as: i64) ].
+      j := j + 1.
+    ].
+    k := try below n: markSlots at: at + 10.
+    (((opened isEmpty) not) & (chance percent: 70 at: at + 8)) ifTrue: [
+      chosen := try choose from: opened at: at + 9.
+      k := try small n: chosen.
+    ].
+    o := try rewind model: m slot: k.
+    ret once model: (o model)
+      line: (#( "  ASSERT(A.Rewind(h, mk[", (int n: k), "]) = A.", (o status), ");" ) join: "")
+      note: ("Rewind " append: (o status)).
+  ].
+  (op < 53) ifTrue: [
+    ;; Copy a marker variable: both copies must behave identically.
+    a := try below n: markSlots - 1 at: at + 8.
+    b := try below n: markSlots - 1 at: at + 9.
+    copied := Model { data: (m data), used: (m used), issued: (m issued), blocks: (m blocks),
+      marks: ((m marks) at: b put: ((m marks) at: a)), open: (m open), dst: (m dst), src: (m src) }.
+    ret once model: copied line: (#( "  mk[", (int n: b), "] := mk[", (int n: a), "];" ) join: "") note: "Copy marker".
+  ].
+  (op < 56) ifTrue: [
+    ret once model: (reset model: m) line: "  ASSERT(A.Reset(h) = A.Ok);" note: "Reset".
+  ].
+  (op < 68) ifTrue: [
+    length := try extent model: m slot: i.
+    offset := between low: 0 high: length at: at + 8.
+    n := between low: 0 high: length - offset at: at + 9.
+    value := try below n: 256 at: at + 10.
+    o := try fill model: m slot: i offset: offset count: n value: value.
+    ret once model: (o model)
+      line: (#( "  ASSERT(A.Fill(h, blk[", (int n: i), "], ", (num n: offset), ", ", (num n: n), ", ", (int n: value),
+        ") = A.", (o status), ");" ) join: "")
+      note: ("Fill " append: (o status)).
+  ].
+  (op < 92) ifTrue: [
+    length := try extent model: m slot: i.
+    offset := between low: 0 high: length at: at + 8.
+    n := between low: 0 high: length - offset at: at + 9.
+    (n > sourceSize) ifTrue: [ n := sourceSize ].
+    dstStart := between low: 0 high: sourceSize - n at: at + 10.
+    o := try copyOut model: m slot: i offset: offset count: n at: dstStart.
+    lines := List empty: Text.
+    lines := lines push: (#( "  ASSERT(A.CopyOut(h, blk[", (int n: i), "], ", (num n: offset), ", ", (num n: n), ", dst, ",
+      (num n: dstStart), ") = A.", (o status), ");" ) join: "").
+    lines := lines push: (#( "  ASSERT(Digest(dst) = ", (num n: (digest data: ((o model) dst))), ");" ) join: "").
+    ret Ok { v: Step { model: (o model), lines: lines, note: ("CopyOut " append: (o status)) } }.
+  ].
+  lines := List empty: Text.
+  len := try length model: m slot: i.
+  lines := lines push: (#( "  ASSERT(A.Length(h, blk[", (int n: i), "]) = ", (num n: len), ");" ) join: "").
+  lines := lines push: (#( "  ASSERT((A.Used(h) = ", (num n: (m used)), ") & (A.Available(h) = ",
+    (num n: capacity - (m used)), "));" ) join: "").
+  ret Ok { v: Step { model: m, lines: lines, note: "Query" } }.
+].
+
+;; The replay's Oberon source and what it reports, as mark_model.py's generate.
+struct Replay { source: Text, said: List[Text] }.
+
+;; Lines as mark_model.py split them: 40 to a procedure, `prefix` and its number.
+struct Procedures { text: Text, calls: List[Text] }.
+
+procedures lines: List[Text] prefix: Text -> Procedures [
+  procs := List empty: Text.
+  calls := List empty: Text.
+  first := 0.
+  [ first < (lines count) ] whileTrue: [
+    name := prefix append: (Text from: (calls count)).
+    chunk := List empty: Text.
+    k := first.
+    [ (k < (lines count)) & (k < (first + 40)) ] whileTrue: [
+      chunk := chunk push: (lines at: k).
+      k := k + 1.
+    ].
+    procs := procs push: (#( "PROCEDURE ", name, ";\nBEGIN\n", (chunk join: "\n"), "\nEND ", name, ";\n" ) join: "").
+    calls := calls push: name.
+    first := first + 40.
+  ].
+  ret Procedures { text: (procs join: ""), calls: calls }.
+].
+
+;; How many of each kind of operation, sorted by kind, as mark_model.py printed them.
+tally notes: List[Text] label: Text -> List[Text] [
+  said := List empty: Text.
+  ((notes distinct) sorted) forEach: [ :key |
+    said := said push: (#( label, " ", key, ": ", (int n: ((notes select: [ :x | x = key ]) count)) ) join: "").
+  ].
+  ret said.
+].
+
+generate -> Result[Replay] [
+  m := fresh.
+  lines := List empty: Text.
+  notes := List empty: Text.
+  ;; Foreign blocks and marks: same coordinates, other owner.
+  lines := lines push: (#( "  ASSERT(A.Open(other, ", (num n: capacity), ") = A.Ok);" ) join: "").
+  lines := lines push: (#( "  ASSERT(A.Keep(other, src, 0, 10, blk[", (int n: slots - 1), "]) = A.Ok);" ) join: "").
+  lines := lines push: (#( "  ASSERT(A.Mark(other, mk[", (int n: markSlots - 1), "]) = A.Ok);" ) join: "").
+  m := Model { data: (m data), used: (m used), issued: (m issued), blocks: ((m blocks) at: slots - 1 put: foreign),
+    marks: ((m marks) at: markSlots - 1 put: foreign), open: (m open), dst: (m dst), src: (m src) }.
+  n := 0 as: i64.
+  [ n < steps ] whileTrue: [
+    st := try step model: m at: n * 32.
+    m := (st model).
+    (st lines) forEach: [ :line | lines := lines push: line ].
+    notes := notes push: (st note).
+    n := n + 1.
+  ].
+  lines := lines push: (#( "  ASSERT(A.Rewind(other, mk[", (int n: markSlots - 1), "]) = A.Ok);" ) join: "").
+  lines := lines push: "  ASSERT(A.Release(other) = A.Ok);".
+  p := procedures lines: lines prefix: "MarkStep".
+  text := #(
+    "MODULE Main;",
+    "IMPORT A := Arena;",
+    "(* Generated by tests/arena-mark/check.capt from an independent Captain model. *)",
+    "",
+    (#( "VAR h, other: A.Handle; blk: ARRAY ", (int n: slots), " OF A.Block; mk: ARRAY ", (int n: markSlots),
+      " OF A.Marker;" ) join: ""),
+    (#( "    src, dst: ARRAY ", (num n: sourceSize), " OF BYTE;" ) join: ""),
+    "",
+    "PROCEDURE Digest(data: ARRAY OF BYTE): INTEGER;",
+    "VAR i, d: INTEGER;",
+    "BEGIN",
+    "  d := 0;",
+    (#( "  FOR i := 0 TO LEN(data) - 1 DO d := (d * 131 + data[i] + 1) MOD ", (num n: modulus), " END" ) join: ""),
+    "RETURN d END Digest;",
+    "",
+    (p text),
+    "PROCEDURE main(): INTEGER;",
+    "VAR i: INTEGER;",
+    "BEGIN",
+    (#( "  FOR i := 0 TO ", (num n: sourceSize), " - 1 DO src[i] := (i * 37 + 11) MOD 256 END;" ) join: ""),
+    (#( "  ASSERT(A.Open(h, ", (num n: capacity), ") = A.Ok);" ) join: ""),
+    (("  " append: ((p calls) join: "; ")) append: ";"),
+    "  ASSERT(A.Release(h) = A.Ok)",
+    "RETURN 0 END main;",
+    "END Main.",
+    "" ) join: "\n".
+  said := #( (#( "mark model seed ", (num n: seed), " (Std::Samples), ", (int n: (notes count)), " operations" ) join: "") ).
+  (tally notes: notes label: "mark model") forEach: [ :line | said := said push: line ].
+  ret Ok { v: Replay { source: text, said: said } }.
+].
+
+;; --- the native clients --------------------------------------------------------------------
+
+;; One client at one heap size, unoptimized and with -O, as check.py's run().
+;; Each must exit 0 and leave no live record.
+profile workspace: Suite::Workspace label: Text heap: Text -> Result[i32] [
+  #( "unoptimized", "['-O']" ) forEach: [ :how |
+    flags := #( "--heap-size", heap ).
+    (how = "['-O']") ifTrue: [ flags := flags push: "-O" ].
+    o := try Suite::buildAndRunClean workspace: workspace flags: flags out: "test"
+      building: 120s running: 60s.
+    report text: ((((label append: " ") append: how) append: " ") append: (((o stderr) utf8Lossy) trimmed)).
+  ].
+  ret Ok { v: 0 }.
+].
+
+inside workspace: Suite::Workspace -> Result[Text] [
+  try Suite::addPackage workspace: workspace from: (workspace stdlib) as: "stdlib".
+  try Suite::addPackage workspace: workspace from: (workspace suite) as: "client".
+  try Suite::initialise workspace: workspace.
+  (workspace compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: "passed, without a compiler" } ].
+
+  try profile workspace: workspace label: "Arena marks" heap: "1M".
+  replay := try generate.
+  (replay said) forEach: [ :line | report text: line ].
+  try Suite::write workspace: workspace relative: "client/src/Main.ob" content: (replay source).
+  try profile workspace: workspace label: "Arena mark model replay" heap: "1M".
+
+  ;; Reduce only the disposable copy: two scopes and three serial values.
+  arena := "stdlib/src/Arena.ob".
+  try Suite::edit workspace: workspace relative: arena from: "MaxMarks* = 16;" with: "MaxMarks* = 2;".
+  try Suite::edit workspace: workspace relative: arena
+    from: "MaxIdentity = 9223372036854775807;" with: "MaxIdentity = 3;".
+  try Suite::copy workspace: workspace root: (workspace suite) relative: "exhaustion/Main.ob"
+    to: "client/src/Main.ob".
+  try profile workspace: workspace label: "Arena mark depth and serial exhaustion" heap: "1M".
+  ret Ok { v: "passed" }.
+].
+
+;; --- entries ------------------------------------------------------------------------------
+
+export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
+  w := try Suite::open stdlib: stdlib suite: "arena-mark" scratch: scratch gritpack: gritpack compiler: compiler.
+  ret Suite::close workspace: w outcome: (inside workspace: w).
+].
+
+;; The replay alone, generated and reported as `python3 mark_model.py` did.
+export models stdlib: Path -> Result[Text] [
+  replay := try generate.
+  (replay said) forEach: [ :line | report text: line ].
+  ret Ok { v: (#( "passed: Main.ob has ", (int n: (((replay source) lines) count)), " lines" ) join: "") }.
+].

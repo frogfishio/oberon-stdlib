@@ -1,0 +1,617 @@
+;; The network status control (oberon-ecosystem/native.py
+;; --check-network-statuses): the network suites run again against a private
+;; snapshot whose public status constants have other numbers. Host ABI numbers
+;; and IO numbers overlap (host 2 is IO.Truncated, host 12 is UDP.TooLarge), so
+;; a provider that passes a raw host number through passes every plain run; in
+;; the snapshot it no longer equals the constant the client compares with.
+;;
+;; The rules are native.py's, exactly. The constants and their numbers are
+;; oberon-ecosystem/network-statuses.json, the profile's only data, which
+;; native.py reads with load_network_statuses() and this module reads with
+;; `statuses`, refusing what that refuses (TESTING.md, "network-statuses.json").
+;; There is no other copy. remap_network then gives each listed constant its
+;; number, each declared exactly once as `NAME* = <digits>;`, and anything else
+;; is refused. Ok and every constant not listed keep their values.
+;;
+;; As a program:
+;;
+;;   snapshot stdlib: P scratch: S into: D statuses: H
+;;                        H is the SHA-256 of network-statuses.json that
+;;                        bosun.capt was generated from; any other file is
+;;                        refused, so the generated suite list is never stale.
+;;                        <S>/<D> holds oberon-stdlib (src, docs, tests,
+;;                        README.md, LICENSE, gritpack.toml) and the
+;;                        oberon-examples beside it, as native.py's snapshot
+;;                        holds them, with the stdlib's statuses relocated.
+;;                        <S>/<D> must not exist; on a failure nothing is left.
+;;   verify scratch: S into: D
+;;                        the snapshot's inputs digest again, which must equal the
+;;                        one `snapshot` recorded in <S>/<D>.inputs: no suite
+;;                        step changed the snapshot
+;;   remove scratch: S into: D
+;;                        <S>/<D> and <S>/<D>.inputs removed, read-only
+;;                        directories included (absent is fine)
+;;
+;; Each compiler gets a fresh snapshot, as native.py snapshots once per run.
+;;
+;; A suite then runs with stdlib=<S>/<D>/oberon-stdlib.
+module Oberon::Statuses.
+
+use Std::FileTree.
+use Std::TextUtilities.
+use Std::Json.
+use Oberon::Suite.
+
+
+;; --- network-statuses.json ---------------------------------------------------------
+
+;; One constant and the number it takes in the snapshot. `file` is the path from
+;; the repository root, as the document gives it; `value` is the number's
+;; digits exactly as written (a JSON integer from 1 to 2^63-1 has one spelling).
+export struct Relocation { file: Text, name: Text, value: Text }.
+
+;; The profile: its suites and its relocations, in the document's order, and
+;; the document's SHA-256.
+export struct Statuses { sha256: Text, suites: List[Text], relocations: List[Relocation] }.
+
+;; The schema's relocation file: one or more "/"-separated components, none
+;; empty, "." or "..", with no backslash and no control character (U+0000 to
+;; U+001F, U+007F to U+009F); so never absolute and always a file name.
+normalized file: Text -> bool [
+  (file contains: "\\") ifTrue: [ ret false ].
+  ((("[\x00-\x1F\x7F-\x9F]"#regex findAll: file) count) > 0) ifTrue: [ ret false ].
+  ret (((file splitOn: "/") select: [ :p | (p isEmpty) | (p = ".") | (p = "..") ]) isEmpty).
+].
+
+;; A refusal under one rule of the schema (TESTING.md, "network-statuses.json").
+;; Each rule has its own failure kind; `rule kind:` gives its code.
+refuse rule: Symbol why: Text -> Err [ ret Err { kind: rule, message: why }. ].
+
+check that: bool rule: Symbol else: Text -> Result[i32] [
+  that ifTrue: [ ret Ok { v: 0 } ].
+  ret Fail { err: (refuse rule: rule why: else) }.
+].
+
+;; The schema's code for a refusal's kind, or "" for any other failure.
+export rule kind: Symbol -> Text [
+  (kind = #RuleRead) ifTrue: [ ret "read" ].
+  (kind = #RuleDepth) ifTrue: [ ret "depth" ].
+  (kind = #RuleJson) ifTrue: [ ret "json" ].
+  (kind = #RuleSize) ifTrue: [ ret "size" ].
+  (kind = #RuleBom) ifTrue: [ ret "bom" ].
+  (kind = #RuleUnicode) ifTrue: [ ret "unicode" ].
+  (kind = #RuleKeys) ifTrue: [ ret "keys" ].
+  (kind = #RuleDuplicateKey) ifTrue: [ ret "duplicate-key" ].
+  (kind = #RuleFormat) ifTrue: [ ret "format" ].
+  (kind = #RuleSuites) ifTrue: [ ret "suites" ].
+  (kind = #RuleDuplicateSuite) ifTrue: [ ret "duplicate-suite" ].
+  (kind = #RuleRelocations) ifTrue: [ ret "relocations" ].
+  (kind = #RuleFile) ifTrue: [ ret "file" ].
+  (kind = #RuleConstants) ifTrue: [ ret "constants" ].
+  (kind = #RuleName) ifTrue: [ ret "name" ].
+  (kind = #RuleValue) ifTrue: [ ret "value" ].
+  (kind = #RuleDuplicateConstant) ifTrue: [ ret "duplicate-constant" ].
+  (kind = #RuleDuplicateValue) ifTrue: [ ret "duplicate-value" ].
+  ret "".
+].
+
+;; The schema's depth, checked before the text is parsed (so it does not depend
+;; on where a syntax error sits): the most arrays and objects open at once,
+;; counting `[` and `{` outside strings up and `]` and `}` down, the outermost
+;; counting 1; the count never goes below 0, and an unterminated string runs to
+;; the end of the text (TESTING.md). Gives the first depth past `limit` as soon
+;; as it is reached.
+deepest text: Text limit: i32 -> i32 [
+  depth := 0.
+  most := 0.
+  inside := false.
+  escaped := false.
+  (text characters) forEach: [ :c |
+    inside ifTrue: [
+      escaped ifTrue: [ escaped := false ] ifFalse: [
+        (c = "\\") ifTrue: [ escaped := true ].
+        (c = "\"") ifTrue: [ inside := false ].
+      ].
+    ] ifFalse: [
+      (c = "\"") ifTrue: [ inside := true ].
+      ((c = "[") | (c = "{")) ifTrue: [
+        depth := depth + 1.
+        (depth > most) ifTrue: [ most := depth ].
+        (most > limit) ifTrue: [ ret most ].
+      ].
+      ;; Never below 0: a stray closing bracket at 0 leaves it at 0.
+      (((c = "]") | (c = "}")) & (depth > 0)) ifTrue: [ depth := depth - 1 ].
+    ].
+  ].
+  ret most.
+].
+
+;; --- the document, read as written (DR-0049 raw values) ---------------------------
+
+;; Each level of the document, with the schema's bounds; a value's text is a
+;; whole document of its own.
+raw text: Text -> Result[JsonRawValue] [
+  ret Json value: text maxBytes: 1MiB maxDepth: 16 maxEntries: 1000000 maxNodes: 1000000.
+].
+object text: Text -> Result[JsonRawObject] [
+  ret Json members: text maxBytes: 1MiB maxDepth: 16 maxEntries: 1000000 maxNodes: 1000000.
+].
+array text: Text -> Result[List[JsonRawValue]] [
+  ret Json elements: text maxBytes: 1MiB maxDepth: 16 maxEntries: 1000000 maxNodes: 1000000.
+].
+
+;; The keys of an object as decoded (after `walk`, every key decodes).
+keys of: JsonRawObject -> List[Text] [
+  ret (of entries) collect: [ :m | (m key) ifSome: [ :k | k ] ifNone: [ (m keyJson) ] ].
+].
+
+;; Whether an object's keys are exactly `names` (sorted, space-separated).
+exactly o: JsonRawObject names: Text -> bool [
+  ks := keys of: o.
+  ret (((ks sortedBy: [ :k | k ]) join: " ") = names) & ((ks count) = ((names splitOn: " ") count)).
+].
+
+;; The one member called `named` of an object `exactly` has checked.
+member o: JsonRawObject named: Text -> JsonRawEntry [
+  ret ((o entries) select: [ :m | ((m key) ifSome: [ :k | k = named ] ifNone: [ false ]) ]) at: 0.
+].
+
+;; A string member's text ("" for anything that is not a string).
+string m: JsonRawEntry -> Text [
+  ((m kind) = #String) ifFalse: [ ret "" ].
+  out := "".
+  (raw text: (m value)) ifOk: [ :r | (r text) ifSome: [ :s | out := s ] ifNone: [ ] ] ifFail: [ :e | ].
+  ret out.
+].
+
+;; Every string and key of the document at any depth is valid Unicode, and no
+;; object gives a key twice (the rules native.py applies while loading).
+walk text: Text at: Text -> Result[i32] [
+  v := try raw text: text.
+  ((v kind) = #String) ifTrue: [
+    (v text) ifSome: [ :s | ] ifNone: [
+      ret Fail { err: (refuse rule: #RuleUnicode why: (at append: ": a string is not valid Unicode (a lone surrogate)")) } ].
+  ].
+  ((v kind) = #Object) ifTrue: [
+    o := try object text: text.
+    (o entries) forEach: [ :m |
+      (m key) ifSome: [ :k | ] ifNone: [
+        ret Fail { err: (refuse rule: #RuleUnicode why: (((at append: ": the key ") append: (m keyJson)) append: " is not valid Unicode (a lone surrogate)")) } ].
+    ].
+    ks := keys of: o.
+    (((ks distinct) count) = (ks count)) ifFalse: [
+      ret Fail { err: (refuse rule: #RuleDuplicateKey why: ((at append: ": an object gives a key twice: ") append: ((ks sortedBy: [ :k | k ]) join: ", "))) } ].
+    (o entries) forEach: [ :m | try walk text: (m value) at: ((at append: "/") append: (m keyJson)). ].
+  ].
+  ((v kind) = #Array) ifTrue: [
+    items := try array text: text.
+    items forEach: [ :item | try walk text: (item value) at: (at append: "/[]"). ].
+  ].
+  ret Ok { v: 0 }.
+].
+
+;; native.py's value: a JSON integer from 1 to 2^63-1, given as its digits. A
+;; JSON integer has no leading zero, so digits compare as numbers by length,
+;; then as text.
+positive digits: Text -> bool [
+  ("[1-9][0-9]*"#regex matches: digits) ifFalse: [ ret false ].
+  ((digits size) < 19) ifTrue: [ ret true ].
+  ((digits size) > 19) ifTrue: [ ret false ].
+  ret (digits = "9223372036854775807") | (digits < "9223372036854775807").
+].
+
+;; Read oberon-ecosystem/network-statuses.json beneath the repository root
+;; `root` (TESTING.md, "network-statuses.json"). A refusal under any rule is
+;; #Unjudged, so `captain run` exits 2: a malformed runner data file means
+;; nothing can be judged, as native.py's usage error does. Its message starts
+;; with the rule's code. Nothing is changed before the whole file has been read.
+export statuses root: Path -> Result[Statuses] [
+  outcome := statuses root: root file: "oberon-ecosystem/network-statuses.json".
+  outcome ifOk: [ :s | ] ifFail: [ :e |
+    code := rule kind: (e kind).
+    ((code isEmpty) not) ifTrue: [
+      ret Fail { err: Err { kind: #Unjudged, message: ((code append: ": ") append: (e message)) } } ].
+  ].
+  ret outcome.
+].
+
+;; The same for the document at `file` beneath `root` (a conformance case),
+;; each refusal with its rule's own kind. Before parsing, the rules run in the
+;; schema's fixed order: read, size, bom, unicode, depth, json.
+statuses root: Path file: Text -> Result[Statuses] [
+  where := file.
+  ;; At most 1 MiB, before anything is parsed: at most maxBytes + 1 octets are read.
+  read := readFileOctets root: root relativePath: where maxBytes: 1MiB.
+  read ifOk: [ :r | ] ifFail: [ :e |
+    ((e kind) = #FileSizeLimit) ifTrue: [ ret Fail { err: (refuse rule: #RuleSize
+      why: (where append: ": the file is larger than 1048576 bytes")) } ].
+    ;; Missing, not a regular file, or unreadable.
+    ret Fail { err: (refuse rule: #RuleRead why: ((where append: ": ") append: (e message))) }.
+  ].
+  octets := try read.
+  report text: ((where append: " SHA-256 ") append: (Text from: (octets sha256))).
+  try check that: ((((octets content) hex) startsWith: "efbbbf") not) rule: #RuleBom
+    else: (where append: ": the file begins with a byte order mark").
+  decoded := Text fromUtf8: (octets content).
+  decoded ifOk: [ :d | ] ifFail: [ :e |
+    ret Fail { err: (refuse rule: #RuleUnicode why: ((where append: ": not UTF-8: ") append: (e message))) } ].
+  text := try decoded.
+  try check that: ((deepest text: text limit: 16) <= 16) rule: #RuleDepth
+    else: (where append: ": the document nests more than 16 arrays and objects").
+  parsed := raw text: text.
+  parsed ifOk: [ :v | ] ifFail: [ :e |
+    ret Fail { err: (refuse rule: #RuleJson why: ((where append: ": not JSON: ") append: (e message))) } ].
+  top := try parsed.
+  ;; After parsing: one fault per corpus case, so the order below is native.py's
+  ;; but not part of conformance.
+  try walk text: text at: where.
+  keysTop := (where append: ": the keys must be exactly format, suites and relocations").
+  try check that: ((top kind) = #Object) rule: #RuleKeys else: keysTop.
+  doc := try object text: text.
+  try check that: (exactly o: doc names: "format relocations suites") rule: #RuleKeys else: keysTop.
+  format := member o: doc named: "format".
+  try check that: ((string m: format) = "oberon-network-statuses/1") rule: #RuleFormat
+    else: (((where append: ": format ") append: (format value)) append: " is not \"oberon-network-statuses/1\"").
+  ;; suites: a non-empty list of non-empty strings, each once.
+  suitesEntry := member o: doc named: "suites".
+  suitesBad := (where append: ": suites must be a non-empty list of suite names").
+  try check that: ((suitesEntry kind) = #Array) rule: #RuleSuites else: suitesBad.
+  suiteValues := try array text: (suitesEntry value).
+  try check that: (((suiteValues isEmpty) not)
+    & ((suiteValues select: [ :s | ((s kind) = #String) = false ]) isEmpty)) rule: #RuleSuites else: suitesBad.
+  suites := suiteValues collect: [ :s | (s text) ifSome: [ :x | x ] ifNone: [ "" ] ].
+  try check that: ((suites select: [ :s | (s isEmpty) ]) isEmpty) rule: #RuleSuites else: suitesBad.
+  twice := ((suites select: [ :s | ((suites select: [ :o | o = s ]) count) > 1 ]) distinct).
+  try check that: (twice isEmpty) rule: #RuleDuplicateSuite
+    else: (((where append: ": suites lists ") append: ((twice sortedBy: [ :s | s ]) join: ", ")) append: " more than once").
+  ;; relocations: a non-empty list of {file, constants}.
+  relocationsEntry := member o: doc named: "relocations".
+  relocationsBad := (where append: ": relocations must be a non-empty list").
+  try check that: ((relocationsEntry kind) = #Array) rule: #RuleRelocations else: relocationsBad.
+  entries := try array text: (relocationsEntry value).
+  try check that: ((entries isEmpty) not) rule: #RuleRelocations else: relocationsBad.
+  all := List empty: Relocation.
+  entries forEach: [ :e |
+    try check that: ((e kind) = #Object) rule: #RuleKeys
+      else: (where append: ": each relocation has exactly the keys file and constants").
+    entry := try object text: (e value).
+    try check that: (exactly o: entry names: "constants file") rule: #RuleKeys
+      else: (where append: ": each relocation has exactly the keys file and constants").
+    fileEntry := member o: entry named: "file".
+    file := string m: fileEntry.
+    try check that: (((fileEntry kind) = #String) & (normalized file: file)) rule: #RuleFile
+      else: (((where append: ": relocation file ") append: (fileEntry value)) append: " is not a normalized path inside the snapshot").
+    constantsEntry := member o: entry named: "constants".
+    constantsBad := ((where append: ": ") append: file) append: ": constants must be a non-empty list".
+    try check that: ((constantsEntry kind) = #Array) rule: #RuleConstants else: constantsBad.
+    constants := try array text: (constantsEntry value).
+    try check that: ((constants isEmpty) not) rule: #RuleConstants else: constantsBad.
+    constants forEach: [ :c |
+      try check that: ((c kind) = #Object) rule: #RuleKeys
+        else: (((where append: ": ") append: file) append: ": each constant has exactly the keys name and value").
+      constant := try object text: (c value).
+      try check that: (exactly o: constant names: "name value") rule: #RuleKeys
+        else: (((where append: ": ") append: file) append: ": each constant has exactly the keys name and value").
+      nameEntry := member o: constant named: "name".
+      name := string m: nameEntry.
+      try check that: (((nameEntry kind) = #String) & ("[A-Za-z][A-Za-z0-9]*"#regex matches: name)) rule: #RuleName
+        else: ((((where append: ": ") append: file) append: ": ") append: ((nameEntry value) append: " is not a constant name")).
+      at := (((where append: ": ") append: file) append: ":") append: name.
+      valueEntry := member o: constant named: "value".
+      digits := (valueEntry value).
+      try check that: (((valueEntry kind) = #Number) & (positive digits: digits)) rule: #RuleValue
+        else: (((at append: ": value ") append: digits) append: " is not an integer from 1 to 9223372036854775807").
+      try check that: ((all select: [ :r | ((r file) = file) & ((r name) = name) ]) isEmpty) rule: #RuleDuplicateConstant
+        else: (at append: " is given twice").
+      try check that: ((all select: [ :r | (r value) = digits ]) isEmpty) rule: #RuleDuplicateValue
+        else: (((at append: ": value ") append: digits) append: " is given twice").
+      all := all push: Relocation { file: file, name: name, value: digits }.
+    ].
+  ].
+  ret Ok { v: Statuses { sha256: (Text from: (octets sha256)), suites: suites, relocations: all } }.
+].
+
+;; --- conformance ------------------------------------------------------------------
+
+;; The corpus index (oberon-network-statuses-cases/1), as far as this reader
+;; needs it: each case's name and file, relative to the corpus directory. The
+;; expected verdicts, rules and fragments are the comparator's.
+struct CorpusCase { name: Text, file: Text }.
+struct CorpusIndex { comment: Text, cases: List[CorpusCase] }.
+
+;; One case's verdict, as oberon-network-statuses-verdicts/1 records it.
+struct Verdict { name: Text, verdict: Text, rule: Text, reason: Text }.
+
+;; Run the reader on every case of the corpus at `corpus` and write
+;; <out>/verdicts.json (oberon-network-statuses-verdicts/1): `reader` as the
+;; caller names this reader and its build, the SHA-256 of cases.json, and one
+;; verdict per case in the index's order. accept: rule and reason "". refuse:
+;; the rule refused on and the reader's message. pending (rule "", the reason
+;; naming what it waits for) only from a #Pending failure; this reader judges
+;; every rule itself, so it writes none, and any pending is a finding. This entry judges nothing
+;; against the expected verdicts (compare.py beside the corpus does): it
+;; passes when every verdict was written, and fails on a failure that is
+;; neither a refusal under a rule nor pending, which is no verdict.
+export conformance corpus: Path out: Path reader: Text -> Result[Text] [
+  index := try readFileOctets root: corpus relativePath: "cases.json" maxBytes: 1MiB.
+  text := try Text fromUtf8: (index content).
+  c := try Json decodeStrict: text as: CorpusIndex maxBytes: 1MiB maxDepth: 8 maxEntries: 100000 maxNodes: 1000000.
+  try Suite::require that: (((c cases) isEmpty) not) else: "the corpus has no cases".
+  verdicts := List empty: Verdict.
+  (c cases) forEach: [ :k |
+    ;; A case file that is not there is a corpus error, never a verdict.
+    present := try observePath root: corpus relativePath: (k file).
+    try Suite::require that: ((present kind) = #File) else: (((k name) append: ": the corpus has no file ") append: (k file)).
+    v := Verdict { name: (k name), verdict: "accept", rule: "", reason: "" }.
+    (statuses root: corpus file: (k file)) ifOk: [ :s | ] ifFail: [ :e |
+      code := rule kind: (e kind).
+      ((e kind) = #Pending) ifTrue: [ v := Verdict { name: (k name), verdict: "pending", rule: "", reason: (e message) } ].
+      ((code isEmpty) not) ifTrue: [ v := Verdict { name: (k name), verdict: "refuse", rule: code, reason: (e message) } ].
+      (((e kind) = #Pending) | ((code isEmpty) not)) ifFalse: [
+        ret Fail { err: (Suite::problem why: ((((k name) append: ": no verdict: ") append: (e message)))) } ].
+    ].
+    verdicts := verdicts push: v.
+  ].
+  doc := #{
+    "format": "oberon-network-statuses-verdicts/1",
+    "reader": reader,
+    "corpus": (Text from: (index sha256)),
+    "verdicts": (Json encode: (verdicts collect: [ :v |
+      #{ "case": (v name), "verdict": (v verdict), "rule": (v rule), "reason": (v reason) } ]))
+  }.
+  written := try Json text: doc indent: 2 maxBytes: 16MiB.
+  try createFileOctets root: out relativePath: "verdicts.json" content: (Octets fromUtf8: (written append: "\n")) mode: 420.
+  ret Ok { v: ((Text from: (verdicts count)) append: " verdicts written") }.
+].
+
+;; The relocations of files inside a snapshot that holds the directories
+;; `holds` beneath the repository root. Each other file is reported, not changed:
+;; this snapshot does not hold it.
+within statuses: Statuses holds: List[Text] -> List[Relocation] [
+  inside := (statuses relocations) select: [ :r | holds includes: (((r file) splitOn: "/") at: 0) ].
+  (((statuses relocations) collect: [ :r | (r file) ]) distinct) forEach: [ :file |
+    (holds includes: ((file splitOn: "/") at: 0)) ifFalse: [ report text: ("not in this snapshot: " append: file) ].
+  ].
+  ret inside.
+].
+
+;; native.py's pattern for one name: rf"\b{name}\*\s*=\s*\d+;". Python's `\s`
+;; on text is Unicode white space and the separators 0x1C-0x1F, which the
+;; engine's `\s` (the White_Space property) leaves out, so they are added.
+pattern name: Text -> Result[Regex] [
+  space := "[\\s\\x1C-\\x1F]*".
+  ("[A-Za-z][A-Za-z0-9]*"#regex matches: name)
+    ifFalse: [ ret Fail { err: (Suite::problem why: ("not a constant name: " append: name)) } ].
+  text := ((((("\\b" append: name) append: "\\*") append: space) append: "=") append: space) append: "\\d+;".
+  ret Regex parse: text.
+].
+
+;; Give one constant its number in `text`, which must declare it exactly once.
+export relocate text: Text relocation: Relocation -> Result[Text] [
+  p := try pattern name: (relocation name).
+  found := ((p findAll: text) count).
+  (found = 1) ifFalse: [
+    ret Fail { err: (Suite::problem why: ((("Expected one numeric declaration for " append: (relocation file))
+      append: ":") append: (relocation name))) }
+  ].
+  ret Ok { v: (p replace: text with: ((((relocation name) append: "* = ") append: (relocation value)) append: ";")) }.
+].
+
+;; Give every constant of `all` its number in the snapshot at `root`, file by
+;; file and name by name in the document's order. Each file is read once and
+;; written once, keeping its mode; a file is written only when all its names moved.
+export relocateAll all: List[Relocation] root: Path -> Result[i32] [
+  ;; A snapshot that relocates nothing would make every remapped run a plain one.
+  try Suite::require that: ((all isEmpty) not) else: "no statuses to relocate in this snapshot".
+  files := ((all collect: [ :r | (r file) ]) distinct).
+  files forEach: [ :file |
+    text := try Suite::readText root: root relative: file.
+    (all select: [ :r | (r file) = file ]) forEach: [ :r |
+      text := try relocate text: text relocation: r.
+      report text: ((((file append: " ") append: (r name)) append: "* = ") append: (r value)).
+    ].
+    state := try observePath root: root relativePath: file.
+    ((state kind) = #File)
+      ifFalse: [ ret Fail { err: (Suite::problem why: (file append: " is not a file")) } ].
+    try removeTree root: root relativePath: file maxEntries: 1 maxDepth: 1.
+    made := try createFileOctets root: root relativePath: file content: (Octets fromUtf8: text) mode: (state mode).
+    ;; The file as written declares each relocated constant once, with its new number.
+    back := try Suite::readText root: root relative: file.
+    try Suite::require that: (back = text) else: (file append: " was not written as relocated").
+    (all select: [ :r | (r file) = file ]) forEach: [ :r |
+      exact := try Regex parse: (((("\\b" append: (r name)) append: "\\* = ") append: (r value)) append: ";").
+      try Suite::require that: (((exact findAll: back) count) = 1)
+        else: ((((file append: " does not declare ") append: (r name)) append: " = ") append: (r value)).
+    ].
+    report text: ((file append: " SHA-256 ") append: (Text from: (made sha256))).
+  ].
+  ret Ok { v: (all count) }.
+].
+
+;; --- copying, as native.py's snapshot copies --------------------------------------
+
+;; shutil.ignore_patterns(".git", "__pycache__", "build", "target", "*.pyc"),
+;; matched against every component.
+ignored path: Text -> bool [
+  parts := path splitOn: "/".
+  hits := parts select: [ :p | (#( ".git", "__pycache__", "build", "target" ) includes: p) | (p endsWith: ".pyc") ].
+  ret ((hits isEmpty) not).
+].
+
+;; Copy the directory `relative` of `from` (all of it when empty) to `as`
+;; beneath `to`, as shutil.copytree with those ignore patterns copies it: files
+;; with their bytes and mode, directories with their mode, set after all
+;; contents (they are made owner-writable first). Anything other than a file or a directory is refused (copytree
+;; would follow a link; links are DR-0046 §7). Gives the files copied.
+copyTree from: Path relative: Text to: Path as: Text -> Result[i32] [
+  top := try observePath root: from relativePath: relative.
+  ((top kind) = #Directory)
+    ifFalse: [ ret Fail { err: (Suite::problem why: (((Text from: from) append: "/") append: (relative append: " is not a directory"))) } ].
+  ;; Directories are made owner-writable and get their own mode last (copystat
+  ;; after the contents), so a read-only source directory never blocks its copy.
+  try createDirectories root: to relativePath: as mode: 448.
+  entries := try FileTree::entries root: from prefix: relative excludedRoot: (List empty: Text).
+  base := (relative isEmpty) ifTrue: [ 0 ] ifFalse: [ (relative size) + 1 ].
+  dirs := List empty: Text.
+  files := 0.
+  (entries reject: [ :e | ignored path: (e path) ]) forEach: [ :entry |
+    inside := TextUtilities::slice text: (entry path) from: base to: ((entry path) size).
+    target := (as append: "/") append: inside.
+    ((entry kind) = #directory) ifTrue: [
+      state := try observePath root: from relativePath: (entry path).
+      try createDirectories root: to relativePath: target mode: 448.
+      dirs := dirs push: target.
+    ].
+    ((entry kind) = #file) ifTrue: [
+      try copyFile sourceRoot: from relativePath: (entry path) destinationRoot: to
+        destination: target maxBytes: 64MiB.
+      files := files + 1.
+    ].
+    (((entry kind) = #directory) | ((entry kind) = #file))
+      ifFalse: [ ret Fail { err: (Suite::problem why: ("not a file or directory: " append: (entry path))) } ].
+  ].
+  ;; Deepest first, then the top, so a read-only mode never blocks a copy.
+  ((dirs sortedBy: [ :d | 0 - ((d splitOn: "/") count) ]) push: as) forEach: [ :d |
+    original := (d = as) ifTrue: [ relative ]
+      ifFalse: [ (relative isEmpty) ifTrue: [ TextUtilities::slice text: d from: ((as size) + 1) to: (d size) ]
+        ifFalse: [ (relative append: "/") append: (TextUtilities::slice text: d from: ((as size) + 1) to: (d size)) ] ].
+    state := try observePath root: from relativePath: original.
+    try setPathMode root: to relativePath: d mode: (state mode).
+  ].
+  ret Ok { v: files }.
+].
+
+;; Copy one file, which must be there (shutil.copy2).
+copyOne from: Path name: Text to: Path as: Text -> Result[i32] [
+  try copyFile sourceRoot: from relativePath: name destinationRoot: to
+    destination: ((as append: "/") append: name) maxBytes: 64MiB.
+  ret Ok { v: 1 }.
+].
+
+;; What native.py's snapshot holds of the stdlib and of oberon-examples, beneath
+;; `root`, with the statuses of the files it holds relocated.
+fill stdlib: Path root: Path statuses: Statuses -> Result[i32] [
+  above := try Suite::parent path: stdlib.
+  name := Suite::leaf path: stdlib.
+  try createDirectories root: root relativePath: name mode: 493.
+  copied := 0.
+  #( "src", "docs", "tests" ) forEach: [ :folder |
+    n := try copyTree from: stdlib relative: folder to: root as: ((name append: "/") append: folder).
+    copied := copied + n.
+  ].
+  #( "README.md", "LICENSE", "gritpack.toml" ) forEach: [ :file |
+    n := try copyOne from: stdlib name: file to: root as: name.
+    copied := copied + n.
+  ].
+  examples := try FileTree::join root: above relative: "oberon-examples".
+  n := try copyTree from: examples relative: "" to: root as: "oberon-examples".
+  copied := copied + n.
+  report text: (("copied " append: (Text from: copied)) append: " files").
+  ret relocateAll all: (within statuses: statuses holds: #( name, "oberon-examples" )) root: root.
+].
+
+;; native.py's inputs digest, over every file beneath `root` in path order:
+;; SHA-256 of, per file, its relative path, a zero octet and its SHA-256.
+inputs root: Path -> Result[Text] [
+  entries := try FileTree::entries root: root prefix: "" excludedRoot: (List empty: Text).
+  files := ((entries select: [ :e | (e kind) = #file ]) collect: [ :e | (e path) ]) sortedBy: [ :p | p ].
+  all := Octets fromUtf8: "".
+  files forEach: [ :p |
+    d := try observeFileSHA256 root: root relativePath: p maxBytes: 1GiB.
+    raw := try Octets fromHex: (Text from: (d sha256)).
+    all := ((all append: (Octets fromUtf8: p)) append: (Octets fromU8: 0)) append: raw.
+  ].
+  ret Ok { v: ((all sha256) hex) }.
+].
+
+;; Where `snapshot` records the inputs digest: beside the snapshot, not in it.
+record into: Text -> Text [ ret into append: ".inputs". ].
+
+;; Owner write back on every directory beneath <scratch>/<into>, so a read-only
+;; directory copied from the source can be removed.
+writable scratch: Path into: Text -> Result[i32] [
+  top := try observePath root: scratch relativePath: into.
+  ((top kind) = #Directory) ifFalse: [ ret Ok { v: 0 } ].
+  try setPathMode root: scratch relativePath: into mode: 448.
+  entries := try FileTree::entries root: scratch prefix: into excludedRoot: (List empty: Text).
+  dirs := (entries select: [ :e | (e kind) = #directory ]) collect: [ :e | (e path) ].
+  dirs forEach: [ :d | try setPathMode root: scratch relativePath: d mode: 448 ].
+  ret Ok { v: (dirs count) }.
+].
+
+clear scratch: Path into: Text -> Result[i64] [
+  try writable scratch: scratch into: into.
+  removed := try removeTree root: scratch relativePath: into maxEntries: 100000 maxDepth: 64.
+  try removeTree root: scratch relativePath: (record into: into) maxEntries: 1 maxDepth: 1.
+  ret Ok { v: (removed removedEntries) }.
+].
+
+checkInto into: Text -> Result[i32] [
+  ret Suite::require that: ((FileTree::canonical relative: into) & ((into isEmpty) not))
+    else: ("not a relative directory: " append: into).
+].
+
+;; --- entries ----------------------------------------------------------------------
+
+;; Make the snapshot in <scratch>/<into>. The directory must be new; whatever
+;; went wrong, a failed snapshot leaves nothing behind.
+export snapshot stdlib: Path scratch: Path into: Text statuses: Text -> Result[Text] [
+  try checkInto into: into.
+  ((Suite::leaf path: stdlib) = "oberon-stdlib")
+    ifFalse: [ ret Fail { err: (Suite::problem why: ("not an oberon-stdlib: " append: (Text from: stdlib))) } ].
+  ;; The profile, read whole before anything is made.
+  repository := try Suite::parent path: stdlib.
+  profile := try statuses root: repository.
+  ;; bosun.capt names the suites of the file it was generated from; any other
+  ;; file means nothing here can be judged.
+  ((profile sha256) = statuses) ifFalse: [ ret Fail { err: Err { kind: #Unjudged,
+    message: ((("network-statuses.json is " append: (profile sha256)) append: ", but bosun.capt was generated from ")
+      append: (statuses append: ": generate it again")) } } ].
+  before := try observePath root: scratch relativePath: into.
+  ((before kind) = #Missing)
+    ifFalse: [ ret Fail { err: (Suite::problem why: (into append: " already exists in the scratch directory")) } ].
+  recorded := try observePath root: scratch relativePath: (record into: into).
+  ((recorded kind) = #Missing)
+    ifFalse: [ ret Fail { err: (Suite::problem why: ((record into: into) append: " already exists in the scratch directory")) } ].
+  try createDirectories root: scratch relativePath: into mode: 448.
+  root := try FileTree::join root: scratch relative: into.
+  outcome := made stdlib: stdlib root: root scratch: scratch into: into statuses: profile.
+  outcome ifOk: [ :n | ] ifFail: [ :e |
+    ;; The snapshot's failure is the outcome; a failed removal is added to it.
+    (clear scratch: scratch into: into)
+      ifOk: [ :r | ]
+      ifFail: [ :r | ret Fail { err: Err { kind: (e kind),
+        message: (((e message) append: "; and removing ") append: ((into append: " failed: ") append: (r message))) } } ].
+    ret Fail { err: e }.
+  ].
+  relocated := try outcome.
+  report text: "profile remapped network statuses".
+  ret Ok { v: (((Text from: root) append: "/oberon-stdlib: ") append: (Text from: relocated)) append: " statuses relocated" }.
+].
+
+;; The snapshot, then its inputs digest, reported and recorded.
+made stdlib: Path root: Path scratch: Path into: Text statuses: Statuses -> Result[i32] [
+  relocated := try fill stdlib: stdlib root: root statuses: statuses.
+  digest := try inputs root: root.
+  report text: ("inputs " append: digest).
+  try createFileOctets root: scratch relativePath: (record into: into) content: (Octets fromUtf8: digest) mode: 384.
+  ret Ok { v: relocated }.
+].
+
+;; The snapshot is as `snapshot` made it.
+export verify scratch: Path into: Text -> Result[Text] [
+  try checkInto into: into.
+  expected := try Suite::readText root: scratch relative: (record into: into).
+  root := try FileTree::join root: scratch relative: into.
+  now := try inputs root: root.
+  try Suite::require that: (now = expected)
+    else: ((((into append: " changed during the remapped runs: inputs ") append: now) append: ", recorded ") append: expected).
+  ret Ok { v: ("inputs " append: now) append: " unchanged" }.
+].
+
+;; Remove <scratch>/<into> and its record, if they are there.
+export remove scratch: Path into: Text -> Result[Text] [
+  try checkInto into: into.
+  removed := try clear scratch: scratch into: into.
+  ret Ok { v: ((into append: ": removed ") append: (Text from: removed)) append: " entries" }.
+].

@@ -1,0 +1,73 @@
+MODULE Main;
+IMPORT IO, R := IO.Relay, T := IO.Transfer, Bytes;
+
+(* Independent source and sink cursors. No lookahead is possible on an
+   exact field. Every accepted byte must equal its one-based position. *)
+PROCEDURE Replay(mode, available, requested, budget: INTEGER);
+VAR r: R.State; scratch: ARRAY 5 OF BYTE; rest: Bytes.Range;
+    read, sent, turns, base, calls, steps, status, d, p, n, got, i, goal: INTEGER;
+BEGIN
+  IF mode = 0 THEN status := R.Copy(r,LEN(scratch))
+  ELSIF mode = 1 THEN status := R.CopyN(r,LEN(scratch),requested)
+  ELSE status := R.Discard(r,LEN(scratch),requested)
+  END;
+  ASSERT(status = IO.Ok);
+  WHILE R.Active(r) DO
+    INC(turns); ASSERT(turns <= 100);
+    base := sent; calls := 0; R.Resume(r,LEN(scratch),budget);
+    WHILE R.Next(r,d,p,n) DO
+      INC(calls); INC(steps); ASSERT((calls <= budget) & (n > 0));
+      ASSERT(Bytes.ValidRange(LEN(scratch),p,n));
+      IF d = T.Read THEN
+        ASSERT((read = sent) & (p = 0));
+        IF mode # 0 THEN ASSERT(n <= requested - read) END;
+        IF steps MOD 5 = 0 THEN status := IO.WouldBlock; got := 0
+        ELSIF read = available THEN status := IO.End; got := 0
+        ELSE
+          got := available - read;
+          IF got > n THEN got := n END;
+          IF got > 3 THEN got := 3 END;
+          FOR i := 0 TO got - 1 DO scratch[i] := read + i + 1 END;
+          INC(read,got); status := IO.Ok;
+          IF mode = 2 THEN INC(sent,got) END
+        END
+      ELSE
+        ASSERT((d = T.Write) & (mode # 2) & (n = read - sent));
+        IF steps MOD 4 = 0 THEN status := IO.NoSpace; got := 0
+        ELSE
+          got := n; IF got > 2 THEN got := 2 END;
+          FOR i := 0 TO got - 1 DO ASSERT(scratch[p+i] = sent + i + 1) END;
+          INC(sent,got); status := IO.Ok
+        END
+      END;
+      R.Step(r,status,got);
+      R.Rest(r,rest); ASSERT(rest.count = read - sent); ASSERT(R.Done(r) = sent)
+    END;
+    ASSERT(calls > 0); status := R.Finish(r,got); ASSERT(got = sent - base);
+    IF R.Active(r) THEN
+      ASSERT((status = IO.WouldBlock) OR (status = IO.NoSpace) OR
+             ((status = IO.Busy) & (calls = budget)))
+    END
+  END;
+  goal := available;
+  IF (mode # 0) & (requested < goal) THEN goal := requested END;
+  ASSERT((read = goal) & (sent = goal));
+  IF (mode = 0) OR (requested <= available) THEN ASSERT(status = IO.Ok)
+  ELSIF available = 0 THEN ASSERT(status = IO.End)
+  ELSE ASSERT(status = IO.Truncated)
+  END
+END Replay;
+
+PROCEDURE Matrix;
+VAR mode, available, requested, budget: INTEGER;
+BEGIN
+  FOR budget := 1 TO 4 DO
+    FOR available := 0 TO 17 DO
+      Replay(0,available,0,budget);
+      FOR mode := 1 TO 2 DO
+        FOR requested := 0 TO 18 DO Replay(mode,available,requested,budget) END
+      END
+    END
+  END
+END Matrix;
+END Main.

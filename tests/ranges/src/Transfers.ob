@@ -1,0 +1,91 @@
+MODULE Main;
+IMPORT Bytes, Buf;
+
+(* All matrix arguments are in -1..7, so even invalid ends fit in INTEGER. *)
+PROCEDURE Transfer(start, count, dstStart: INTEGER);
+VAR src: ARRAY 4 OF BYTE; dst: ARRAY 5 OF BYTE;
+    data, before: ARRAY 6 OF BYTE; i: INTEGER; expected: BYTE;
+    valid, ok: BOOLEAN;
+BEGIN
+  src[0] := 16; src[1] := 0; src[2] := 128; src[3] := 255;
+  FOR i := 0 TO 4 DO dst[i] := 160 + i END;
+  valid := (start >= 0) & (dstStart >= 0) & (count >= 0)
+           & (start + count <= 4) & (dstStart + count <= 5);
+  ok := Bytes.Copy(src, start, count, dst, dstStart);
+  ASSERT(ok = valid);
+  ASSERT((src[0] = 16) & (src[1] = 0) & (src[2] = 128) & (src[3] = 255));
+  FOR i := 0 TO 4 DO
+    expected := 160 + i;
+    IF valid & (i >= dstStart) & (i < dstStart + count) THEN
+      expected := src[start + i - dstStart]
+    END;
+    ASSERT(dst[i] = expected)
+  END;
+
+  FOR i := 0 TO 5 DO data[i] := i; before[i] := i END;
+  valid := (start >= 0) & (dstStart >= 0) & (count >= 0)
+           & (start + count <= 6) & (dstStart + count <= 6);
+  ok := Bytes.Move(data, start, count, dstStart);
+  ASSERT(ok = valid);
+  FOR i := 0 TO 5 DO
+    expected := before[i];
+    IF valid & (i >= dstStart) & (i < dstStart + count) THEN
+      expected := before[start + i - dstStart]
+    END;
+    ASSERT(data[i] = expected)
+  END
+END Transfer;
+
+PROCEDURE Transfers;
+VAR start, n, dstStart, i: INTEGER; src, dst: ARRAY 4 OF BYTE; ok: BOOLEAN;
+BEGIN
+  FOR start := -1 TO 7 DO
+    FOR n := -1 TO 7 DO
+      FOR dstStart := -1 TO 7 DO Transfer(start, n, dstStart) END
+    END
+  END;
+  FOR i := 0 TO 3 DO src[i] := i; dst[i] := 170 END;
+  ok := Bytes.Copy(src, 1, Max, dst, 0);
+  ASSERT(~ok);
+  ok := Bytes.Copy(src, 0, 1, dst, Max);
+  ASSERT(~ok);
+  ok := Bytes.Move(dst, -Max - 1, 0, 0);
+  ASSERT(~ok);
+  ok := Bytes.Move(dst, 0, Max, 1);
+  ASSERT(~ok);
+  FOR i := 0 TO 3 DO ASSERT(dst[i] = 170) END;
+  ok := Bytes.Copy(src, 0, 4, dst, 0);
+  ASSERT(ok);
+  FOR i := 0 TO 3 DO src[i] := 255; ASSERT(dst[i] = i) END
+END Transfers;
+
+PROCEDURE Pairs;
+VAR dst: ARRAY 6 OF BYTE; head, body: ARRAY 2 OF BYTE;
+    longer: ARRAY 3 OF BYTE; used, i: INTEGER; ok: BOOLEAN;
+BEGIN
+  dst[0] := 17; dst[1] := 34;
+  FOR i := 2 TO 5 DO dst[i] := 160 + i END;
+  head[0] := 0; head[1] := 3;
+  longer[0] := 65; longer[1] := 66; longer[2] := 67;
+  used := 2;
+  ok := Buf.AppendPair(dst, used, head, longer);
+  ASSERT(~ok & (used = 2));
+  ok := Buf.AppendPair(dst, used, longer, longer);
+  ASSERT(~ok & (used = 2));
+  used := -1;
+  ok := Buf.AppendPair(dst, used, head, head);
+  ASSERT(~ok & (used = -1));
+  ASSERT((dst[0] = 17) & (dst[1] = 34));
+  FOR i := 2 TO 5 DO ASSERT(dst[i] = 160 + i) END;
+  used := 2; head[1] := 2; body[0] := 65; body[1] := 66;
+  ok := Buf.AppendPair(dst, used, head, body);
+  ASSERT(ok & (used = 6));
+  ASSERT((dst[0] = 17) & (dst[1] = 34) & (dst[2] = 0) & (dst[3] = 2));
+  ASSERT((dst[4] = 65) & (dst[5] = 66));
+  used := 0;
+  ok := Buf.AppendPair(dst, used, body, body);
+  ASSERT(ok & (used = 4));
+  ASSERT((dst[0] = 65) & (dst[1] = 66) & (dst[2] = 65) & (dst[3] = 66));
+  ASSERT((dst[4] = 65) & (dst[5] = 66))
+END Pairs;
+END Main.

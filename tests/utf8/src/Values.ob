@@ -1,0 +1,48 @@
+MODULE Main;
+IMPORT Text, U := Text.UTF8;
+
+PROCEDURE ValueCase(input: BYTES; expected, offset: INTEGER; wanted: STRING);
+VAR saved: STRING; at, status: INTEGER; encoded: BYTES;
+BEGIN
+  saved := "previous"; at := 77;
+  status := Text.Decode(input, saved, at);
+  ASSERT((status = expected) & (at = offset));
+  IF status = U.Ok THEN
+    ASSERT(saved = wanted);
+    encoded := Text.Encode(wanted);
+    ASSERT((LEN(encoded) = LEN(input)) & (encoded = input))
+  ELSE ASSERT(saved = "previous")
+  END
+END ValueCase;
+
+PROCEDURE Values;
+VAR empty, encoded: BYTES; a: ARRAY 3 OF BYTE; b: ARRAY 4 OF BYTE;
+    s, saved: STRING; at, status, i: INTEGER;
+BEGIN
+  ValueCase(empty, U.Ok, -1, "");
+  a[0] := 97; a[1] := 0; a[2] := 98;
+  ValueCase(BYTES(a), U.Ok, -1, "a" + STR(CHR(0)) + "b");
+  b[0] := 239; b[1] := 187; b[2] := 191; b[3] := 0;
+  ValueCase(BYTES(b), U.Ok, -1, STR(CHR(65279)) + STR(CHR(0)));
+  b[0] := 240; b[1] := 159; b[2] := 153; b[3] := 130;
+  ValueCase(BYTES(b), U.Ok, -1, "🙂");
+  a[0] := 65; a[1] := 192; a[2] := 128;
+  ValueCase(BYTES(a), U.Malformed, 1, "");
+  a[0] := 237; a[1] := 160; a[2] := 128;
+  ValueCase(BYTES(a), U.Malformed, 0, "");
+  b[0] := 244; b[1] := 144; b[2] := 128; b[3] := 128;
+  ValueCase(BYTES(b), U.Malformed, 0, "");
+  a[0] := 65; a[1] := 226; a[2] := 130;
+  ValueCase(BYTES(a), U.NeedMore, 1, "");
+  s := "Aé€🙂" + STR(CHR(0)) + "e" + STR(CHR(769));
+  FOR i := 1 TO 6 DO s := s + s END;
+  encoded := Text.Encode(s);
+  ASSERT(LEN(encoded) = 896);
+  saved := s; s := "";
+  status := Text.Decode(encoded + BYTES(a), s, at);
+  ASSERT((status = U.NeedMore) & (at = 897) & (s = ""));
+  status := Text.Decode(encoded, s, at);
+  encoded := empty;
+  ASSERT((status = U.Ok) & (at = -1) & (s = saved))
+END Values;
+END Main.

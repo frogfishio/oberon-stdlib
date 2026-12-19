@@ -1,0 +1,125 @@
+MODULE Main;
+IMPORT A := Arena;
+
+(* K1-K13: Mark and Rewind. Expected values are derived by hand. *)
+
+PROCEDURE Byte(h: A.Handle; b: A.Block; at: INTEGER): INTEGER;
+VAR one: ARRAY 1 OF BYTE;
+BEGIN ASSERT(A.CopyOut(h, b, at, 1, one, 0) = A.Ok)
+RETURN one[0] END Byte;
+
+(* K1, K2, K3, K9, K10, K11: nesting, offset reuse, copied markers,
+   empty blocks at a mark boundary and zeroed reuse. *)
+PROCEDURE Nested;
+VAR h, alias: A.Handle; a, b, c, d, e0, e1, stale: A.Block;
+    m0, m1, m2, copy, again: A.Marker; src: ARRAY 8 OF BYTE; i: INTEGER;
+BEGIN
+  FOR i := 0 TO 7 DO src[i] := 10 + i END;
+  ASSERT(A.Mark(h, m0) = A.Closed);
+  ASSERT(A.Rewind(h, m0) = A.Closed);
+  ASSERT(A.Open(h, 4096 + 8) = A.Ok); alias := h;
+  ASSERT(A.Rewind(h, m0) = A.InvalidMark);          (* never issued *)
+  ASSERT(A.Keep(h, src, 0, 4093, a) = A.InvalidRange);
+  ASSERT(A.Alloc(h, 4093, a) = A.Ok);
+  ASSERT(A.Fill(h, a, 4092, 1, 7) = A.Ok);
+  ASSERT(A.Keep(h, src, 0, 0, e0) = A.Ok);          (* empty, offset 4093, before m0 *)
+  ASSERT(A.Mark(alias, m0) = A.Ok);                 (* used 4093 *)
+  ASSERT(A.Keep(h, src, 0, 0, e1) = A.Ok);          (* empty, offset 4093, after m0 *)
+  ASSERT(A.Keep(h, src, 0, 4, b) = A.Ok);           (* 4093..4096 crosses the page *)
+  ASSERT(A.Mark(h, m1) = A.Ok); copy := m1;
+  ASSERT(A.Keep(h, src, 4, 4, c) = A.Ok);
+  ASSERT(A.Mark(h, m2) = A.Ok);
+  ASSERT(A.Used(h) = 4101);
+  (* K11: rewinding m2 with nothing after it changes nothing else. *)
+  ASSERT(A.Rewind(h, m2) = A.Ok);
+  ASSERT((A.Used(h) = 4101) & (Byte(h, c, 3) = 17));
+  ASSERT(A.Rewind(h, m2) = A.InvalidMark);
+  (* K1: rewinding m1 through a copy retires c only. *)
+  ASSERT(A.Rewind(alias, copy) = A.Ok);
+  ASSERT(A.Used(h) = 4097);
+  ASSERT((A.Length(h, c) = -1) & (A.Length(h, b) = 4) & (A.Length(h, a) = 4093));
+  ASSERT((A.Rewind(h, m1) = A.InvalidMark) & (A.Rewind(h, copy) = A.InvalidMark));
+  (* K3: a new mark at the same depth does not revive the old copies. *)
+  ASSERT(A.Mark(h, again) = A.Ok);
+  ASSERT(A.Rewind(h, m1) = A.InvalidMark);
+  ASSERT(A.Rewind(h, again) = A.Ok);
+  (* K1: rewinding m0 retires b, e1 and every mark inside it. *)
+  ASSERT(A.Mark(h, m1) = A.Ok); ASSERT(A.Mark(h, m2) = A.Ok);
+  ASSERT(A.Rewind(h, m0) = A.Ok);
+  ASSERT(A.Used(h) = 4093);
+  ASSERT((A.Length(h, b) = -1) & (A.Length(h, e1) = -1));
+  ASSERT((A.Length(h, e0) = 0) & (A.Length(h, a) = 4093) & (Byte(h, a, 4092) = 7));
+  ASSERT((A.Rewind(h, m1) = A.InvalidMark) & (A.Rewind(h, m2) = A.InvalidMark));
+  ASSERT(A.Rewind(h, m0) = A.InvalidMark);
+  (* K2 and K10: the same offsets and sizes again. Old blocks stay dead,
+     new ones read zero over the dirty bytes of b and c. *)
+  stale := b;
+  ASSERT(A.Mark(h, m0) = A.Ok);
+  ASSERT(A.Alloc(h, 4, d) = A.Ok); ASSERT(A.Alloc(h, 4, c) = A.Ok);
+  ASSERT((A.Length(h, stale) = -1) & (A.Length(h, d) = 4));
+  ASSERT(A.Write(h, stale, 0, src, 0, 0) = A.InvalidBlock);
+  ASSERT(A.Copy(h, d, 0, 1, stale, 0) = A.InvalidBlock);
+  FOR i := 0 TO 3 DO ASSERT((Byte(h, d, i) = 0) & (Byte(h, c, i) = 0)) END;
+  ASSERT(A.Rewind(h, m0) = A.Ok);
+  ASSERT((A.Length(h, d) = -1) & (A.Length(h, c) = -1) & (A.Length(h, e0) = 0));
+  ASSERT(A.Release(h) = A.Ok)
+END Nested;
+
+(* K5, K6, K7: foreign owners, Reset and Release. *)
+PROCEDURE Owners;
+VAR h, other: A.Handle; m, theirs, before: A.Marker; a, b, x: A.Block;
+    src: ARRAY 4 OF BYTE;
+BEGIN
+  ASSERT(A.Open(h, 64) = A.Ok); ASSERT(A.Open(other, 64) = A.Ok);
+  ASSERT(A.Mark(h, m) = A.Ok); ASSERT(A.Mark(other, theirs) = A.Ok);
+  ASSERT(A.Keep(other, src, 0, 4, x) = A.Ok);
+  ASSERT(A.Rewind(h, theirs) = A.InvalidMark);
+  ASSERT(A.Rewind(other, m) = A.InvalidMark);
+  ASSERT(A.Length(other, x) = 4);
+  ASSERT(A.Rewind(other, theirs) = A.Ok); ASSERT(A.Length(other, x) = -1);
+  (* K6: Reset retires all marks and blocks. *)
+  ASSERT(A.Keep(h, src, 0, 4, a) = A.Ok);
+  before := m;
+  ASSERT(A.Reset(h) = A.Ok);
+  ASSERT(A.Rewind(h, before) = A.InvalidMark);
+  ASSERT((A.Length(h, a) = -1) & (A.Used(h) = 0));
+  ASSERT(A.Mark(h, m) = A.Ok); ASSERT(A.Keep(h, src, 0, 4, b) = A.Ok);
+  ASSERT(A.Rewind(h, before) = A.InvalidMark);
+  ASSERT(A.Length(h, b) = 4);
+  (* K7: Release retires everything. *)
+  ASSERT(A.Release(h) = A.Ok);
+  ASSERT((A.Rewind(h, m) = A.Closed) & (A.Mark(h, m) = A.Closed));
+  ASSERT(A.Open(h, 64) = A.Ok);
+  ASSERT(A.Rewind(h, m) = A.InvalidMark);
+  ASSERT(A.Release(h) = A.Ok); ASSERT(A.Release(other) = A.Ok)
+END Owners;
+
+(* K8 and K13: the depth limit and a bounded steady-state loop. *)
+PROCEDURE Depth;
+VAR h: A.Handle; marks: ARRAY A.MaxMarks + 1 OF A.Marker; b, keep: A.Block;
+    src: ARRAY 4 OF BYTE; i: INTEGER;
+BEGIN
+  ASSERT(A.Open(h, 4096) = A.Ok);
+  FOR i := 0 TO A.MaxMarks - 1 DO
+    ASSERT(A.Mark(h, marks[i]) = A.Ok); ASSERT(A.Keep(h, src, 0, 1, b) = A.Ok)
+  END;
+  marks[A.MaxMarks] := marks[0];
+  ASSERT(A.Mark(h, marks[A.MaxMarks]) = A.TooDeep);
+  ASSERT(A.Used(h) = A.MaxMarks);
+  ASSERT(A.Rewind(h, marks[A.MaxMarks]) = A.Ok);   (* the preserved copy of marks[0] *)
+  ASSERT((A.Used(h) = 0) & (A.Length(h, b) = -1));
+  FOR i := 0 TO A.MaxMarks - 1 DO ASSERT(A.Rewind(h, marks[i]) = A.InvalidMark) END;
+  ASSERT(A.Keep(h, src, 0, 2, keep) = A.Ok);
+  FOR i := 1 TO 100000 DO
+    ASSERT(A.Mark(h, marks[0]) = A.Ok);
+    ASSERT(A.Keep(h, src, 0, 4, b) = A.Ok);
+    ASSERT(A.Rewind(h, marks[0]) = A.Ok)
+  END;
+  ASSERT((A.Used(h) = 2) & (A.Length(h, keep) = 2) & (A.Length(h, b) = -1));
+  ASSERT(A.Release(h) = A.Ok)
+END Depth;
+
+PROCEDURE main(): INTEGER;
+BEGIN Nested; Owners; Depth
+RETURN 0 END main;
+END Main.

@@ -1,0 +1,9 @@
+MODULE Text;
+
+(* Maximum INTEGER DIV 4. A STRING of at most this many scalars has a UTF-8
+   size that fits in INTEGER even if every scalar takes four bytes, so
+   UTF8Length and Encode of the result cannot overflow. Every expanding
+   operation (Replace, Join, Repeat) checks their result size against it before building anything. *)
+CONST MaxScalars = 2305843009213693951;
+
+END Text.

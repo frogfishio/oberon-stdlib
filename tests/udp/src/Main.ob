@@ -1,0 +1,89 @@
+MODULE Main;
+IMPORT UDP := Net.UDP, IP := Net.IP, IO;
+
+PROCEDURE Open(VAR s: UDP.Socket; host: STRING; VAR local: IP.Endpoint);
+VAR a: IP.Address; port: INTEGER;
+BEGIN
+  ASSERT(IP.Parse(host, a)); ASSERT(IP.MakeEndpoint(a, 0, local));
+  ASSERT(UDP.Bind(s, local) = IO.Ok); ASSERT(UDP.Bind(s, local) = UDP.Busy);
+  ASSERT(UDP.Port(s, port) = IO.Ok); ASSERT(port > 0);
+  ASSERT(IP.MakeEndpoint(a, port, local))
+END Open;
+
+PROCEDURE Same(a, b: IP.Endpoint): BOOLEAN;
+VAR x, y: IP.Address;
+BEGIN
+  IP.EndpointAddress(a, x); IP.EndpointAddress(b, y);
+  RETURN IP.Equal(x, y) & (IP.Port(a) = IP.Port(b))
+END Same;
+
+PROCEDURE Exercise(host, other: STRING);
+VAR a, b, stale: UDP.Socket; first, second, peer, wrong: IP.Endpoint;
+    src, dst: ARRAY 6 OF BYTE; large: ARRAY 33 OF BYTE; n: INTEGER;
+BEGIN
+  Open(a, host, first); Open(b, host, second);
+  ASSERT(~Same(first, second)); ASSERT(IP.ParseEndpoint(other, wrong));
+  src[1] := 255; src[2] := 0; src[3] := 42; src[4] := 128;
+  dst[0] := 99; dst[3] := 88; peer := second;
+  ASSERT(UDP.SendTo(a, wrong, src, 0, 1) = UDP.WrongFamily);
+  ASSERT(UDP.SendTo(a, second, src, -1, 2) = IO.InvalidRange);
+  ASSERT(UDP.SendTo(a, second, src, 1, 9223372036854775807) = IO.InvalidRange);
+  ASSERT(UDP.ReceiveFrom(b, dst, 0, 6, peer, n) = IO.WouldBlock);
+  ASSERT((n = 0) & Same(peer, second));
+  (* Provider-only size check *)
+  ASSERT(UDP.SendTo(a, second, src, 6, 0) = IO.Ok);
+  ASSERT(UDP.SendTo(a, second, src, 1, 4) = IO.Ok);
+  (* Provider-only backpressure check *)
+  ASSERT(UDP.ReceiveFrom(b, dst, 6, 1, peer, n) = IO.InvalidRange);
+  ASSERT((n = 0) & Same(peer, second));
+  ASSERT(UDP.ReceiveFrom(b, dst, 0, 6, peer, n) = IO.Ok);
+  ASSERT((n = 0) & Same(peer, first) & (dst[0] = 99));
+  peer := second;
+  ASSERT(UDP.ReceiveFrom(b, dst, 1, 2, peer, n) = IO.Truncated);
+  ASSERT((n = 2) & Same(peer, first));
+  ASSERT((dst[0] = 99) & (dst[1] = 255) & (dst[2] = 0) & (dst[3] = 88));
+  ASSERT(UDP.ReceiveFrom(b, dst, 0, 6, peer, n) = IO.WouldBlock); ASSERT(n = 0);
+  ASSERT(UDP.SendTo(b, peer, src, 1, 4) = IO.Ok);
+  ASSERT(UDP.ReceiveFrom(a, dst, 1, 4, peer, n) = IO.Ok);
+  ASSERT((n = 4) & Same(peer, second));
+  ASSERT((dst[1] = 255) & (dst[2] = 0) & (dst[3] = 42) & (dst[4] = 128));
+  ASSERT(UDP.SendTo(a, second, src, 1, 1) = IO.Ok);
+  ASSERT(UDP.SendTo(a, second, src, 0, 0) = IO.Ok);
+  ASSERT(UDP.ReceiveFrom(b, dst, 6, 0, peer, n) = IO.Truncated);
+  ASSERT((n = 0) & Same(peer, first));
+  ASSERT(UDP.ReceiveFrom(b, dst, 6, 0, peer, n) = IO.Ok); ASSERT(n = 0);
+  stale := a; ASSERT(UDP.Close(a) = IO.Ok); Open(a, host, first);
+  ASSERT(UDP.SendTo(stale, second, src, 0, 1) = IO.Closed);
+  peer := second; n := 77;
+  ASSERT(UDP.ReceiveFrom(stale, dst, 0, 1, peer, n) = IO.Closed);
+  ASSERT((n = 0) & Same(peer, second));
+  ASSERT(UDP.Close(stale) = IO.Closed); ASSERT(UDP.Close(a) = IO.Ok);
+  ASSERT(UDP.Close(b) = IO.Ok); ASSERT(UDP.Close(b) = IO.Closed)
+END Exercise;
+
+PROCEDURE Limits;
+VAR data: ARRAY 65528 OF BYTE; socket: UDP.Socket; local, zero: IP.Endpoint;
+    addr, copy: IP.Address; octets: IP.Octets; i: INTEGER;
+BEGIN
+  Open(socket, "127.0.0.1", local);
+  ASSERT(UDP.SendTo(socket, local, data, 0, 65508) = UDP.TooLarge);
+  IP.EndpointAddress(local, addr); ASSERT(IP.MakeEndpoint(addr, 0, zero));
+  ASSERT(UDP.SendTo(socket, zero, data, 0, 1) = IO.InvalidRange);
+  IP.ToOctets(addr, octets);
+  ASSERT((octets[0] = 127) & (octets[3] = 1));
+  FOR i := 4 TO 15 DO ASSERT(octets[i] = 0) END;
+  ASSERT(IP.FromOctets(IP.IPv4, octets, copy)); ASSERT(IP.Equal(copy, addr));
+  ASSERT(~IP.FromOctets(5, octets, copy)); ASSERT(IP.Equal(copy, addr));
+  ASSERT(UDP.Close(socket) = IO.Ok);
+  Open(socket, "::1", local);
+  ASSERT(UDP.SendTo(socket, local, data, 0, 65528) = UDP.TooLarge);
+  ASSERT(UDP.Close(socket) = IO.Ok)
+END Limits;
+
+PROCEDURE main*(): INTEGER;
+BEGIN
+  Limits; Exercise("127.0.0.1", "[::1]:42");
+  Exercise("::1", "127.0.0.1:42");
+  RETURN 0
+END main;
+END Main.

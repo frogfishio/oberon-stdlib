@@ -1,0 +1,92 @@
+MODULE Host.Files;
+(* Fixed Host.Files transfer ABI, independent of public IO constants. *)
+CONST Ok = 0; End = 1; NoSpace = 4; Failed = 6; BadResult = 99;
+
+(* Linux test binding. All foreign calls stay outside stdlib source.
+   Each negative host result denotes the negated IO.Files reason. *)
+TYPE Handle* = RECORD key: INTEGER END;
+     Stage* = RECORD key: INTEGER END;
+EXTERN "C" PROCEDURE Acquire(path: CSTRING; mode: INTEGER): INTEGER ["fixture_open"];
+EXTERN "C" PROCEDURE Read(key, count: INTEGER): INTEGER ["fixture_read"];
+EXTERN "C" PROCEDURE Octet(key, i: INTEGER): INTEGER ["fixture_byte"];
+EXTERN "C" PROCEDURE Put(key, i, byte: INTEGER) ["fixture_put"];
+EXTERN "C" PROCEDURE Send(key, count: INTEGER): INTEGER ["fixture_send"];
+EXTERN "C" PROCEDURE Release(key: INTEGER): INTEGER ["fixture_close"];
+EXTERN "C" PROCEDURE Publish(key: INTEGER): INTEGER ["fixture_install"];
+EXTERN "C" PROCEDURE Remove(key: INTEGER): INTEGER ["fixture_discard"];
+
+PROCEDURE OpenMode(VAR h: Handle; path: STRING; mode: INTEGER): INTEGER;
+VAR result, reason: INTEGER;
+BEGIN
+  result := Acquire(path, mode); reason := 0;
+  IF result < 0 THEN reason := -result ELSE h.key := result END;
+  RETURN reason
+END OpenMode;
+
+PROCEDURE OpenRead*(VAR h: Handle; path: STRING): INTEGER;
+BEGIN RETURN OpenMode(h, path, 0) END OpenRead;
+
+PROCEDURE Create*(VAR h: Handle; path: STRING): INTEGER;
+BEGIN RETURN OpenMode(h, path, 1) END Create;
+
+PROCEDURE OpenTruncate*(VAR h: Handle; path: STRING): INTEGER;
+BEGIN RETURN OpenMode(h, path, 2) END OpenTruncate;
+
+PROCEDURE OpenAppend*(VAR h: Handle; path: STRING): INTEGER;
+BEGIN RETURN OpenMode(h, path, 3) END OpenAppend;
+
+PROCEDURE CreateStage*(VAR ticket: Stage; VAR h: Handle; path: STRING): INTEGER;
+VAR reason: INTEGER;
+BEGIN
+  reason := OpenMode(h, path, 4);
+  IF reason = 0 THEN ticket.key := h.key END;
+  RETURN reason
+END CreateStage;
+
+PROCEDURE Install*(VAR ticket: Stage; VAR publication: INTEGER): INTEGER;
+VAR reason: INTEGER;
+BEGIN
+  reason := Publish(ticket.key); IF reason < 0 THEN publication := 3; reason := -reason
+  ELSIF reason = 0 THEN publication := 2 ELSE publication := 1 END;
+  RETURN reason
+END Install;
+
+PROCEDURE Cleanup*(VAR ticket: Stage): INTEGER;
+BEGIN RETURN Remove(ticket.key) END Cleanup;
+
+PROCEDURE ReadSome*(VAR h: Handle; VAR dst: ARRAY OF BYTE;
+                    start, count: INTEGER; VAR n, reason: INTEGER): INTEGER;
+VAR result, i, status: INTEGER;
+BEGIN
+  result := Read(h.key, count); n := 0; reason := 0;
+  IF result < 0 THEN reason := -result; status := Failed
+  ELSIF result = 0 THEN status := End
+  ELSIF result > count THEN status := BadResult; reason := 13
+  ELSE
+    FOR i := 0 TO result - 1 DO dst[start + i] := Octet(h.key, i) END;
+    n := result; status := Ok
+  END;
+  RETURN status
+END ReadSome;
+
+PROCEDURE WriteSome*(VAR h: Handle; src: ARRAY OF BYTE;
+                     start, count: INTEGER; VAR n, reason: INTEGER): INTEGER;
+VAR limit, i, result, status: INTEGER;
+BEGIN
+  limit := count;
+  IF limit > 512 THEN limit := 512 END;
+  FOR i := 0 TO limit - 1 DO Put(h.key, i, src[start + i]) END;
+  result := Send(h.key, limit);
+  n := 0; reason := 0;
+  IF result = -100 THEN status := Failed; n := 1
+  ELSIF result < 0 THEN
+    reason := -result;
+    IF reason = 11 THEN status := NoSpace ELSE status := Failed END
+  ELSE status := Ok; n := result
+  END;
+  RETURN status
+END WriteSome;
+
+PROCEDURE Close*(VAR h: Handle): INTEGER;
+BEGIN RETURN Release(h.key) END Close;
+END Host.Files.

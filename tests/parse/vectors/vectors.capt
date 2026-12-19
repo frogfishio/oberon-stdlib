@@ -1,0 +1,249 @@
+;; The signed vectors and generated modules of tests/parse/vectors.py: the
+;; N table of CONVERSIONS-TESTS.md checked against the oracle, one block of
+;; Check calls per signed case (Oracle.ob), the exact-length arrays (Fit.ob),
+;; and the managed clients' digests (Digests.ob). Expected texts, statuses,
+;; positions, values and digests all come from Oberon::ParseOracle, the port
+;; of oracle.py; the generated modules only replay them through the public
+;; library.
+;;
+;; The one definition of the generator: tests/parse/check.capt and
+;; tests/host-free/check.capt (its "text-parse" and "text" consumers) both
+;; use it, as both check.py files import vectors.py. This file is not an
+;; entry file, so it can be an include root (-I tests/parse/vectors).
+module Oberon::ParseVectors.
+
+use Oberon::ParseOracle.
+use Oberon::Suite.
+
+struct Case { label: Text, base: i32, data: Octets }.
+struct Expected { key: Text, parsed: ParseOracle::Parsed }.
+
+text t: Text -> Octets [ ret Octets fromUtf8: t. ].
+raw units: List[i32] -> Octets [ ret ParseOracle::octets units: units. ].
+
+row key: Text data: Octets base: i32 -> Case [ ret Case { label: key, base: base, data: data }. ].
+
+;; (id, input, base) from CONVERSIONS-TESTS.md; outcomes come from the oracle.
+nRows of: i32 -> List[Case] [
+  r := List empty: Case.
+  r := (((r push: (row key: "N01" data: (text t: "") base: 10)) push: (row key: "N02" data: (text t: "+") base: 10))
+    push: (row key: "N03" data: (text t: "-") base: 10)) push: (row key: "N04" data: (text t: "+x") base: 10).
+  r := (((r push: (row key: "N05" data: (text t: " 42") base: 10)) push: (row key: "N06" data: (text t: "42 ") base: 10))
+    push: (row key: "N07" data: (text t: "12x") base: 10)) push: (row key: "N08" data: (text t: "1_000") base: 10).
+  r := (((r push: (row key: "N09" data: (text t: "+0042") base: 10)) push: (row key: "N10" data: (text t: "-0") base: 10))
+    push: (row key: "N11" data: (text t: "9223372036854775807") base: 10))
+    push: (row key: "N12" data: (text t: "9223372036854775808") base: 10).
+  r := (((r push: (row key: "N13" data: (text t: "-9223372036854775808") base: 10))
+    push: (row key: "N14" data: (text t: "-9223372036854775809") base: 10))
+    push: (row key: "N15" data: (text t: "9223372036854775808x") base: 10))
+    push: (row key: "N16" data: (text t: "1.0") base: 10).
+  r := (((r push: (row key: "N17" data: (text t: "-00101") base: 2)) push: (row key: "N18" data: (text t: "102") base: 2))
+    push: (row key: "N19" data: (text t: "077") base: 8)) push: (row key: "N20" data: (text t: "+00Ff") base: 16).
+  r := (((r push: (row key: "N21" data: (text t: "0x10") base: 16)) push: (row key: "N22" data: (text t: "7FFFFFFFFFFFFFFF") base: 16))
+    push: (row key: "N23" data: (text t: "8000000000000000") base: 16))
+    push: (row key: "N24" data: (text t: "-8000000000000000") base: 16).
+  r := (((r push: (row key: "N25" data: (text t: "-8000000000000001") base: 16)) push: (row key: "N26" data: (text t: "Zz") base: 36))
+    push: (row key: "N27" data: (text t: "z") base: 35)) push: (row key: "N28" data: (text t: "0x10") base: 36).
+  r := (((r push: (row key: "N29" data: (text t: "10") base: 1)) push: (row key: "N30" data: (text t: "") base: 37))
+    push: (row key: "N31" data: (text t: "--1") base: 10)) push: (row key: "N32" data: (text t: "0") base: 10).
+  ret r.
+].
+
+no key: Text status: Text at: i32 -> Expected [
+  ret Expected { key: key, parsed: (ParseOracle::failed status: status at: at) }.
+].
+
+yes key: Text value: Decimal -> Expected [
+  ret Expected { key: key, parsed: (ParseOracle::ok value: value) }.
+].
+
+small n: i32 -> Decimal [ ret n as: Decimal. ].
+
+;; The table in the specification, checked against the oracle.
+nExpect of: i32 -> List[Expected] [
+  min := ParseOracle::bound name: "min".
+  max := ParseOracle::bound name: "max".
+  e := List empty: Expected.
+  e := (((e push: (no key: "N01" status: "MissingDigits" at: 0)) push: (no key: "N02" status: "MissingDigits" at: 1))
+    push: (no key: "N03" status: "MissingDigits" at: 1)) push: (no key: "N04" status: "InvalidDigit" at: 1).
+  e := (((e push: (no key: "N05" status: "InvalidDigit" at: 0)) push: (no key: "N06" status: "InvalidDigit" at: 2))
+    push: (no key: "N07" status: "InvalidDigit" at: 2)) push: (no key: "N08" status: "InvalidDigit" at: 1).
+  e := (((e push: (yes key: "N09" value: (small n: 42))) push: (yes key: "N10" value: (small n: 0)))
+    push: (yes key: "N11" value: max)) push: (no key: "N12" status: "Overflow" at: 18).
+  e := (((e push: (yes key: "N13" value: min)) push: (no key: "N14" status: "Overflow" at: 19))
+    push: (no key: "N15" status: "Overflow" at: 18)) push: (no key: "N16" status: "InvalidDigit" at: 1).
+  e := (((e push: (yes key: "N17" value: (small n: 0 - 5))) push: (no key: "N18" status: "InvalidDigit" at: 2))
+    push: (yes key: "N19" value: (small n: 63))) push: (yes key: "N20" value: (small n: 255)).
+  e := (((e push: (no key: "N21" status: "InvalidDigit" at: 1)) push: (yes key: "N22" value: max))
+    push: (no key: "N23" status: "Overflow" at: 15)) push: (yes key: "N24" value: min).
+  e := (((e push: (no key: "N25" status: "Overflow" at: 16)) push: (yes key: "N26" value: (small n: 1295)))
+    push: (no key: "N27" status: "InvalidDigit" at: 0)) push: (yes key: "N28" value: (small n: 42804)).
+  e := (((e push: (no key: "N29" status: "InvalidBase" at: 0 - 1)) push: (no key: "N30" status: "InvalidBase" at: 0 - 1))
+    push: (no key: "N31" status: "InvalidDigit" at: 1)) push: (yes key: "N32" value: (small n: 0)).
+  ret e.
+].
+
+struct Canon { key: Text, text: Text }.
+
+nCanon of: i32 -> List[Canon] [
+  c := List empty: Canon.
+  c := (((c push: Canon { key: "N17", text: "-101" }) push: Canon { key: "N19", text: "77" })
+    push: Canon { key: "N20", text: "ff" }) push: Canon { key: "N22", text: "7fffffffffffffff" }.
+  ret ((c push: Canon { key: "N24", text: "-8000000000000000" }) push: Canon { key: "N26", text: "zz" })
+    push: Canon { key: "N28", text: "x10" }.
+].
+
+;; (label, base, data) inputs. Expected outcomes are computed by the oracle.
+signedCases of: i32 -> Result[List[Case]] [
+  out := nRows of: 0.
+  one := 1 as: Decimal.
+  min := ParseOracle::bound name: "min".
+  max := ParseOracle::bound name: "max".
+  nonAscii := raw units: #( 49, 195, 169 ).
+  base := 2.
+  [ base <= 36 ] whileTrue: [
+    overText := try ParseOracle::spell value: max + one base: base.
+    underText := try ParseOracle::spell value: min - one base: base.
+    topText := try ParseOracle::spell value: max base: base.
+    bottomText := try ParseOracle::spell value: min base: base.
+    over := text t: overText.
+    under := text t: underText.
+    top := text t: topText.
+    bottom := text t: bottomText.
+    bad := ParseOracle::invalidUnit base: base.
+    bang := text t: "!".
+    out := ((((out push: (row key: "max+1" data: over base: base)) push: (row key: "min-1" data: under base: base))
+      push: (row key: "max+1 then !" data: (over append: bang) base: base))
+      push: (row key: "min-1 then !" data: (under append: bang) base: base))
+      push: (row key: "max+1 upper" data: (ParseOracle::upper data: over) base: base).
+    out := out push: (row key: "min-1 zeros"
+      data: (((text t: "-") append: (text t: (ParseOracle::repeat text: "0" count: 70))) append: (under sliceFrom: 1 to: (under count)))
+      base: base).
+    out := ((out push: (row key: "max then bad" data: (top append: bad) base: base))
+      push: (row key: "min then bad" data: (bottom append: (ParseOracle::upper data: bad)) base: base))
+      push: (row key: "min-1 short" data: (under sliceFrom: 0 to: (under count) - 1) base: base).
+    out := out push: (row key: "max zeros" data: ((text t: (ParseOracle::repeat text: "0" count: 300)) append: top) base: base).
+    out := out push: (row key: "min zeros"
+      data: (((text t: "-") append: (text t: (ParseOracle::repeat text: "0" count: 300))) append: (bottom sliceFrom: 1 to: (bottom count)))
+      base: base).
+    out := (((out push: (row key: "plus max" data: ((text t: "+") append: top) base: base))
+      push: (row key: "nul" data: (raw units: #( 49, 0 )) base: base))
+      push: (row key: "non-ascii" data: nonAscii base: base))
+      push: (row key: "sign only" data: (text t: "-") base: base).
+    out := (out push: (row key: "two signs" data: (text t: "+-1") base: base))
+      push: (row key: "zero then sign" data: (text t: "00+1") base: base).
+    base := base + 1.
+  ].
+  out := ((out push: (row key: "F05 a" data: nonAscii base: 10)) push: (row key: "F05 b" data: (raw units: #( 217, 161 )) base: 10))
+    push: (row key: "F09 ok" data: (text t: ((ParseOracle::repeat text: "0" count: 1024) append: "7")) base: 10).
+  out := out push: (row key: "F09 bad"
+    data: (text t: ((((ParseOracle::repeat text: "0" count: 513) append: "x") append: (ParseOracle::repeat text: "0" count: 510)) append: "7"))
+    base: 10).
+  out := out push: (row key: "F09 hex" data: (text t: ((ParseOracle::repeat text: "0" count: 1024) append: "7")) base: 16).
+  ret Ok { v: out }.
+].
+
+parsedOf case: Case -> ParseOracle::Parsed [
+  ret ParseOracle::parseSigned data: (ParseOracle::units data: (case data)) base: ((case base) as: Decimal).
+].
+
+;; The specification table and canonical spellings agree with the oracle, then
+;; one block of Check calls per case.
+export signedLines of: i32 -> Result[List[Text]] [
+  expects := nExpect of: 0.
+  canons := nCanon of: 0.
+  (nRows of: 0) forEach: [ :case |
+    want := try (expects detect: [ :e | (e key) = (case label) ])
+      ifSome: [ :e | Ok { v: e } ] ifNone: [ Fail { err: (Suite::problem why: ("no expectation for " append: (case label))) } ].
+    got := parsedOf case: case.
+    try Suite::require that: ((ParseOracle::describe parsed: got) = (ParseOracle::describe parsed: (want parsed)))
+      else: ((((case label) append: ": the oracle gives ") append: (ParseOracle::describe parsed: got))
+        append: (", the specification " append: (ParseOracle::describe parsed: (want parsed)))).
+    (canons detect: [ :c | (c key) = (case label) ]) ifSome: [ :c |
+      value := try ((want parsed) value) ifSome: [ :v | Ok { v: v } ] ifNone: [ Fail { err: (Suite::problem why: (c key)) } ].
+      spelled := try ParseOracle::spell value: value base: (case base).
+      try Suite::require that: (spelled = (c text)) else: ((c key) append: ": canonical spelling").
+    ] ifNone: [ ].
+  ].
+  lines := List empty: Text.
+  cases := try signedCases of: 0.
+  cases forEach: [ :case |
+    parsed := parsedOf case: case.
+    base := Text from: (case base).
+    lines := lines push: ((("(* " append: (case label)) append: ", base ") append: (base append: " *)")).
+    (ParseOracle::calls target: "C" data: (case data)) forEach: [ :l | lines := lines push: l ].
+    ((parsed status) = "Ok")
+      ifTrue: [
+        value := try (parsed value) ifSome: [ :v | Ok { v: v } ] ifNone: [ Fail { err: (Suite::problem why: "Ok without a value") } ].
+        canonText := try ParseOracle::spell value: value base: (case base).
+        canon := text t: canonText.
+        try Suite::require that: ((ParseOracle::describe parsed: (ParseOracle::parseSigned data: (ParseOracle::units data: canon) base: ((case base) as: Decimal)))
+          = (ParseOracle::describe parsed: (ParseOracle::ok value: value))) else: ((case label) append: ": canonical spelling does not parse back").
+        (ParseOracle::textCalls target: "C" data: canon first: "K" more: "K") forEach: [ :l | lines := lines push: l ].
+        literal := ParseOracle::literal value: value.
+        lines := lines push: ((((((("C.Format(" append: literal) append: ", ") append: base) append: "); C.Signed(")
+          append: base) append: ", P.Ok, -1, ") append: (literal append: ");")).
+      ]
+      ifFalse: [
+        lines := lines push: ((((("C.Signed(" append: base) append: ", P.") append: (parsed status)) append: ", ")
+          append: ((Text from: (parsed at)) append: ", 77);")).
+      ].
+  ].
+  ret Ok { v: lines }.
+].
+
+;; --- generated modules -------------------------------------------------------------------
+
+fitMax of: i32 -> i32 [ ret 70. ].
+
+fitProcs n: i32 -> Text [
+  t := "PROCEDURE P#N#(src: ARRAY OF BYTE; base: INTEGER; VAR value, at: INTEGER): INTEGER;\nVAR a: ARRAY #N# OF BYTE; i, status: INTEGER;\nBEGIN\n  FOR i := 0 TO #M# DO a[i] := src[i] END;\n  IF base = 0 THEN status := P.IntegerBytes(a, value, at)\n  ELSE status := P.IntegerBaseBytes(a, base, value, at)\n  END;\n  RETURN status\nEND P#N#;\n\n".
+  t := t append: "PROCEDURE B#N#(value, base: INTEGER; VAR out: ARRAY OF BYTE): INTEGER;\nVAR a: ARRAY #N# OF BYTE; i, count: INTEGER;\nBEGIN\n  FOR i := 0 TO #M# DO a[i] := Sentinel END;\n  count := F.IntegerBaseBytes(a, value, base);\n  FOR i := 0 TO #M# DO out[i] := a[i] END;\n  RETURN count\nEND B#N#;\n\n".
+  t := t append: "PROCEDURE C#N#(value, base: INTEGER; VAR out: ARRAY OF CHAR): INTEGER;\nVAR a: ARRAY #N# OF CHAR; i, count: INTEGER;\nBEGIN\n  FOR i := 0 TO #M# DO a[i] := CHR(Sentinel) END;\n  count := F.IntegerBase(a, value, base);\n  FOR i := 0 TO #M# DO out[i] := a[i] END;\n  RETURN count\nEND C#N#;\n".
+  ret (t replace: "#N#" with: (Text from: n)) replace: "#M#" with: (Text from: n - 1).
+].
+
+dispatch name: Text params: Text args: Text prefix: Text -> Text [
+  arms := List empty: Text.
+  n := 1.
+  [ n <= ((fitMax of: 0) + 1) ] whileTrue: [
+    arms := arms push: ((((((Text from: n) append: ": r := ") append: prefix) append: (Text from: n)) append: "(") append: (args append: ")")).
+    n := n + 1.
+  ].
+  ret (((((("PROCEDURE " append: name) append: "*(") append: params) append: "): INTEGER;\nVAR r: INTEGER;\nBEGIN\n  CASE n OF\n    ")
+    append: (arms join: "\n  | ")) append: "\n  END;\n  RETURN r\nEND ") append: (name append: ";\n").
+].
+
+;; Exact-length arrays for whole-input parsing and capacity checks.
+fitModule of: i32 -> Text [
+  procs := List empty: Text.
+  n := 1.
+  [ n <= ((fitMax of: 0) + 1) ] whileTrue: [ procs := procs push: (fitProcs n: n). n := n + 1 ].
+  head := ("MODULE Fit;\nIMPORT P := Text.Parse, F := Text.Format;\n\nCONST Max* = " append: (Text from: (fitMax of: 0)))
+    append: "; Sentinel* = 170;\n\n".
+  ret (((((head append: (procs join: "\n"))
+    append: (dispatch name: "ParseExact" params: "src: ARRAY OF BYTE; n, base: INTEGER; VAR value, at: INTEGER" args: "src, base, value, at" prefix: "P"))
+    append: "\nPROCEDURE DecimalExact*(src: ARRAY OF BYTE; n: INTEGER; VAR value, at: INTEGER): INTEGER;\nBEGIN RETURN ParseExact(src, n, 0, value, at)\nEND DecimalExact;\n\n")
+    append: (dispatch name: "FormatExact" params: "value, base, n: INTEGER; VAR out: ARRAY OF BYTE" args: "value, base, out" prefix: "B"))
+    append: (dispatch name: "FormatCharsExact" params: "value, base, n: INTEGER; VAR out: ARRAY OF CHAR" args: "value, base, out" prefix: "C"))
+    append: "END Fit.\n".
+].
+
+;; Managed clients need only the digests, not the heap-free Check module.
+export digestsModule of: i32 -> Result[Text] [
+  expect := try ParseOracle::expectProc name: "Expect" unsigned: false.
+  ret Ok { v: (("MODULE Digests;\n\n" append: expect) append: "END Digests.\n") }.
+].
+
+;; Oracle.ob and Fit.ob into the client's src. Gives the number of cases.
+export generate workspace: Suite::Workspace package: Text -> Result[i32] [
+  lines := try signedLines of: 0.
+  expect := try ParseOracle::expectProc name: "Expect" unsigned: false.
+  oracle := ParseOracle::runModule name: "Oracle" imports: "C := Check, P := Text.Parse"
+    numbered: (ParseOracle::numbered prefix: "Cases" cases: lines per: 40) extra: (expect append: "\n").
+  try Suite::write workspace: workspace relative: (package append: "/src/Oracle.ob") content: oracle.
+  try Suite::write workspace: workspace relative: (package append: "/src/Fit.ob") content: (fitModule of: 0).
+  cases := try signedCases of: 0.
+  ret Ok { v: (cases count) }.
+].
+

@@ -1,0 +1,10 @@
+MODULE Main;
+IMPORT U64 := Bits.U64;
+PROCEDURE main*(): INTEGER;
+VAR sum: UINT64;
+BEGIN
+  (* Unsigned words never convert implicitly from INTEGER. *)
+  ASSERT(U64.Add(1, U64.Max, sum));
+  RETURN 0
+END main;
+END Main.

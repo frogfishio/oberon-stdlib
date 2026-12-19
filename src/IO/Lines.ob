@@ -1,0 +1,133 @@
+MODULE IO.Lines;
+IMPORT Bytes;
+
+CONST Ready* = 0; TooLong* = 1; NeedInput* = 2; End* = 3;
+      InvalidRange* = 4; InvalidState* = 5; NumberOverflow* = 6;
+      Unknown* = 0; LF* = 1; CRLF* = 2; Unterminated* = 3;
+      MaxNumber = 9223372036854775807;
+
+TYPE Scanner* = RECORD
+       capacity, number, used: INTEGER;
+       heldCR, discarding, finalSeen, exhausted: BOOLEAN;
+       suffixStart, suffixCount: INTEGER
+     END;
+     Line* = RECORD
+       number*: INTEGER;
+       part*: Bytes.Range;
+       ending*: INTEGER
+     END;
+
+PROCEDURE Reset*(VAR scan: Scanner);
+BEGIN
+  scan.capacity := -1; scan.number := 0; scan.used := 0;
+  scan.heldCR := FALSE; scan.discarding := FALSE;
+  scan.finalSeen := FALSE; scan.exhausted := FALSE;
+  scan.suffixStart := 0; scan.suffixCount := 0
+END Reset;
+
+(* Only the final chunk is sealed. After exhaustion any valid empty final range is safe. *)
+PROCEDURE Accepts(scan: Scanner; pending: Bytes.Range;
+                  final: BOOLEAN; capacity: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := (scan.capacity = -1) OR (scan.capacity = capacity);
+  IF scan.finalSeen THEN
+    ok := ok & final & (pending.count = scan.suffixCount)
+          & ((pending.count = 0) OR (pending.start = scan.suffixStart))
+  END;
+  RETURN ok
+END Accepts;
+
+PROCEDURE Publish(VAR scan: Scanner; VAR line: Line; ending: INTEGER);
+BEGIN
+  line.number := scan.number; line.ending := ending;
+  line.part.start := 0;
+  IF ending = Unknown THEN line.part.count := 0
+  ELSE line.part.count := scan.used
+  END;
+  scan.used := 0; scan.heldCR := FALSE
+END Publish;
+
+(* A deferred CR becomes payload only when a non-LF byte or EOF proves it. *)
+PROCEDURE Store(VAR scan: Scanner; VAR scratch: ARRAY OF BYTE; b: BYTE): BOOLEAN;
+VAR fits: BOOLEAN;
+BEGIN
+  fits := scan.used < scan.capacity;
+  IF fits THEN scratch[scan.used] := b; INC(scan.used) END;
+  RETURN fits
+END Store;
+
+(* b has already been consumed, even when it proves a deferred CR excessive. *)
+PROCEDURE Consume(VAR scan: Scanner; b: BYTE; VAR scratch: ARRAY OF BYTE;
+                  VAR line: Line): INTEGER;
+VAR status: INTEGER; fits: BOOLEAN;
+BEGIN
+  status := NeedInput;
+  IF scan.discarding THEN
+    IF b = 10 THEN scan.discarding := FALSE END
+  ELSIF b = 10 THEN
+    IF scan.heldCR THEN Publish(scan, line, CRLF)
+    ELSE Publish(scan, line, LF)
+    END;
+    status := Ready
+  ELSE
+    fits := TRUE;
+    IF scan.heldCR THEN
+      fits := Store(scan, scratch, 13); scan.heldCR := FALSE
+    END;
+    IF fits THEN
+      IF b = 13 THEN scan.heldCR := TRUE
+      ELSE fits := Store(scan, scratch, b)
+      END
+    END;
+    IF ~fits THEN
+      Publish(scan, line, Unknown); scan.discarding := TRUE; status := TooLong
+    END
+  END;
+  RETURN status
+END Consume;
+
+PROCEDURE Finish(VAR scan: Scanner; VAR scratch: ARRAY OF BYTE; VAR line: Line): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  scan.exhausted := TRUE;
+  IF scan.heldCR & ~Store(scan, scratch, 13) THEN
+    Publish(scan, line, Unknown); status := TooLong
+  ELSIF scan.used > 0 THEN
+    Publish(scan, line, Unterminated); status := Ready
+  ELSE status := End
+  END;
+  RETURN status
+END Finish;
+
+(* Keep src and scratch disjoint. Only Ready and TooLong replace line. *)
+PROCEDURE Next*(VAR scan: Scanner; src: ARRAY OF BYTE; VAR pending: Bytes.Range;
+                final: BOOLEAN; VAR scratch: ARRAY OF BYTE; VAR line: Line): INTEGER;
+VAR status: INTEGER; b: BYTE;
+BEGIN
+  IF ~Bytes.ValidRange(LEN(src), pending.start, pending.count) THEN status := InvalidRange
+  ELSIF ~Accepts(scan, pending, final, LEN(scratch)) THEN status := InvalidState
+  ELSIF scan.exhausted THEN status := End
+  ELSE
+    scan.capacity := LEN(scratch);
+    status := NeedInput;
+    WHILE (pending.count > 0) & (status = NeedInput) DO
+      IF (scan.used = 0) & ~scan.heldCR & ~scan.discarding THEN
+        IF scan.number = MaxNumber THEN status := NumberOverflow
+        ELSE INC(scan.number)
+        END
+      END;
+      IF status = NeedInput THEN
+        b := src[pending.start]; INC(pending.start); DEC(pending.count);
+        status := Consume(scan, b, scratch, line)
+      END
+    END;
+    IF final THEN
+      scan.finalSeen := TRUE;
+      scan.suffixStart := pending.start; scan.suffixCount := pending.count;
+      IF status = NeedInput THEN status := Finish(scan, scratch, line) END
+    END
+  END;
+  RETURN status
+END Next;
+END IO.Lines.

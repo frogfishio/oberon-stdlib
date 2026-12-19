@@ -1,0 +1,67 @@
+MODULE Binary;
+IMPORT Bytes, SYSTEM;
+
+PROCEDURE ReadU64BE*(src: ARRAY OF BYTE; VAR pos: INTEGER; VAR value: UINT64): BOOLEAN;
+VAR word: INTEGER; ok: BOOLEAN;
+BEGIN
+  ok := ReadWord(src, pos, word, 8, FALSE, FALSE);
+  IF ok THEN value := SYSTEM.VAL(UINT64, word) END
+RETURN ok
+END ReadU64BE;
+
+PROCEDURE TakeU64BE*(src: ARRAY OF BYTE; VAR remaining: Bytes.Range; VAR value: UINT64): INTEGER;
+VAR word: INTEGER; status: INTEGER;
+BEGIN
+  status := TakeWord(src, remaining, word, 8, FALSE, FALSE);
+  IF status = Ready THEN value := SYSTEM.VAL(UINT64, word) END
+RETURN status
+END TakeU64BE;
+
+PROCEDURE WriteU64BE*(VAR dst: ARRAY OF BYTE; VAR pos: INTEGER; value: UINT64): BOOLEAN;
+BEGIN RETURN Store(dst, pos, SYSTEM.VAL(INTEGER, value), 8, FALSE)
+END WriteU64BE;
+
+PROCEDURE ReadU64LE*(src: ARRAY OF BYTE; VAR pos: INTEGER; VAR value: UINT64): BOOLEAN;
+VAR word: INTEGER; ok: BOOLEAN;
+BEGIN
+  ok := ReadWord(src, pos, word, 8, TRUE, FALSE);
+  IF ok THEN value := SYSTEM.VAL(UINT64, word) END
+RETURN ok
+END ReadU64LE;
+
+PROCEDURE TakeU64LE*(src: ARRAY OF BYTE; VAR remaining: Bytes.Range; VAR value: UINT64): INTEGER;
+VAR word: INTEGER; status: INTEGER;
+BEGIN
+  status := TakeWord(src, remaining, word, 8, TRUE, FALSE);
+  IF status = Ready THEN value := SYSTEM.VAL(UINT64, word) END
+RETURN status
+END TakeU64LE;
+
+PROCEDURE WriteU64LE*(VAR dst: ARRAY OF BYTE; VAR pos: INTEGER; value: UINT64): BOOLEAN;
+BEGIN RETURN Store(dst, pos, SYSTEM.VAL(INTEGER, value), 8, TRUE)
+END WriteU64LE;
+
+PROCEDURE ReadI64BE*(src: ARRAY OF BYTE; VAR pos: INTEGER; VAR value: INTEGER): BOOLEAN;
+BEGIN RETURN ReadWord(src, pos, value, 8, FALSE, TRUE)
+END ReadI64BE;
+
+PROCEDURE TakeI64BE*(src: ARRAY OF BYTE; VAR remaining: Bytes.Range; VAR value: INTEGER): INTEGER;
+BEGIN RETURN TakeWord(src, remaining, value, 8, FALSE, TRUE)
+END TakeI64BE;
+
+PROCEDURE WriteI64BE*(VAR dst: ARRAY OF BYTE; VAR pos: INTEGER; value: INTEGER): BOOLEAN;
+BEGIN RETURN Store(dst, pos, value, 8, FALSE)
+END WriteI64BE;
+
+PROCEDURE ReadI64LE*(src: ARRAY OF BYTE; VAR pos: INTEGER; VAR value: INTEGER): BOOLEAN;
+BEGIN RETURN ReadWord(src, pos, value, 8, TRUE, TRUE)
+END ReadI64LE;
+
+PROCEDURE TakeI64LE*(src: ARRAY OF BYTE; VAR remaining: Bytes.Range; VAR value: INTEGER): INTEGER;
+BEGIN RETURN TakeWord(src, remaining, value, 8, TRUE, TRUE)
+END TakeI64LE;
+
+PROCEDURE WriteI64LE*(VAR dst: ARRAY OF BYTE; VAR pos: INTEGER; value: INTEGER): BOOLEAN;
+BEGIN RETURN Store(dst, pos, value, 8, TRUE)
+END WriteI64LE;
+END Binary.

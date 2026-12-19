@@ -1,0 +1,64 @@
+MODULE Host.Directories;
+IMPORT Bytes, Text, U := Text.UTF8;
+TYPE Handle* = RECORD key: INTEGER END;
+
+EXTERN "C" PROCEDURE Make(path: CSTRING): INTEGER ["dir_create"];
+EXTERN "C" PROCEDURE Stat(path: CSTRING): INTEGER ["dir_inspect"];
+EXTERN "C" PROCEDURE Size(): INTEGER ["dir_size"];
+EXTERN "C" PROCEDURE Root(path: CSTRING): INTEGER ["dir_open"];
+EXTERN "C" PROCEDURE Child(key: INTEGER): INTEGER ["dir_child"];
+EXTERN "C" PROCEDURE Advance(key: INTEGER): INTEGER ["dir_next"];
+EXTERN "C" PROCEDURE Octet(key, i: INTEGER): INTEGER ["dir_byte"];
+EXTERN "C" PROCEDURE Classify(key: INTEGER): INTEGER ["dir_kind"];
+EXTERN "C" PROCEDURE Release(key: INTEGER): INTEGER ["dir_close"];
+
+PROCEDURE Separator*(): CHAR;
+BEGIN RETURN "/" END Separator;
+PROCEDURE IsSeparator*(ch: CHAR): BOOLEAN;
+BEGIN RETURN ch = "/" END IsSeparator;
+PROCEDURE Create*(path: STRING): INTEGER;
+BEGIN RETURN Make(path) END Create;
+PROCEDURE Inspect*(path: STRING; VAR kind, size: INTEGER): INTEGER;
+VAR why: INTEGER;
+BEGIN
+  kind := Stat(path); why := 0;
+  IF kind < 0 THEN why := -kind ELSE size := Size() END;
+  RETURN why
+END Inspect;
+
+PROCEDURE Adopt(VAR h: Handle; key: INTEGER): INTEGER;
+VAR why: INTEGER;
+BEGIN
+  why := 0;
+  IF key < 0 THEN why := -key ELSE h.key := key END;
+  RETURN why
+END Adopt;
+PROCEDURE Open*(VAR h: Handle; path: STRING): INTEGER;
+BEGIN RETURN Adopt(h, Root(path)) END Open;
+PROCEDURE OpenChild*(VAR h, parent: Handle): INTEGER;
+BEGIN RETURN Adopt(h, Child(parent.key)) END OpenChild;
+
+PROCEDURE Next*(VAR h: Handle; VAR name: STRING; VAR ended: BOOLEAN): INTEGER;
+VAR buf: ARRAY 4096 OF BYTE; part: Bytes.Range; n, i, at, why: INTEGER;
+BEGIN
+  n := Advance(h.key); ended := n = 0; why := 0;
+  IF n < 0 THEN why := -n
+  ELSIF n > LEN(buf) THEN why := 11
+  ELSIF n > 0 THEN
+    FOR i := 0 TO n - 1 DO buf[i] := Octet(h.key, i) END;
+    part.start := 0; part.count := n;
+    IF Text.DecodeField(buf, part, name, at) # U.Ok THEN why := 11 END
+  END;
+  RETURN why
+END Next;
+PROCEDURE Kind*(VAR h: Handle; VAR kind: INTEGER): INTEGER;
+VAR why: INTEGER;
+BEGIN
+  kind := Classify(h.key); why := 0;
+  IF kind < 0 THEN why := -kind END;
+  RETURN why
+END Kind;
+PROCEDURE Close*(VAR h: Handle): INTEGER;
+VAR why: INTEGER;
+BEGIN why := Release(h.key); h.key := 0; RETURN why END Close;
+END Host.Directories.

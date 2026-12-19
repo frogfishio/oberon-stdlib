@@ -1,0 +1,96 @@
+MODULE Binary;
+IMPORT Bytes, SYSTEM;
+
+CONST Overflow* = 3; NonCanonical* = 4;
+
+(* INTEGER carries raw bits here. Mask off sign extension after ASR. *)
+PROCEDURE DropGroup(word: INTEGER): INTEGER;
+BEGIN RETURN ORD(BITS(ASR(word, 7)) * {0..56})
+END DropGroup;
+
+PROCEDURE ZigZag(value: INTEGER): INTEGER;
+BEGIN RETURN ORD(BITS(LSL(value, 1)) / BITS(ASR(value, 63)))
+END ZigZag;
+
+PROCEDURE EncodedSize(word: INTEGER): INTEGER;
+VAR size: INTEGER;
+BEGIN
+  size := 1;
+  WHILE (word < 0) OR (word >= 128) DO word := DropGroup(word); INC(size) END
+RETURN size
+END EncodedSize;
+
+PROCEDURE VarU64Size*(value: UINT64): INTEGER;
+BEGIN RETURN EncodedSize(SYSTEM.VAL(INTEGER, value))
+END VarU64Size;
+
+PROCEDURE VarI64Size*(value: INTEGER): INTEGER;
+BEGIN RETURN EncodedSize(ZigZag(value))
+END VarI64Size;
+
+PROCEDURE WriteGroups(VAR dst: ARRAY OF BYTE; VAR pos: INTEGER; word: INTEGER): BOOLEAN;
+VAR size, i: INTEGER; ok: BOOLEAN;
+BEGIN
+  size := EncodedSize(word);
+  ok := Bytes.ValidRange(LEN(dst), pos, size);
+  IF ok THEN
+    FOR i := 1 TO size - 1 DO
+      dst[pos] := 128 + word MOD 128;
+      INC(pos); word := DropGroup(word)
+    END;
+    dst[pos] := word; INC(pos)
+  END
+RETURN ok
+END WriteGroups;
+
+PROCEDURE WriteVarU64*(VAR dst: ARRAY OF BYTE; VAR pos: INTEGER; value: UINT64): BOOLEAN;
+BEGIN RETURN WriteGroups(dst, pos, SYSTEM.VAL(INTEGER, value))
+END WriteVarU64;
+
+PROCEDURE WriteVarI64*(VAR dst: ARRAY OF BYTE; VAR pos: INTEGER; value: INTEGER): BOOLEAN;
+BEGIN RETURN WriteGroups(dst, pos, ZigZag(value))
+END WriteVarI64;
+
+(* The tenth byte has room for one bit only. An unterminated tenth
+   byte is already invalid. Do not inspect an eleventh byte. *)
+PROCEDURE TakeGroups(src: ARRAY OF BYTE; VAR remaining: Bytes.Range; VAR word: INTEGER): INTEGER;
+VAR status, n, octet, bits: INTEGER;
+BEGIN
+  IF ~Bytes.ValidRange(LEN(src), remaining.start, remaining.count) THEN status := InvalidRange
+  ELSE
+    status := NeedMore;
+    WHILE (status = NeedMore) & (n < remaining.count) DO
+      octet := src[remaining.start + n];
+      IF (n = 9) & (octet > 1) THEN status := Overflow
+      ELSIF (n > 0) & (octet = 0) THEN status := NonCanonical
+      ELSE
+        bits := ORD(BITS(bits) + BITS(LSL(octet MOD 128, n * 7)));
+        INC(n);
+        IF octet < 128 THEN
+          word := bits; INC(remaining.start, n); DEC(remaining.count, n); status := Ready
+        END
+      END
+    END
+  END
+RETURN status
+END TakeGroups;
+
+PROCEDURE TakeVarU64*(src: ARRAY OF BYTE; VAR remaining: Bytes.Range; VAR value: UINT64): INTEGER;
+VAR word, status: INTEGER;
+BEGIN
+  status := TakeGroups(src, remaining, word);
+  IF status = Ready THEN value := SYSTEM.VAL(UINT64, word) END
+RETURN status
+END TakeVarU64;
+
+PROCEDURE TakeVarI64*(src: ARRAY OF BYTE; VAR remaining: Bytes.Range; VAR value: INTEGER): INTEGER;
+VAR word, status, half: INTEGER;
+BEGIN
+  status := TakeGroups(src, remaining, word);
+  IF status = Ready THEN
+    half := ORD(BITS(ASR(word, 1)) * {0..62});
+    IF ODD(word) THEN value := -half - 1 ELSE value := half END
+  END
+RETURN status
+END TakeVarI64;
+END Binary.

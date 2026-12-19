@@ -1,0 +1,116 @@
+MODULE IO.Directories;
+IMPORT IO, H := Host.Directories;
+
+(* Only live registrations hold pointers. Copies share the same pending
+   descent and stack, and a closed identity is never handed out again. *)
+TYPE Frame = POINTER TO Level;
+     Level = RECORD handle: H.Handle; parent: Frame; savedLength, savedBytes: INTEGER END;
+     Owner = POINTER TO State;
+     State = RECORD
+       id, depth, bytes, remaining, terminal, cause: INTEGER;
+       limits: Limits;
+       busy, bounded: BOOLEAN;
+       prefix, pending: STRING;
+       top: Frame;
+       next: Owner
+     END;
+VAR head: Owner; last: INTEGER;
+
+PROCEDURE Find(c: Cursor): Owner;
+VAR p: Owner;
+BEGIN
+  p := head;
+  WHILE (p # NIL) & (p.id # c.id) DO p := p.next END;
+  RETURN p
+END Find;
+
+PROCEDURE Status*(VAR c: Cursor): INTEGER;
+VAR p: Owner; status: INTEGER;
+BEGIN
+  p := Find(c); status := IO.Closed;
+  IF p # NIL THEN
+    IF p.busy THEN status := IO.Failed ELSE status := p.terminal END
+  ELSIF (c.id = 0) & (c.status = IO.Failed) THEN status := IO.Failed
+  END;
+  RETURN status
+END Status;
+
+PROCEDURE Reason*(VAR c: Cursor): INTEGER;
+VAR p: Owner; why: INTEGER;
+BEGIN
+  p := Find(c); why := Inactive;
+  IF p # NIL THEN
+    IF p.busy THEN why := Busy ELSE why := p.cause END
+  ELSIF (c.id = 0) & ((c.status = IO.Closed) OR (c.status = IO.Failed)) THEN why := c.reason
+  END;
+  RETURN why
+END Reason;
+
+PROCEDURE Acquire(VAR c: Cursor; root: STRING; limits: Limits; bounded: BOOLEAN): INTEGER;
+VAR p: Owner; f: Frame; status: INTEGER;
+BEGIN
+  p := Find(c); status := IO.Failed;
+  IF p # NIL THEN p.busy := TRUE
+  ELSE
+    c.id := 0; c.status := IO.Failed;
+    IF (limits.maxDepth < 1) OR (limits.maxEntries < 0) OR (limits.maxPathBytes < 0) THEN
+      c.reason := InvalidLimit
+    ELSIF ~Valid(root, FALSE) THEN c.reason := InvalidPath
+    ELSIF last = Maximum THEN c.reason := TooLarge
+    ELSE
+      NEW(f);
+      IF f # NIL THEN NEW(p) END;
+      IF p = NIL THEN c.reason := NoMemory ELSE c.reason := H.Open(f.handle, root) END;
+      IF c.reason # None THEN FREE(p); FREE(f)
+      ELSE
+        INC(last); p.id := last; c.id := last; p.depth := 1; p.top := f;
+        p.limits := limits; p.bounded := bounded; p.remaining := limits.maxEntries;
+        p.next := head; head := p; status := IO.Ok
+      END
+    END
+  END;
+  RETURN status
+END Acquire;
+
+PROCEDURE Open*(VAR c: Cursor; root: STRING): INTEGER;
+VAR limits: Limits;
+BEGIN
+  limits.maxDepth := 1; limits.maxEntries := Maximum; limits.maxPathBytes := Maximum;
+  RETURN Acquire(c, root, limits, FALSE)
+END Open;
+
+PROCEDURE Walk*(VAR c: Cursor; root: STRING; limits: Limits): INTEGER;
+BEGIN RETURN Acquire(c, root, limits, TRUE) END Walk;
+
+PROCEDURE SkipChildren*(VAR c: Cursor);
+VAR p: Owner;
+BEGIN
+  p := Find(c);
+  IF p # NIL THEN p.pending := "" END
+END SkipChildren;
+
+PROCEDURE Release(p: Owner): INTEGER;
+VAR f: Frame; why: INTEGER;
+BEGIN
+  f := p.top; p.top := f.parent; why := H.Close(f.handle); FREE(f);
+  RETURN why
+END Release;
+
+PROCEDURE Close*(VAR c: Cursor): INTEGER;
+VAR p, prev: Owner; why, status: INTEGER;
+BEGIN
+  p := head; prev := NIL;
+  WHILE (p # NIL) & (p.id # c.id) DO prev := p; p := p.next END;
+  c.id := 0; c.status := IO.Closed; c.reason := Inactive; status := IO.Closed;
+  IF p # NIL THEN
+    IF prev = NIL THEN head := p.next ELSE prev.next := p.next END;
+    c.reason := None;
+    WHILE p.top # NIL DO
+      why := Release(p);
+      IF c.reason = None THEN c.reason := why END
+    END;
+    FREE(p); status := Result(c.reason)
+  END;
+  RETURN status
+END Close;
+END IO.Directories.

@@ -1,0 +1,184 @@
+MODULE Path;
+CONST Whole = 0; Parent = 1; Last = 2; Ext = 3;
+TYPE List = POINTER TO Node;
+     Node = RECORD name: STRING; next: List END;
+
+PROCEDURE Push(VAR head: List; name: STRING): INTEGER;
+VAR p: List; status: INTEGER;
+BEGIN
+  NEW(p);
+  IF p = NIL THEN status := NoMemory
+  ELSE p.name := name; p.next := head; head := p; status := Ok
+  END;
+  RETURN status
+END Push;
+
+PROCEDURE Pop(VAR head: List);
+VAR p: List;
+BEGIN
+  p := head; head := p.next; FREE(p)
+END Pop;
+
+PROCEDURE Clear(VAR head: List);
+BEGIN
+  WHILE head # NIL DO Pop(head) END
+END Clear;
+
+PROCEDURE Reverse(VAR head: List);
+VAR p, rest: List;
+BEGIN
+  p := NIL;
+  WHILE head # NIL DO
+    rest := head.next; head.next := p; p := head; head := rest
+  END;
+  head := p
+END Reverse;
+
+(* Stack top is the last surviving component. Join continues on the same
+   stack so an initial parent in the child can remove a base component. *)
+PROCEDURE Scan(flavor, kind: INTEGER; s: STRING; start: INTEGER; VAR head: List): INTEGER;
+VAR i, end, status: INTEGER; name: STRING;
+BEGIN
+  i := start; status := Ok;
+  WHILE (status = Ok) & (i < LEN(s)) DO
+    IF Separator(flavor, s[i]) THEN INC(i)
+    ELSE
+      end := ComponentEnd(flavor, s, i);
+      name := Part(s, i, end); i := end;
+      IF name = ".." THEN
+        IF (head # NIL) & (head.name # "..") THEN Pop(head)
+        ELSIF (kind = Plain) OR (kind = DriveRelative) THEN status := Push(head, name)
+        END
+      ELSIF name # "." THEN status := Push(head, name)
+      END
+    END
+  END;
+  RETURN status
+END Scan;
+
+PROCEDURE Add(VAR text: STRING; piece: STRING; VAR status: INTEGER);
+BEGIN
+  IF status = Ok THEN
+    IF LEN(piece) > MaxLength - LEN(text) THEN status := TooLarge
+    ELSE text := Take(text) + piece
+    END
+  END
+END Add;
+
+(* Consume a forward list even on size failure. Only publish a complete value. *)
+PROCEDURE Render(flavor: INTEGER; r: Root; VAR head: List; VAR result: STRING): INTEGER;
+VAR text, sep: STRING; status: INTEGER;
+BEGIN
+  status := Ok; sep := Slash(flavor);
+  Add(text, r.anchor, status);
+  IF (head = NIL) & ((r.kind = Plain) OR (r.kind = DriveRelative)) THEN
+    Add(text, ".", status)
+  END;
+  WHILE head # NIL DO
+    Add(text, head.name, status); Pop(head);
+    IF head # NIL THEN Add(text, sep, status) END
+  END;
+  IF status = Ok THEN result := text END;
+  RETURN status
+END Render;
+
+PROCEDURE Suffix(s: STRING): STRING;
+VAR i, dot: INTEGER; seen: BOOLEAN; value: STRING;
+BEGIN
+  seen := FALSE; dot := -1;
+  FOR i := 0 TO LEN(s) - 1 DO
+    IF ORD(s[i]) # 46 THEN seen := TRUE
+    ELSIF seen THEN dot := i
+    END
+  END;
+  IF (dot >= 0) & (dot < LEN(s) - 1) THEN value := Part(s, dot, LEN(s)) END;
+  RETURN value
+END Suffix;
+
+
+PROCEDURE Inspect(flavor: INTEGER; path: STRING; op: INTEGER; VAR result: STRING): INTEGER;
+VAR r: Root; head: List; status: INTEGER; name: STRING;
+BEGIN
+  status := Parse(flavor, path, r);
+  IF status = Ok THEN
+    status := Scan(flavor, r.kind, path, r.start, head);
+    IF status # Ok THEN Clear(head)
+    ELSIF (op = Last) OR (op = Ext) THEN
+      IF head # NIL THEN name := head.name ELSIF r.kind = Plain THEN name := "." END;
+      Clear(head);
+      IF op = Ext THEN name := Suffix(name) END;
+      IF LEN(name) > MaxLength THEN status := TooLarge ELSE result := name END
+    ELSE
+      IF (op = Parent) & (head # NIL) THEN Pop(head) END;
+      Reverse(head); status := Render(flavor, r, head, result)
+    END
+  END;
+  RETURN status
+END Inspect;
+
+PROCEDURE Clean*(flavor: INTEGER; path: STRING; VAR result: STRING): INTEGER;
+BEGIN RETURN Inspect(flavor, path, Whole, result) END Clean;
+
+PROCEDURE Dir*(flavor: INTEGER; path: STRING; VAR result: STRING): INTEGER;
+BEGIN RETURN Inspect(flavor, path, Parent, result) END Dir;
+
+PROCEDURE Base*(flavor: INTEGER; path: STRING; VAR result: STRING): INTEGER;
+BEGIN RETURN Inspect(flavor, path, Last, result) END Base;
+
+PROCEDURE Extension*(flavor: INTEGER; path: STRING; VAR result: STRING): INTEGER;
+BEGIN RETURN Inspect(flavor, path, Ext, result) END Extension;
+
+PROCEDURE Join*(flavor: INTEGER; base, child: STRING; VAR result: STRING): INTEGER;
+VAR a, b: Root; status: INTEGER; head: List;
+BEGIN
+  status := Parse(flavor, base, a);
+  IF status = Ok THEN status := Parse(flavor, child, b) END;
+  IF status = Ok THEN
+    IF b.kind # Plain THEN status := AnchoredChild
+    ELSE
+      status := Scan(flavor, a.kind, base, a.start, head);
+      IF status = Ok THEN status := Scan(flavor, a.kind, child, 0, head) END;
+      IF status # Ok THEN Clear(head)
+      ELSE Reverse(head); status := Render(flavor, a, head, result)
+      END
+    END
+  END;
+  RETURN status
+END Join;
+
+PROCEDURE Qualified(kind: INTEGER): BOOLEAN;
+BEGIN
+  RETURN (kind = PosixRoot) OR (kind = PosixDoubleRoot) OR
+         (kind = DriveRoot) OR (kind = ShareRoot)
+END Qualified;
+
+PROCEDURE Relative*(flavor: INTEGER; fromDir, target: STRING; VAR result: STRING): INTEGER;
+VAR a, b, plain: Root; left, right: List; status: INTEGER;
+BEGIN
+  status := Parse(flavor, fromDir, a);
+  IF status = Ok THEN status := Parse(flavor, target, b) END;
+  IF status = Ok THEN
+    IF ~Qualified(a.kind) OR ~Qualified(b.kind) THEN status := NotQualified
+    ELSIF a.anchor # b.anchor THEN status := DifferentRoot
+    ELSE
+      status := Scan(flavor, a.kind, fromDir, a.start, left);
+      IF status = Ok THEN status := Scan(flavor, b.kind, target, b.start, right) END;
+      IF status = Ok THEN
+        Reverse(left); Reverse(right);
+        WHILE (left # NIL) & (right # NIL) & (left.name = right.name) DO
+          Pop(left); Pop(right)
+        END;
+        WHILE (status = Ok) & (left # NIL) DO
+          Pop(left); status := Push(right, "..")
+        END
+      END;
+      IF status # Ok THEN Clear(left); Clear(right)
+      ELSE
+        plain.kind := Plain; plain.anchor := "";
+        status := Render(flavor, plain, right, result)
+      END
+    END
+  END;
+  RETURN status
+END Relative;
+END Path.

@@ -1,0 +1,419 @@
+;; Process.Children acceptance gate: the independent model of launch
+;; validation, timeouts and outcomes, then the native client of
+;; oberon-ecosystem/specifications/PROCESS-CHILDREN-TESTS.md (PX01-PX20),
+;; driven over its barrier protocol while the harness reads Linux /proc.
+;;
+;; The client (src/Main.ob, built with the hosted heap and --heap-stats) is
+;; its own helper: it launches "child", a copy of itself in the working
+;; directory. Run as `parent`, it writes one tag octet to standard output at
+;; each barrier and waits for one octet on standard input; the harness
+;; inspects the process tree and then releases it:
+;;
+;;   A (65)  before the launch failures: the parent's descriptors, no children
+;;   F (70)  after them (PX07): the same descriptors, no child or zombie
+;;   I (73)  twice, written by the `inspect` helper itself: its exact argv
+;;           (PX03, PX04), its environment, empty then exactly A=1, B=x=y, C=
+;;           (PX15), and its descriptors, exactly 0, 1 and 2 (PX17)
+;;   Z (90)  the `exit 7` helper is a zombie of the parent, its only child (PX12)
+;;   D (68)  the end: the parent has no children (PX19)
+;;
+;; The client asserts every status, outcome and timing itself (PX01-PX16), so
+;; it must exit 0, its standard output must be exactly the tags (the flood
+;; helper's Discard: PX16) and every heap line must say live_records=0. Run
+;; as `ignored`, with SIGCHLD inherited as ignored (PX18), it collects a child
+;; as Unknown -1 and ends with D. A `--heap none` build of the same client is
+;; refused with the NeedsHeap diagnostic (PX20).
+;;
+;; /proc is read with the file effects, which every host admits. SIGCHLD is
+;; ignored for the `ignored` run by /usr/bin/env --ignore-signal=CHLD (GNU
+;; coreutils 8.31 or later), which sets the disposition and execs the client,
+;; as check.py's preexec would; the harness confirms the disposition in /proc.
+;;
+;;   models stdlib: P     the Process.Children model; reads only
+;;   native stdlib: P scratch: S gritpack: G [compiler: C]
+;;                        the model, every import bound, and, given C, the
+;;                        native client with both runs and the refused build
+module Oberon::ProcessCheck.
+
+use Oberon::Suite.
+use Std::Programs.
+use Std::TextUtilities.
+
+;; --- the model -----------------------------------------------------------------------------
+;;
+;; Process.Children statuses; the host returns these values directly.
+
+struct Statuses {
+  ok: i32, missing: i32, pending: i32, invalid: i32, busy: i32, inactive: i32, failed: i32,
+  denied: i32, unexecutable: i32, tooLarge: i32, exhausted: i32, unsupported: i32
+}.
+
+statuses base: i32 -> Statuses [
+  ret Statuses { ok: base, missing: base + 1, pending: base + 2, invalid: base + 3, busy: base + 4,
+    inactive: base + 5, failed: base + 6, denied: base + 7, unexecutable: base + 8,
+    tooLarge: base + 9, exhausted: base + 10, unsupported: base + 11 }.
+].
+
+;; Outcome kinds. Streams are inherited (0) or discarded (1).
+struct Kinds { none: i32, exited: i32, signalled: i32, unknown: i32 }.
+kinds base: i32 -> Kinds [ ret Kinds { none: base, exited: base + 1, signalled: base + 2, unknown: base + 3 }. ].
+
+;; The longest wait, 2^31 - 1 milliseconds.
+maxWait base: i64 -> i64 [ ret (base * (2147483647 as: i64)). ].
+
+;; An environment name: not empty, no NUL, no `=`.
+validName name: Text -> bool [
+  ret ((name isEmpty) not) & ((name contains: "\0") not) & ((name contains: "=") not).
+].
+
+;; A launch rejected before host access gives `invalid`; otherwise `ok`.
+;; Only the first `count` arguments and `envCount` entries are read.
+validate program: Text args: List[Text] count: i32 env: List[Text] envCount: i32 streams: List[i32] -> i32 [
+  s := statuses base: 0.
+  ((program isEmpty) | (program contains: "\0")) ifTrue: [ ret (s invalid) ].
+  (((count >= 0) & (count <= (args count))) & ((envCount >= 0) & (envCount <= (env count))))
+    ifFalse: [ ret (s invalid) ].
+  i := 0.
+  [ i < count ] whileTrue: [
+    ((args at: i) contains: "\0") ifTrue: [ ret (s invalid) ].
+    i := i + 1.
+  ].
+  seen := List empty: Text.
+  i := 0.
+  [ i < envCount ] whileTrue: [
+    entry := env at: i.
+    ;; name, "=", value: the first "=" separates them.
+    parts := entry splitOn: "=".
+    ((parts count) < 2) ifTrue: [ ret (s invalid) ].
+    name := parts at: 0.
+    value := TextUtilities::slice text: entry from: (name size) + 1 to: (entry size).
+    (((validName name: name) not) | (value contains: "\0") | (seen includes: name)) ifTrue: [ ret (s invalid) ].
+    seen := seen push: name.
+    i := i + 1.
+  ].
+  ((streams reject: [ :d | (d = 0) | (d = 1) ]) isEmpty) ifFalse: [ ret (s invalid) ].
+  ret (s ok).
+].
+
+launch program: Text args: List[Text] count: i32 -> i32 [
+  ret validate program: program args: args count: count env: (List empty: Text) envCount: 0
+    streams: #( 0, 0, 0 ).
+].
+
+launch environment: List[Text] -> i32 [
+  ret validate program: "/bin/true" args: (List empty: Text) count: 0 env: environment
+    envCount: (environment count) streams: #( 0, 0, 0 ).
+].
+
+validTimeout ms: i64 -> bool [ ret (ms >= 0) & (ms <= (maxWait base: 1)). ].
+
+;; A subprocess return code: none yet, an exit status, or a negated signal.
+struct Outcome { kind: i32, value: i32 }.
+
+outcome returncode: Option[i32] -> Outcome [
+  k := kinds base: 0.
+  code := returncode ifSome: [ :c | c ] ifNone: [ ret Outcome { kind: (k none), value: 0 - 1 } ].
+  (code >= 0) ifTrue: [ ret Outcome { kind: (k exited), value: code } ].
+  ret Outcome { kind: (k signalled), value: 0 - code }.
+].
+
+;; Linux keeps the low eight bits of a normal exit status: value AND 0FFH,
+;; as the floor remainder by 256.
+linuxExit value: i32 -> i32 [
+  r := value - ((value / 256) * 256).
+  ret (r < 0) ifTrue: [ r + 256 ] ifFalse: [ r ].
+].
+
+expect that: bool case: Text -> Result[i32] [
+  ret Suite::require that: that else: ("Process.Children model: " append: case).
+].
+
+checkModel stdlib: Path -> Result[Text] [
+  s := statuses base: 0.
+  k := kinds base: 0.
+  none := List empty: Text.
+  try expect that: ((launch program: "/bin/true" args: none count: 0) = (s ok)) case: "plain launch".
+  try expect that: ((launch program: "" args: none count: 0) = (s invalid)) case: "empty program".
+  try expect that: ((launch program: "/bin/\0true" args: none count: 0) = (s invalid)) case: "NUL in program".
+  try expect that: ((launch program: "/bin/true" args: #( "a", "b\0" ) count: 2) = (s invalid)) case: "NUL in argument".
+  ;; Beyond count is not read.
+  try expect that: ((launch program: "/bin/true" args: #( "a", "b\0" ) count: 1) = (s ok)) case: "NUL beyond count".
+  try expect that: ((launch program: "/bin/true" args: #( "a" ) count: 2) = (s invalid)) case: "count past arguments".
+  try expect that: ((launch program: "/bin/true" args: #( "a" ) count: 0 - 1) = (s invalid)) case: "negative count".
+  try expect that: ((launch environment: #( "A=1", "B=x=y", "C=" )) = (s ok)) case: "valid environment".
+  #( "=x", "A", "A=1|A=2", "B\0=1", "B=\0" ) forEach: [ :bad |
+    try expect that: ((launch environment: (bad splitOn: "|")) = (s invalid)) case: ("environment " append: bad).
+  ].
+  try expect that: ((validate program: "/bin/true" args: none count: 0 env: none envCount: 0
+    streams: #( 0, 1, 2 )) = (s invalid)) case: "stream disposition 2".
+  limits := List empty: i64.
+  zero := 0 as: i64.
+  limits := (((limits push: (zero - 1)) push: zero) push: (maxWait base: 1)) push: (maxWait base: 1) + 1.
+  timeouts := limits collect: [ :t | validTimeout ms: t ].
+  try expect that: (timeouts = #( false, true, true, false )) case: "timeout bounds".
+  exited := outcome returncode: Some { v: 0 }.
+  signalled := outcome returncode: Some { v: 0 - 9 }.
+  try expect that: (((exited kind) = (k exited)) & ((exited value) = 0)
+    & ((signalled kind) = (k signalled)) & ((signalled value) = 9)) case: "outcomes".
+  exits := #( 0, 1, 2, 42, 255, 256, 257 ) collect: [ :v | linuxExit value: v ].
+  try expect that: (exits = #( 0, 1, 2, 42, 255, 0, 1 )) case: "Linux exit statuses".
+  all := List empty: i32.
+  all := ((((((all push: (s ok)) push: (s missing)) push: (s pending)) push: (s invalid)) push: (s busy))
+    push: (s inactive)) push: (s failed).
+  all := ((((all push: (s denied)) push: (s unexecutable)) push: (s tooLarge)) push: (s exhausted))
+    push: (s unsupported).
+  try expect that: (((all distinct) count) = 12) case: "twelve distinct statuses".
+  ret Ok { v: "Process.Children oracle checks passed" }.
+].
+
+;; --- the native client ------------------------------------------------------------------
+
+;; The tags Main.ob writes at its barriers.
+tag code: i32 -> Text [ ret ((Octets fromU8: code) utf8Lossy). ].
+
+;; A running client and its process ID.
+struct Client { program: RunningProgram, pid: Text, said: i32 }.
+
+;; Start the client as `args` in the workspace, with an empty environment.
+launch workspace: Suite::Workspace program: Path args: List[Text] -> Result[Client] [
+  p := startProgram program: program args: args directory: (workspace root)
+    stdoutLimit: 1MiB stderrLimit: 4MiB environment: (List empty: ProgramVariable).
+  state := programState program: p.
+  pid := (state pid) ifSome: [ :n | n ]
+    ifNone: [ ret Fail { err: (Suite::problem why: ("the client did not start: " append: (state message))) } ].
+  ret Ok { v: Client { program: p, pid: (Text from: pid), said: 0 } }.
+].
+
+;; Wait for the next barrier, `code`: the output so far must be exactly
+;; `expected` (every tag before it, and nothing else).
+barrier client: Client code: i32 expected: Text -> Result[Client] [
+  out := (awaitOutput program: (client program) text: (tag code: code) timeout: 60s after: (client said))
+    ifOk: [ :b | b ]
+    ifFail: [ :e | ret Fail { err: (Suite::problem why: ((("no barrier " append: (Text from: code)) append: ": ")
+      append: (e message))) } ].
+  try Suite::require that: (out = (Octets fromUtf8: expected))
+    else: ((("at barrier " append: (Text from: code)) append: " the client said ") append: (out utf8Lossy)).
+  ret Ok { v: Client { program: (client program), pid: (client pid), said: (out count) } }.
+].
+
+;; Release the process held at a barrier.
+release client: Client -> void [ sendTo program: (client program) content: (Octets fromUtf8: "+"). ].
+
+;; Hold for about 20 ms: the client is held, so it says nothing meanwhile.
+hold client: Client -> Result[i32] [
+  (awaitOutput program: (client program) text: "+" timeout: 20ms after: (client said))
+    ifOk: [ :b | ret Fail { err: (Suite::problem why: ("the held client said " append: (b utf8Lossy))) } ]
+    ifFail: [ :e |
+      ((e kind) = #TimedOut) ifFalse: [ ret Fail { err: (Suite::problem why: ("the held client: " append: (e message))) } ] ].
+  ret Ok { v: 0 }.
+].
+
+proc pid: Text file: Text -> Result[Octets] [
+  read := try readFileOctets root: "/proc"#path relativePath: ((pid append: "/") append: file) maxBytes: 1MiB.
+  ret Ok { v: (read content) }.
+].
+
+;; The process IDs of a process's children (PX19's /proc/<pid>/task/<pid>/children).
+children pid: Text -> Result[List[Text]] [
+  listed := try proc pid: pid file: (("task/" append: pid) append: "/children").
+  ret Ok { v: (("\s+"#regex split: ((listed utf8Lossy) trimmed)) reject: [ :w | (w isEmpty) ]) }.
+].
+
+noChildren pid: Text where: Text -> Result[i32] [
+  found := try children pid: pid.
+  ret Suite::require that: (found isEmpty) else: (((where append: ": the parent still has children ") append: (found join: " "))).
+].
+
+onlyChild pid: Text where: Text -> Result[Text] [
+  found := try children pid: pid.
+  try Suite::require that: ((found count) = 1)
+    else: ((where append: ": the parent's children are ") append: (found join: " ")).
+  ret Ok { v: (found at: 0) }.
+].
+
+;; The names in /proc/<pid>/fd, sorted by name.
+descriptors pid: Text -> Result[List[Text]] [
+  dir := try Path parse: (("/proc/" append: pid) append: "/fd").
+  ret Ok { v: ((listDirectory path: dir maxEntries: 100000) collect: [ :d | (d name) ]) }.
+].
+
+;; The state letter of /proc/<pid>/stat, after the command's closing parenthesis.
+stateOf pid: Text -> Result[Text] [
+  statOctets := try proc pid: pid file: "stat".
+  stat := (statOctets utf8Lossy).
+  after := stat splitOn: ") ".
+  ret Ok { v: ((((after at: (after count) - 1) trimmed) splitOn: " ") at: 0) }.
+].
+
+;; Whether SIGCHLD (17) is ignored, from the SigIgn mask of /proc/<pid>/status.
+ignoresChild pid: Text -> Result[bool] [
+  statusOctets := try proc pid: pid file: "status".
+  status := (statusOctets utf8Lossy).
+  masks := ((status lines) select: [ :l | l startsWith: "SigIgn:" ]) collect: [ :l | (((l splitOn: ":") at: 1) trimmed) ].
+  try Suite::require that: ((masks count) = 1) else: "no SigIgn line in /proc status".
+  mask := masks at: 0.
+  try Suite::require that: ((mask size) = 16) else: ("SigIgn is not 16 hex digits: " append: mask).
+  ;; Signal 17 is bit 16: the low bit of the fifth hex digit from the right.
+  digit := TextUtilities::slice text: mask from: 11 to: 12.
+  ret Ok { v: ("13579bdfBDF" contains: digit) }.
+].
+
+;; argv as /proc/<pid>/cmdline holds it: each argument, then NUL.
+cmdline args: List[Text] -> Octets [ ret Octets fromUtf8: (args inject: "" into: [ :all :a | (all append: a) append: "\0" ]). ].
+
+;; At I: the inspect helper is the parent's only child, with exactly this argv
+;; and environment and exactly descriptors 0, 1 and 2.
+inspect client: Client environment: List[Text] where: Text -> Result[i32] [
+  child := try onlyChild pid: (client pid) where: where.
+  argv := try proc pid: child file: "cmdline".
+  want := cmdline args: #( "child", "inspect", "", " ", "café 🙂", "--", "-x", "a b", "$HOME", "*", "'q'" ).
+  try Suite::require that: (argv = want) else: ((where append: ": argv ") append: (argv hex)).
+  env := try proc pid: child file: "environ".
+  wanted := (environment isEmpty) ifTrue: [ Octets fromUtf8: "" ] ifFalse: [ cmdline args: environment ].
+  try Suite::require that: (env = wanted) else: ((where append: ": environment ") append: (env hex)).
+  fds := try descriptors pid: child.
+  try Suite::require that: (fds = #( "0", "1", "2" )) else: ((where append: ": descriptors ") append: (fds join: " ")).
+  ret Ok { v: 0 }.
+].
+
+;; At Z: the only child is the `exit 7` helper, which becomes a zombie that the
+;; parent has not collected.
+zombie client: Client -> Result[i32] [
+  child := try onlyChild pid: (client pid) where: "Z".
+  state := try stateOf pid: child.
+  tries := 0.
+  [ (state != "Z") & (tries < 500) ] whileTrue: [
+    try hold client: client.
+    state := try stateOf pid: child.
+    tries := tries + 1.
+  ].
+  ret Suite::require that: (state = "Z") else: ("Z: the exit 7 helper is not a zombie but " append: state).
+].
+
+;; The client ended: exit 0, standard output exactly `said`, and no live record
+;; in any heap line (the parent's and its inheriting helpers').
+ended client: Client said: Text what: Text -> Result[i32] [
+  sendTo program: (client program) content: (Octets fromUtf8: "") last: true.
+  o := finishProgram program: (client program) timeout: 60s.
+  try Suite::require that: (((Suite::exitOf o: o) = 0) & ((o stdout) = (Octets fromUtf8: said)))
+    else: ((what append: " failed: ") append: (Suite::said o: o)).
+  try Suite::require that: (Suite::clean stderr: ((o stderr) utf8Lossy))
+    else: ((what append: " leaked records: ") append: ((o stderr) utf8Lossy)).
+  ret Ok { v: 0 }.
+].
+
+;; `parent`: PX01-PX17 and PX19.
+parent workspace: Suite::Workspace program: Path -> Result[Text] [
+  c := try launch workspace: workspace program: program args: #( "parent" ).
+  c := try barrier client: c code: 65 expected: "A".
+  sigchld := try ignoresChild pid: (c pid).
+  try Suite::require that: (sigchld not) else: "the parent was started with SIGCHLD ignored".
+  try noChildren pid: (c pid) where: "A".
+  before := try descriptors pid: (c pid).
+  release client: c.
+  c := try barrier client: c code: 70 expected: "AF".
+  try noChildren pid: (c pid) where: "F".
+  after := try descriptors pid: (c pid).
+  try Suite::require that: (after = before)
+    else: ((("F: the launch failures left descriptors " append: (after join: " ")) append: ", not ") append: (before join: " ")).
+  release client: c.
+  c := try barrier client: c code: 73 expected: "AFI".
+  try inspect client: c environment: (List empty: Text) where: "I (Start)".
+  release client: c.
+  c := try barrier client: c code: 73 expected: "AFII".
+  try inspect client: c environment: #( "A=1", "B=x=y", "C=" ) where: "I (StartWith)".
+  release client: c.
+  c := try barrier client: c code: 90 expected: "AFIIZ".
+  try zombie client: c.
+  release client: c.
+  c := try barrier client: c code: 68 expected: "AFIIZD".
+  try noChildren pid: (c pid) where: "D".
+  release client: c.
+  try ended client: c said: "AFIIZD" what: "the parent client".
+  ret Ok { v: "Process.Children parent client passed PX01-PX17 and PX19 at five barriers" }.
+].
+
+;; `ignored`, started by env with SIGCHLD ignored: PX18.
+ignored workspace: Suite::Workspace program: Path -> Result[Text] [
+  c := try launch workspace: workspace program: "/usr/bin/env"#path
+    args: #( "--ignore-signal=CHLD", (Text from: program), "ignored" ).
+  c := try barrier client: c code: 68 expected: "D".
+  sigchld := try ignoresChild pid: (c pid).
+  try Suite::require that: sigchld else: "env did not start the client with SIGCHLD ignored".
+  try noChildren pid: (c pid) where: "D (ignored)".
+  release client: c.
+  try ended client: c said: "D" what: "the ignored client".
+  ret Ok { v: "Process.Children with SIGCHLD ignored passed PX18: Unknown -1" }.
+].
+
+;; 4 KiB of fixed pseudo-random octets: a SHA-256 chain from a fixed seed.
+noise -> Octets [
+  block := ((Octets fromUtf8: "Process.Children unexecutable fixture") sha256).
+  all := block.
+  [ (all count) < 4096 ] whileTrue: [
+    block := (block sha256).
+    all := all append: block.
+  ].
+  ret all.
+].
+
+;; The client's fixtures, in its working directory: `child` (the client
+;; itself), `denied` (0644), `bad` (0755, random octets, no #! and no ELF
+;; magic) and no `absent`.
+fixtures workspace: Suite::Workspace program: Path -> Result[i32] [
+  try Suite::copy workspace: workspace root: (workspace root) relative: (Suite::leaf path: program) to: "child".
+  try createFileOctets root: (workspace root) relativePath: "denied" content: (Octets fromUtf8: "not a program\n") mode: 420.
+  bytes := noise.
+  head := bytes sliceFrom: 0 to: 4.
+  try Suite::require that: (((head sliceFrom: 0 to: 2) != (Octets fromUtf8: "#!")) & ((head hex) != "7f454c46"))
+    else: "the random fixture has a known format's magic".
+  try createFileOctets root: (workspace root) relativePath: "bad" content: bytes mode: 493.
+  absent := try observePath root: (workspace root) relativePath: "absent".
+  try Suite::require that: ((absent kind) = #Missing) else: "absent is present".
+  ret Ok { v: 0 }.
+].
+
+;; PX20: a client importing only Process.Children, built with --heap none, is
+;; refused with the NeedsHeap diagnostic (a host binding unavailable without a
+;; heap), and nothing is written. It replaces the client's sources.
+heapless workspace: Suite::Workspace -> Result[Text] [
+  package := Suite::suiteName workspace: workspace.
+  try Suite::clearSources workspace: workspace package: package.
+  try Suite::write workspace: workspace relative: (package append: "/src/Main.ob")
+    content: "MODULE Main;\nIMPORT P := Process.Children;\nVAR child: P.Child;\n\nPROCEDURE main*(): INTEGER;\nBEGIN ASSERT(~P.Active(child))\nRETURN 0 END main;\nEND Main.\n".
+  try Suite::refusal workspace: workspace flags: #( "--heap", "none" ) out: "heapless" timeout: 10min
+    diagnostics: #( "is unavailable under --heap=none" ).
+  ret Ok { v: "Process.Children under --heap none passed PX20: refused (NeedsHeap)" }.
+].
+
+clientInside workspace: Suite::Workspace -> Result[Text] [
+  try Suite::addBoth workspace: workspace.
+  graph := try Suite::bindImports workspace: workspace requiring: #( "Main", "Process.Children", "Host.Children" ).
+  try Suite::requireProvider graph: graph provider: "Host.Children" supplied: true.
+  try Suite::requireSources graph: graph files: #( "Process/Children.ob" ).
+  (workspace compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: "passed, without a compiler" } ].
+  program := try Suite::build workspace: workspace flags: #( "--heap-stats" ) out: "client" timeout: 10min.
+  try fixtures workspace: workspace program: program.
+  line := try parent workspace: workspace program: program.
+  report text: line.
+  line := try ignored workspace: workspace program: program.
+  report text: line.
+  line := try heapless workspace: workspace.
+  report text: line.
+  ret Ok { v: "passed" }.
+].
+
+
+;; --- entries ------------------------------------------------------------------------------
+
+export models stdlib: Path -> Result[Text] [
+  line := try checkModel stdlib: stdlib.
+  report text: line.
+  ret Ok { v: "passed" }.
+].
+
+export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
+  try models stdlib: stdlib.
+  w := try Suite::open stdlib: stdlib suite: "process" scratch: scratch gritpack: gritpack compiler: compiler.
+  ret Suite::close workspace: w outcome: (clientInside workspace: w).
+].

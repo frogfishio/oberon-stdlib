@@ -1,0 +1,58 @@
+MODULE Bytes;
+
+CONST Found* = 3; Missing* = 4;
+
+(* Invalid coordinates leave all output arguments untouched. *)
+PROCEDURE CompareRange*(a: ARRAY OF BYTE; left: Range;
+                        b: ARRAY OF BYTE; right: Range; VAR order: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := ValidRange(LEN(a), left.start, left.count)
+        & ValidRange(LEN(b), right.start, right.count);
+  IF ok THEN order := CompareSpans(a, left.start, left.count, b, right.start, right.count) END;
+  RETURN ok
+END CompareRange;
+
+PROCEDURE EqualRange*(a: ARRAY OF BYTE; left: Range;
+                      b: ARRAY OF BYTE; right: Range; VAR same: BOOLEAN): BOOLEAN;
+VAR ok: BOOLEAN; order: INTEGER;
+BEGIN
+  ok := CompareRange(a, left, b, right, order);
+  IF ok THEN same := order = 0 END;
+  RETURN ok
+END EqualRange;
+
+PROCEDURE FindByteRange*(src: ARRAY OF BYTE; part: Range;
+                         value: BYTE; VAR index: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := ValidRange(LEN(src), part.start, part.count);
+  IF ok THEN index := ScanByte(src, part.start, part.count, value) END;
+  RETURN ok
+END FindByteRange;
+
+PROCEDURE FindRange*(src: ARRAY OF BYTE; part: Range;
+                     needle: ARRAY OF BYTE; pattern: Range; VAR index: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := ValidRange(LEN(src), part.start, part.count)
+        & ValidRange(LEN(needle), pattern.start, pattern.count);
+  IF ok THEN index := Locate(src, part.start, part.count, needle, pattern.start, pattern.count) END;
+  RETURN ok
+END FindRange;
+
+(* Split once. Both fields keep the coordinate origin of src. *)
+PROCEDURE CutByte*(src: ARRAY OF BYTE; part: Range; delimiter: BYTE;
+                   VAR left, right: Range): INTEGER;
+VAR index, status: INTEGER;
+BEGIN
+  IF ~FindByteRange(src, part, delimiter, index) THEN status := InvalidRange
+  ELSIF index < 0 THEN status := Missing
+  ELSE
+    left.start := part.start; left.count := index - part.start;
+    right.start := index + 1; right.count := part.count - left.count - 1;
+    status := Found
+  END;
+  RETURN status
+END CutByte;
+END Bytes.

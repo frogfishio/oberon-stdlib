@@ -1,0 +1,77 @@
+MODULE IO.Memory.Lines;
+IMPORT L := IO.Lines, LT := IO.Lines.Text, Bytes, M := Bytes.Managed;
+
+CONST MaxLineBytes* = 4096; ReadSize = 512;
+      Inactive* = 0; Start* = 1; Ready* = 2; TooLong* = 3;
+      InvalidUTF8* = 4; End* = 5; NumberOverflow* = 6;
+
+TYPE Reader* = RECORD
+  source: BYTES;
+  pos, status, number, at: INTEGER;
+  scan: L.Scanner;
+  pending: Bytes.Range;
+  chunk: ARRAY ReadSize OF BYTE;
+  scratch: ARRAY MaxLineBytes OF BYTE
+END;
+
+PROCEDURE Status*(VAR r: Reader): INTEGER;
+BEGIN RETURN r.status END Status;
+
+PROCEDURE Number*(VAR r: Reader): INTEGER;
+BEGIN RETURN r.number END Number;
+
+PROCEDURE ErrorAt*(VAR r: Reader): INTEGER;
+VAR at: INTEGER;
+BEGIN
+  at := -1;
+  IF (r.status = TooLong) OR (r.status = InvalidUTF8) THEN at := r.at END;
+  RETURN at
+END ErrorAt;
+
+PROCEDURE Clear*(VAR r: Reader);
+VAR empty: BYTES;
+BEGIN
+  r.source := empty; r.pos := 0;
+  r.pending.start := 0; r.pending.count := 0;
+  L.Reset(r.scan); r.status := Inactive; r.number := 0; r.at := -1
+END Clear;
+
+PROCEDURE Init*(VAR r: Reader; source: BYTES);
+BEGIN
+  Clear(r); r.source := source; r.status := Start
+END Init;
+
+(* Refill only after the previous chunk has been consumed. pos is the
+   absolute end of the buffered bytes, including any unread suffix. *)
+PROCEDURE Refill(VAR r: Reader);
+VAR part: Bytes.Range; n: INTEGER;
+BEGIN
+  n := LEN(r.source) - r.pos;
+  IF n > ReadSize THEN n := ReadSize END;
+  part.start := r.pos; part.count := n;
+  ASSERT(M.CopyFrom(r.source, part, r.chunk, 0));
+  r.pos := r.pos + n; r.pending.start := 0; r.pending.count := n
+END Refill;
+
+PROCEDURE NextText*(VAR r: Reader; VAR value: STRING): BOOLEAN;
+VAR event: INTEGER; line: L.Line;
+BEGIN
+  IF (r.status # Inactive) & (r.status # End) & (r.status # NumberOverflow) THEN
+    REPEAT
+      IF (r.pending.count = 0) & (r.pos < LEN(r.source)) THEN Refill(r) END;
+      event := LT.NextText(r.scan, r.chunk, r.pending, r.pos = LEN(r.source),
+                           r.scratch, line, value, r.at)
+    UNTIL event # L.NeedInput;
+    IF (event = L.Ready) OR (event = LT.InvalidUTF8) OR (event = L.TooLong) THEN
+      r.number := line.number;
+      IF event = L.Ready THEN r.status := Ready
+      ELSIF event = LT.InvalidUTF8 THEN r.status := InvalidUTF8
+      ELSE r.status := TooLong
+      END
+    ELSIF event = L.End THEN r.status := End
+    ELSE ASSERT(event = L.NumberOverflow); r.status := NumberOverflow
+    END
+  END;
+  RETURN r.status = Ready
+END NextText;
+END IO.Memory.Lines.

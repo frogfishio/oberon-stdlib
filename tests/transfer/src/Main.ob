@@ -1,0 +1,11 @@
+MODULE Main;
+IMPORT V := Vectors, H := Harness, Cases;
+
+(* Heap-free client: generated vectors, then the hand cases. *)
+PROCEDURE main*(): INTEGER;
+BEGIN
+  V.Run; ASSERT(H.ran = V.Count);
+  Cases.Run;
+  RETURN 0
+END main;
+END Main.

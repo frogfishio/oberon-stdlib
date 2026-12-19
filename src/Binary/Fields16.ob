@@ -1,0 +1,42 @@
+MODULE Binary;
+IMPORT Bytes;
+
+PROCEDURE ReadU16LE*(src: ARRAY OF BYTE; VAR pos: INTEGER; VAR value: INTEGER): BOOLEAN;
+BEGIN RETURN ReadWord(src, pos, value, 2, TRUE, FALSE)
+END ReadU16LE;
+
+PROCEDURE TakeU16LE*(src: ARRAY OF BYTE; VAR remaining: Bytes.Range; VAR value: INTEGER): INTEGER;
+BEGIN RETURN TakeWord(src, remaining, value, 2, TRUE, FALSE)
+END TakeU16LE;
+
+PROCEDURE WriteU16LE*(VAR dst: ARRAY OF BYTE; VAR pos: INTEGER; value: INTEGER): BOOLEAN;
+BEGIN
+  RETURN (value >= 0) & (value <= 65535) & Store(dst, pos, value, 2, TRUE)
+END WriteU16LE;
+
+PROCEDURE ReadI16BE*(src: ARRAY OF BYTE; VAR pos: INTEGER; VAR value: INTEGER): BOOLEAN;
+BEGIN RETURN ReadWord(src, pos, value, 2, FALSE, TRUE)
+END ReadI16BE;
+
+PROCEDURE TakeI16BE*(src: ARRAY OF BYTE; VAR remaining: Bytes.Range; VAR value: INTEGER): INTEGER;
+BEGIN RETURN TakeWord(src, remaining, value, 2, FALSE, TRUE)
+END TakeI16BE;
+
+PROCEDURE WriteI16BE*(VAR dst: ARRAY OF BYTE; VAR pos: INTEGER; value: INTEGER): BOOLEAN;
+BEGIN
+  RETURN (value >= -32768) & (value <= 32767) & Store(dst, pos, value, 2, FALSE)
+END WriteI16BE;
+
+PROCEDURE ReadI16LE*(src: ARRAY OF BYTE; VAR pos: INTEGER; VAR value: INTEGER): BOOLEAN;
+BEGIN RETURN ReadWord(src, pos, value, 2, TRUE, TRUE)
+END ReadI16LE;
+
+PROCEDURE TakeI16LE*(src: ARRAY OF BYTE; VAR remaining: Bytes.Range; VAR value: INTEGER): INTEGER;
+BEGIN RETURN TakeWord(src, remaining, value, 2, TRUE, TRUE)
+END TakeI16LE;
+
+PROCEDURE WriteI16LE*(VAR dst: ARRAY OF BYTE; VAR pos: INTEGER; value: INTEGER): BOOLEAN;
+BEGIN
+  RETURN (value >= -32768) & (value <= 32767) & Store(dst, pos, value, 2, TRUE)
+END WriteI16LE;
+END Binary.

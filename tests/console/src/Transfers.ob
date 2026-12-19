@@ -1,0 +1,181 @@
+MODULE Main;
+IMPORT IO, C := IO.Console, T := Host.Console, Text, Bytes, L := IO.Lines, LT := IO.Lines.Text;
+
+PROCEDURE Output;
+VAR s, prefix: STRING; i: INTEGER;
+BEGIN
+  ASSERT(C.Print("") = IO.Ok); ASSERT(T.Calls(C.Stdout) = 0);
+  ASSERT(C.PrintLine("") = IO.Ok);
+  ASSERT(C.PrintLine("x\n") = IO.Ok);
+  ASSERT(C.ErrorLine("warning") = IO.Ok);
+  ASSERT(C.Print("café\0\r\n🙂é") = IO.Ok);
+  ASSERT(T.Matches(C.Stdout, Text.Encode("\nx\n\ncafé\0\r\n🙂é")));
+  ASSERT(T.Matches(C.Stderr, Text.Encode("warning\n")));
+  s := "x";
+  FOR i := 1 TO 9 DO s := s+s END;
+  (* Leave only one byte in the first encoder buffer before the emoji. *)
+  ASSERT(Text.Substr(s,0,511,prefix)); s := prefix + "🙂" + s;
+  ASSERT(C.PrintLine(s) = IO.Ok);
+  ASSERT(T.Matches(C.Stdout, Text.Encode("\nx\n\ncafé\0\r\n🙂é" + s + "\n")))
+END Output;
+
+PROCEDURE Input;
+VAR buf: ARRAY 6 OF BYTE; n: INTEGER;
+BEGIN
+  buf := Text.Encode("......"); T.Source(Text.Encode("abc"));
+  T.Offer(0,IO.Ok,1); T.Offer(0,IO.Ok,2);
+  n := -1;
+  ASSERT((C.ReadSome(buf,-1,1,n) = IO.InvalidRange) & (n = 0));
+  ASSERT((C.ReadSome(buf,2,9223372036854775807,n) = IO.InvalidRange) & (n = 0));
+  ASSERT((C.ReadSome(buf,6,0,n) = IO.Ok) & (n = 0) & (T.Calls(0) = 0));
+  ASSERT((C.ReadSome(buf,2,3,n) = IO.Ok) & (n = 1));
+  ASSERT(BYTES(buf) = Text.Encode("..a..."));
+  ASSERT((C.ReadSome(buf,3,2,n) = IO.Ok) & (n = 2));
+  ASSERT((C.ReadSome(buf,0,1,n) = IO.End) & (n = 0));
+  ASSERT(C.ReadSome(buf,0,1,n) = IO.End);
+  ASSERT(C.ReadSome(buf,6,0,n) = IO.Ok);
+  ASSERT(C.ReadSome(buf,6,1,n) = IO.InvalidRange);
+  ASSERT((T.Calls(0) = 3) & (BYTES(buf) = Text.Encode("..abc.")));
+  ASSERT(C.Print("done") = IO.Ok)
+END Input;
+
+PROCEDURE Pending;
+VAR buf: ARRAY 1 OF BYTE; n: INTEGER;
+BEGIN
+  T.Source(Text.Encode("x")); T.Offer(0,IO.Ok,1); T.Offer(0,IO.Failed,0);
+  ASSERT(C.Print("prompt") = IO.Ok); ASSERT(T.Matches(C.Stdout,Text.Encode("prompt")));
+  ASSERT((C.ReadSome(buf,0,1,n) = IO.Ok) & (n = 1) & (buf[0] = 120));
+  ASSERT((C.ReadSome(buf,0,0,n) = IO.Ok) & (n = 0));
+  ASSERT((C.ReadSome(buf,0,1,n) = IO.Failed) & (n = 0));
+  ASSERT((C.ReadSome(buf,0,1,n) = IO.Failed) & (T.Calls(0) = 2));
+  ASSERT(C.ErrorLine("read failed") = IO.Ok)
+END Pending;
+
+PROCEDURE Lines;
+VAR scan: L.Scanner; line: L.Line; part: Bytes.Range; one: ARRAY 1 OF BYTE;
+    scratch: ARRAY 12 OF BYTE; at, event, status, n, seen: INTEGER; value, saved: STRING;
+BEGIN
+  T.Source(Text.Encode("🙂\r\nlast")); T.Offer(0,IO.Ok,1); T.Offer(0,IO.WouldBlock,0);
+  L.Reset(scan); seen := 0;
+  REPEAT
+    status := C.ReadSome(one,0,1,n);
+    IF status = IO.WouldBlock THEN ASSERT((seen = 0) & (n = 0))
+    ELSE
+      ASSERT((status = IO.Ok) OR (status = IO.End));
+      part.start := 0; part.count := n;
+      REPEAT
+        event := LT.NextText(scan,one,part,status = IO.End,scratch,line,value,at);
+        IF event = L.Ready THEN
+          INC(seen); ASSERT((at = -1) & (line.number = seen));
+          IF seen = 1 THEN ASSERT((value = "🙂") & (line.ending = L.CRLF)); saved := value
+          ELSE ASSERT((value = "last") & (line.ending = L.Unterminated)) END
+        END
+      UNTIL event # L.Ready;
+      IF status = IO.End THEN ASSERT(event = L.End) ELSE ASSERT(event = L.NeedInput) END
+    END
+  UNTIL status = IO.End;
+  ASSERT((seen = 2) & (saved = "🙂"))
+END Lines;
+
+PROCEDURE Ranges;
+VAR src: ARRAY 6 OF BYTE; part: Bytes.Range; sent: INTEGER;
+BEGIN
+  src := Text.Encode("[abcd]"); sent := -1;
+  ASSERT((C.WriteSome(3,src,-1,0,sent) = IO.Failed) & (sent = 0));
+  ASSERT(C.WriteSome(0,src,0,0,sent) = IO.Failed);
+  ASSERT(C.WriteSome(C.Stdout,src,6,0,sent) = IO.Ok);
+  part.start := 1; part.count := 9223372036854775807;
+  ASSERT(C.WriteAllRange(C.Stdout,src,part,sent) = IO.InvalidRange);
+  ASSERT((sent = 0) & (T.Calls(C.Stdout) = 0));
+  T.Offer(C.Stdout,IO.Ok,2); T.Offer(C.Stdout,IO.NoSpace,0);
+  part.count := 4;
+  ASSERT(C.WriteAllRange(C.Stdout,src,part,sent) = IO.NoSpace);
+  ASSERT((part.start = 1) & (part.count = 4) & (sent = 2));
+  ASSERT(T.Matches(C.Stdout,Text.Encode("ab")));
+  part.start := part.start + sent; part.count := part.count - sent;
+  ASSERT((C.WriteAllRange(C.Stdout,src,part,sent) = IO.Ok) & (sent = 2));
+  ASSERT((T.Calls(C.Stdout) = 3) & T.Matches(C.Stdout,Text.Encode("abcd")));
+  ASSERT(BYTES(src) = Text.Encode("[abcd]"))
+END Ranges;
+
+(* An unknown selector fails before range validation, the pump and any host
+   access, whatever the range. Neither stream's stop or call count changes. *)
+PROCEDURE Unselected(output: INTEGER);
+VAR src: ARRAY 1 OF BYTE; part: Bytes.Range; sent, out, err: INTEGER;
+BEGIN
+  out := T.Calls(C.Stdout); err := T.Calls(C.Stderr);
+  part.start := 0; part.count := 0; sent := -1;
+  ASSERT(C.WriteAllRange(output,src,part,sent) = IO.Failed); ASSERT(sent = 0);
+  part.start := -1; sent := -1;
+  ASSERT(C.WriteAllRange(output,src,part,sent) = IO.Failed); ASSERT(sent = 0);
+  part.start := 1; sent := -1;
+  ASSERT(C.WriteAllRange(output,src,part,sent) = IO.Failed); ASSERT(sent = 0);
+  part.start := 1; part.count := 9223372036854775807; sent := -1;
+  ASSERT(C.WriteAllRange(output,src,part,sent) = IO.Failed); ASSERT(sent = 0);
+  part.start := 0; part.count := 1; sent := -1;
+  ASSERT(C.WriteAllRange(output,src,part,sent) = IO.Failed); ASSERT(sent = 0);
+  sent := -1;
+  ASSERT(C.WriteSome(output,src,-1,0,sent) = IO.Failed); ASSERT(sent = 0);
+  ASSERT((T.Calls(C.Stdout) = out) & (T.Calls(C.Stderr) = err))
+END Unselected;
+
+PROCEDURE Empty(output: INTEGER);
+VAR src: ARRAY 1 OF BYTE; part: Bytes.Range; sent, calls: INTEGER;
+BEGIN
+  calls := T.Calls(output);
+  part.start := 0; part.count := 0; sent := -1;
+  ASSERT(C.WriteAllRange(output,src,part,sent) = IO.Ok); ASSERT(sent = 0);
+  part.start := 1; sent := -1;
+  ASSERT(C.WriteAllRange(output,src,part,sent) = IO.Ok); ASSERT(sent = 0);
+  ASSERT(T.Calls(output) = calls)
+END Empty;
+
+PROCEDURE Selector;
+BEGIN
+  Unselected(99); Unselected(0); Unselected(3); Unselected(-1);
+  ASSERT((T.Calls(C.Stdout) = 0) & (T.Calls(C.Stderr) = 0));
+  Empty(C.Stdout); Empty(C.Stderr);
+  (* Latch different stops on the two streams, then probe again. *)
+  T.Offer(C.Stdout,IO.Failed,0); T.Offer(C.Stderr,IO.Closed,0);
+  ASSERT(C.Print("a") = IO.Failed); ASSERT(C.ErrorLine("b") = IO.Closed);
+  ASSERT((T.Calls(C.Stdout) = 1) & (T.Calls(C.Stderr) = 1));
+  Unselected(99); Unselected(0); Unselected(3);
+  Empty(C.Stdout); Empty(C.Stderr);
+  ASSERT(C.Print("a") = IO.Failed); ASSERT(C.ErrorLine("b") = IO.Closed);
+  ASSERT((T.Calls(C.Stdout) = 1) & (T.Calls(C.Stderr) = 1));
+  ASSERT(T.Matches(C.Stdout,Text.Encode("")) & T.Matches(C.Stderr,Text.Encode("")))
+END Selector;
+
+PROCEDURE Stop(scenario: STRING);
+VAR status, n: INTEGER; b: ARRAY 1 OF BYTE; first: ARRAY 2 OF BYTE;
+BEGIN
+  first[0] := 240; first[1] := 159;
+  status := IO.Failed;
+  IF scenario = "closed" THEN status := IO.Closed END;
+  T.Offer(C.Stdout,IO.Ok,2); T.Offer(C.Stdout,status,0);
+  IF scenario = "lf" THEN
+    ASSERT(C.PrintLine("ab") = status); ASSERT(T.Matches(C.Stdout,Text.Encode("ab")))
+  ELSE
+    ASSERT(C.PrintLine("🙂") = status); ASSERT(T.Matches(C.Stdout,BYTES(first)))
+  END;
+  ASSERT(C.PrintLine("again") = status);
+  ASSERT(C.WriteSome(C.Stdout,b,1,0,n) = IO.Ok);
+  ASSERT(C.WriteSome(C.Stdout,b,1,1,n) = IO.InvalidRange);
+  ASSERT(T.Calls(C.Stdout) = 2);
+  ASSERT(C.ErrorLine("failed") = IO.Ok); ASSERT(T.Matches(C.Stderr,Text.Encode("failed\n")))
+END Stop;
+
+PROCEDURE Fault(status, count, expected: INTEGER);
+VAR src: ARRAY 4 OF BYTE; part: Bytes.Range; sent: INTEGER;
+BEGIN
+  src := Text.Encode("abcd"); part.start := 0; part.count := 4;
+  T.Offer(C.Stdout,IO.Ok,1); T.Offer(C.Stdout,status,count);
+  ASSERT(C.WriteAllRange(C.Stdout,src,part,sent) = expected);
+  ASSERT((sent = 1) & T.Matches(C.Stdout,Text.Encode("a")));
+  ASSERT(C.WriteSome(C.Stdout,src,1,3,sent) = expected);
+  ASSERT((sent = 0) & (T.Calls(C.Stdout) = 2));
+  T.Offer(0,IO.NoSpace,0);
+  ASSERT((C.ReadSome(src,0,1,sent) = IO.ProviderError) & (sent = 0));
+  ASSERT((C.ReadSome(src,0,1,sent) = IO.ProviderError) & (T.Calls(0) = 1))
+END Fault;
+END Main.

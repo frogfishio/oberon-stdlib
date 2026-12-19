@@ -1,0 +1,41 @@
+MODULE Host.Process;
+TYPE Slot = RECORD value: STRING; status: INTEGER END;
+VAR args: ARRAY 5 OF Slot; count, reads, lookups: INTEGER;
+    env: Slot;
+
+PROCEDURE Reset*;
+BEGIN count := 0; reads := 0; lookups := 0; env.status := 1; env.value := "" END Reset;
+
+PROCEDURE Add*(value: STRING; status: INTEGER);
+BEGIN args[count].value := value; args[count].status := status; INC(count) END Add;
+PROCEDURE SetEnv*(value: STRING; status: INTEGER);
+BEGIN env.value := value; env.status := status END SetEnv;
+PROCEDURE Reads*(): INTEGER;
+BEGIN RETURN reads END Reads;
+PROCEDURE Lookups*(): INTEGER;
+BEGIN RETURN lookups END Lookups;
+
+PROCEDURE ArgCount*(): INTEGER;
+BEGIN RETURN count END ArgCount;
+
+(* Write even on failure to check the public wrapper's rollback. *)
+PROCEDURE Arg*(index: INTEGER; VAR value: STRING): INTEGER;
+BEGIN
+  ASSERT((index >= 0) & (index < count)); INC(reads);
+  value := args[index].value;
+  RETURN args[index].status
+END Arg;
+
+PROCEDURE Environment*(name: STRING; VAR value: STRING): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  INC(lookups); status := 0;
+  IF name = "GREET_NAME" THEN value := env.value; status := env.status
+  ELSIF name = "Mode" THEN value := "Mixed"
+  ELSIF name = "MODE" THEN value := "upper"
+  ELSIF name = "Δ" THEN value := "a=b\nc"
+  ELSE value := "discard"; status := 1
+  END;
+  RETURN status
+END Environment;
+END Host.Process.

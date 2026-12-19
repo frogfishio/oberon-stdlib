@@ -1,0 +1,22 @@
+MODULE Main;
+(* F35 (TEXT-FMT-TESTS.md). Built only by check.py in a disposable copy whose
+   private Text.Fmt MaxInt is reduced to 9. Two four-byte fill scalars and one
+   ASCII byte fit exactly; a two-byte payload exceeds the limit by one. The
+   refusal happens before allocation and leaves outputs and the builder intact. *)
+IMPORT F := Text.Fmt, B := Text.Builder;
+
+PROCEDURE main*(): INTEGER;
+VAR style: F.Style; output: STRING; b: B.Builder;
+BEGIN
+  style.width := 3; style.fill := CHR(128512);
+  ASSERT(F.TextField("a", style, output) = F.Ok);
+  ASSERT(LEN(output) = 3);
+  output := "prior";
+  ASSERT(F.TextField("é", style, output) = F.TooLarge);
+  ASSERT(output = "prior");
+  ASSERT(B.Init(b, 16)); ASSERT(B.Append(b, "ok"));
+  ASSERT(F.AppendText(b, "é", style) = F.TooLarge);
+  ASSERT(B.Snapshot(b) = "ok"); ASSERT(B.Available(b) = 14);
+  RETURN 0
+END main;
+END Main.

@@ -1,0 +1,25 @@
+MODULE Text;
+
+(* n >= 1. Doubling keeps the recursion depth logarithmic in n. *)
+PROCEDURE Copies(s: STRING; n: INTEGER): STRING;
+VAR half, result: STRING;
+BEGIN
+  IF n = 1 THEN result := s
+  ELSE
+    half := Copies(s, n DIV 2);
+    result := half + half;
+    IF ODD(n) THEN result := result + s END
+  END;
+  RETURN result
+END Copies;
+
+PROCEDURE Repeat*(s: STRING; count: INTEGER; VAR result: STRING): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := (count >= 0) & ((count = 0) OR (LEN(s) <= MaxScalars DIV count));
+  IF ok THEN
+    IF (count = 0) OR (LEN(s) = 0) THEN result := "" ELSE result := Copies(s, count) END
+  END;
+  RETURN ok
+END Repeat;
+END Text.

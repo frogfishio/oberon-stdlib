@@ -1,0 +1,307 @@
+;; Resolve Time and run the native public client against conversion vectors
+;; worked out here in exact decimals, so that no expected value can overflow
+;; or repeat the library's own DIV and MOD. This is tests/time/oracle.py's
+;; oracle, ported: the cases are chosen the same way and their answers are
+;; computed, never copied.
+;;
+;; The generated Vectors module goes into the workspace before Gritpack binds
+;; the imports. Given a compiler, the client is built with --heap-stats,
+;; unoptimized and with -O, and then four type checks: an Instant may expire
+;; against an Instant, a Timestamp or Duration may not stand for one, and an
+;; Instant's count is private.
+;;
+;;   models stdlib: P     hand-derived values guard the oracle; the vectors
+;;                        are generated; reads only
+;;   native stdlib: P scratch: S gritpack: G [compiler: C]
+;;                        the models, every import bound, and, given C, the
+;;                        client built and run and the type checks
+module Oberon::TimeCheck.
+
+use Oberon::Suite.
+
+;; --- exact integers ------------------------------------------------------------
+
+int n: i64 -> Decimal [ ret n as: Decimal. ].
+
+power exponent: i32 -> Decimal [
+  out := int n: 1.
+  i := 0.
+  [ i < exponent ] whileTrue: [
+    out := out * (int n: 2).
+    i := i + 1.
+  ].
+  ret out.
+].
+
+;; INTEGER is 64 bits: -2^63 to 2^63 - 1. The longest wait is 2^31 - 1 ms.
+lowest x: i32 -> Decimal [ ret (int n: 0) - (power exponent: 63). ].
+highest x: i32 -> Decimal [ ret (power exponent: 63) - (int n: 1). ].
+waitCap x: i32 -> Decimal [ ret (power exponent: 31) - (int n: 1). ].
+sentinel x: i32 -> Decimal [ ret int n: 12345. ].
+
+decimals values: List[Decimal] -> List[Decimal] [ ret values. ].
+
+;; Floor and ceiling of an exact quotient.
+floorOf a: Decimal by: Decimal -> Decimal [ ret a divide: by scale: 0 rounding: #Floor. ].
+ceilingOf a: Decimal by: Decimal -> Decimal [ ret a divide: by scale: 0 rounding: #Ceiling. ].
+
+;; The values once each, ascending.
+ordered values: List[Decimal] -> List[Decimal] [ ret ((values distinct) sorted). ].
+
+;; Nanoseconds, Milliseconds and Seconds, as kinds 0, 1 and 2.
+unitOf kind: i32 -> Decimal [
+  (kind = 0) ifTrue: [ ret int n: 1 ].
+  (kind = 1) ifTrue: [ ret int n: 1000000 ].
+  ret int n: 1000000000.
+].
+
+;; --- the cases -------------------------------------------------------------------
+
+export struct Ctor { kind: i32, n: Decimal, ok: bool, ns: Decimal }.
+export struct Read { ns: Decimal, ms: Decimal, s: Decimal, wait: Decimal }.
+export struct Sum { a: Decimal, b: Decimal, addOk: bool, total: Decimal, subOk: bool, diff: Decimal }.
+
+;; Each unit's edges: the INTEGER extremes, around zero, and around the largest
+;; count whose nanoseconds fit. A product outside 0..MAX is refused and leaves
+;; the sentinel.
+constructorCases x: i32 -> List[Ctor] [
+  min := lowest x: 0.
+  max := highest x: 0.
+  one := int n: 1.
+  out := List empty: Ctor.
+  #( 0, 1, 2 ) forEach: [ :kind |
+    unit := unitOf kind: kind.
+    top := floorOf a: max by: unit.
+    edges := ordered values: #( min, (min + one), ((int n: 0) - unit), ((int n: 0) - one), (int n: 0), one,
+      (top - one), top, (top + one), (max - one), max ).
+    (edges select: [ :n | (n >= min) & (n <= max) ]) forEach: [ :n |
+      exact := n * unit.
+      fits := (exact >= (int n: 0)) & (exact <= max).
+      out := out push: Ctor { kind: kind, n: n, ok: fits,
+        ns: (fits ifTrue: [ exact ] ifFalse: [ sentinel x: 0 ]) }.
+    ].
+  ].
+  ret out.
+].
+
+;; Durations around a millisecond, a second, the longest wait and MAX.
+readerCases x: i32 -> List[Read] [
+  ms := int n: 1000000.
+  second := int n: 1000000000.
+  cap := waitCap x: 0.
+  max := highest x: 0.
+  one := int n: 1.
+  values := ordered values: #( (int n: 0), one, (ms - one), ms, (ms + one), (second - one), second,
+    (int n: 1999999999), ((cap * ms) - one), (cap * ms), ((cap * ms) + one), ((cap + one) * ms), (max - one), max ).
+  ret values collect: [ :ns |
+    ceiling := ceilingOf a: ns by: ms.
+    Read { ns: ns, ms: (floorOf a: ns by: ms), s: (floorOf a: ns by: second),
+      wait: ((ceiling < cap) ifTrue: [ ceiling ] ifFalse: [ cap ]) } ].
+].
+
+sumOf a: Decimal and: Decimal -> Sum [
+  max := highest x: 0.
+  total := a + and.
+  ret Sum { a: a, b: and, addOk: (total <= max), total: ((total <= max) ifTrue: [ total ] ifFalse: [ sentinel x: 0 ]),
+    subOk: (a >= and), diff: ((a >= and) ifTrue: [ a - and ] ifFalse: [ sentinel x: 0 ]) }.
+].
+
+;; Sums and differences at and across MAX.
+arithmeticCases x: i32 -> List[Sum] [
+  max := highest x: 0.
+  half := floorOf a: max by: (int n: 2).
+  zero := int n: 0.
+  one := int n: 1.
+  lefts := decimals values: #( zero, max, zero, max, one, half, (half + one), max, (max - one), one ).
+  rights := decimals values: #( zero, zero, max, one, max, (half + one), (half + one), max, one, (int n: 2) ).
+  out := List empty: Sum.
+  i := 0.
+  [ i < (lefts count) ] whileTrue: [
+    out := out push: (sumOf a: (lefts at: i) and: (rights at: i)).
+    i := i + 1.
+  ].
+  ret out.
+].
+
+;; Timestamps keep any INTEGER.
+wallCases x: i32 -> List[Decimal] [
+  ret #( (lowest x: 0), ((int n: 0) - (int n: 1)), (int n: 0), (int n: 1), (highest x: 0) ).
+].
+
+;; --- the Vectors module ------------------------------------------------------------
+
+;; How Oberon spells a number: its lowest INTEGER has no literal.
+literal n: Decimal -> Text [
+  ret (n = (lowest x: 0)) ifTrue: [ "Min" ] ifFalse: [ Text from: n ].
+].
+
+boolean flag: bool -> Text [ ret flag ifTrue: [ "TRUE" ] ifFalse: [ "FALSE" ] ].
+
+call name: Text args: List[Text] -> Text [
+  ret ((name append: "(") append: (args join: ", ")) append: ")".
+].
+
+;; The statements of Vectors.Check, in oracle.py's order.
+calls x: i32 -> List[Text] [
+  out := List empty: Text.
+  (constructorCases x: 0) forEach: [ :c |
+    out := out push: (call name: "Ctor" args: #( (Text from: (c kind)), (literal n: (c n)),
+      (boolean flag: (c ok)), (Text from: (c ns)) )).
+  ].
+  (readerCases x: 0) forEach: [ :r |
+    out := out push: (call name: "Read" args: #( (Text from: (r ns)), (Text from: (r ms)),
+      (Text from: (r s)), (Text from: (r wait)) )).
+  ].
+  (arithmeticCases x: 0) forEach: [ :s |
+    out := out push: (call name: "Sum" args: #( (Text from: (s a)), (Text from: (s b)),
+      (boolean flag: (s addOk)), (Text from: (s total)), (boolean flag: (s subOk)), (Text from: (s diff)) )).
+  ].
+  (wallCases x: 0) forEach: [ :n |
+    out := out push: (call name: "Wall" args: #( (literal n: n) )).
+  ].
+  ret out.
+].
+
+vectorsModule calls: List[Text] -> Text [
+  lines := #(
+    "MODULE Vectors;",
+    "(* Generated by tests/time/check.capt. Do not edit. *)",
+    "IMPORT Time;",
+    (("CONST Min = -9223372036854775807 - 1; Sentinel = " append: (Text from: (sentinel x: 0))) append: ";"),
+    "",
+    "PROCEDURE Ctor(kind, n: INTEGER; ok: BOOLEAN; ns: INTEGER);",
+    "VAR d: Time.Duration; r: BOOLEAN;",
+    "BEGIN",
+    "  ASSERT(Time.Nanoseconds(Sentinel, d));",
+    "  IF kind = 0 THEN r := Time.Nanoseconds(n, d)",
+    "  ELSIF kind = 1 THEN r := Time.Milliseconds(n, d)",
+    "  ELSE r := Time.Seconds(n, d)",
+    "  END;",
+    "  ASSERT(r = ok); ASSERT(Time.InNanoseconds(d) = ns)",
+    "END Ctor;",
+    "",
+    "PROCEDURE Read(ns, ms, s, wait: INTEGER);",
+    "VAR d: Time.Duration;",
+    "BEGIN",
+    "  ASSERT(Time.Nanoseconds(ns, d));",
+    "  ASSERT(Time.InNanoseconds(d) = ns); ASSERT(Time.InMilliseconds(d) = ms);",
+    "  ASSERT(Time.InSeconds(d) = s); ASSERT(Time.WaitMillis(d) = wait);",
+    "  ASSERT(Time.WaitMillis(d) <= Time.MaxWaitMillis)",
+    "END Read;",
+    "",
+    "PROCEDURE Sum(a, b: INTEGER; addOk: BOOLEAN; total: INTEGER; subOk: BOOLEAN; diff: INTEGER);",
+    "VAR x, y, r: Time.Duration;",
+    "BEGIN",
+    "  ASSERT(Time.Nanoseconds(a, x)); ASSERT(Time.Nanoseconds(b, y));",
+    "  ASSERT(Time.Nanoseconds(Sentinel, r));",
+    "  ASSERT(Time.Add(x, y, r) = addOk); ASSERT(Time.InNanoseconds(r) = total);",
+    "  ASSERT(Time.Nanoseconds(Sentinel, r));",
+    "  ASSERT(Time.Subtract(x, y, r) = subOk); ASSERT(Time.InNanoseconds(r) = diff)",
+    "END Sum;",
+    "",
+    "PROCEDURE Wall(n: INTEGER);",
+    "VAR w: Time.Timestamp;",
+    "BEGIN Time.FromUnixNanos(n, w); ASSERT(Time.UnixNanos(w) = n)",
+    "END Wall;",
+    "",
+    "PROCEDURE Check*;",
+    "BEGIN",
+    ("  " append: (calls join: ";\n  ")),
+    "END Check;",
+    "END Vectors.",
+    "" ).
+  ret lines join: "\n".
+].
+
+;; --- guarding the oracle -------------------------------------------------------------
+
+;; Values worked out by hand, as check.py's spot_check has them.
+readIs ns: Decimal want: List[Decimal] -> Result[i32] [
+  found := (readerCases x: 0) detect: [ :r | (r ns) = ns ].
+  ret found
+    ifSome: [ :r | Suite::require that: ((decimals values: #( (r ms), (r s), (r wait) )) = want)
+      else: ("the oracle reads " append: ((Text from: ns) append: " wrongly")) ]
+    ifNone: [ Fail { err: (Suite::problem why: ("the oracle has no reader case " append: (Text from: ns))) } ].
+].
+
+ctorIs kind: i32 n: Decimal ok: bool ns: Decimal -> Result[i32] [
+  found := (constructorCases x: 0) detect: [ :c | ((c kind) = kind) & ((c n) = n) ].
+  where := ((Text from: kind) append: ", ") append: (Text from: n).
+  ret found
+    ifSome: [ :c | Suite::require that: (((c ok) = ok) & ((c ns) = ns))
+      else: ("the oracle constructs " append: (where append: " wrongly")) ]
+    ifNone: [ Fail { err: (Suite::problem why: ("the oracle has no constructor case " append: where)) } ].
+].
+
+spotCheck x: i32 -> Result[i32] [
+  zero := int n: 0.
+  try readIs ns: zero want: #( zero, zero, zero ).
+  try readIs ns: (int n: 1) want: #( zero, zero, (int n: 1) ).
+  try readIs ns: (int n: 1000001) want: #( (int n: 1), zero, (int n: 2) ).
+  try readIs ns: (int n: 1999999999) want: #( (int n: 1999), (int n: 1), (int n: 2000) ).
+  try readIs ns: (int n: 2147483647000001) want: #( (int n: 2147483647), (int n: 2147483), (int n: 2147483647) ).
+  try readIs ns: (int n: 9223372036854775807)
+    want: #( (int n: 9223372036854), (int n: 9223372036), (int n: 2147483647) ).
+  try ctorIs kind: 2 n: (int n: 9223372036) ok: true ns: (int n: 9223372036000000000).
+  try ctorIs kind: 2 n: (int n: 9223372037) ok: false ns: (sentinel x: 0).
+  try ctorIs kind: 1 n: ((int n: 0) - (int n: 1)) ok: false ns: (sentinel x: 0).
+  try ctorIs kind: 0 n: (lowest x: 0) ok: false ns: (sentinel x: 0).
+  ret Ok { v: 0 }.
+].
+
+;; --- the native client -----------------------------------------------------------------
+
+;; A client that is only `RETURN ORD(expression)` over the three kinds of time.
+typed workspace: Suite::Workspace expression: Text -> Result[i32] [
+  ret Suite::write workspace: workspace relative: ((Suite::suiteName workspace: workspace) append: "/src/Main.ob")
+    content: (("MODULE Main; IMPORT Time; PROCEDURE main*(): INTEGER; "
+      append: "VAR t: Time.Instant; w: Time.Timestamp; d: Time.Duration; ")
+      append: (("BEGIN RETURN ORD(" append: expression) append: ") END main; END Main.")).
+].
+
+inside workspace: Suite::Workspace vectors: List[Text] -> Result[Text] [
+  try Suite::addBoth workspace: workspace.
+  try Suite::write workspace: workspace relative: ((Suite::suiteName workspace: workspace) append: "/src/Vectors.ob")
+    content: (vectorsModule calls: vectors).
+  report text: (("Generated " append: (Text from: (vectors count))) append: " independent conversion vectors").
+  try Suite::bindImports workspace: workspace requiring: #( "Main", "Time", "Host", "Vectors" ).
+  (workspace compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: "passed, without a compiler" } ].
+  try Suite::buildAndRun workspace: workspace flags: #( "--heap-stats" ) out: "time-test"
+    building: 10min running: 30s.
+  report text: "Time client passed unoptimized".
+  try Suite::buildAndRun workspace: workspace flags: #( "--heap-stats", "-O" ) out: "time-test"
+    building: 10min running: 30s.
+  report text: "Time client passed ['-O']".
+  try typed workspace: workspace expression: "Time.Expired(t, t)".
+  try Suite::build workspace: workspace flags: (List empty: Text) out: "time-test" timeout: 10min.
+  #( "Time.Expired(w, t)", "Time.Expired(d, t)" ) forEach: [ :expression |
+    try typed workspace: workspace expression: expression.
+    try Suite::refuse workspace: workspace
+      diagnostics: #( "record value parameter needs its record type or an extension" ).
+  ].
+  try typed workspace: workspace expression: "t.ns = 0".
+  try Suite::refuse workspace: workspace diagnostics: #( "private record field" ).
+  report text: "Time arithmetic, simulation, native clocks and type checks passed".
+  ret Ok { v: "passed" }.
+].
+
+;; --- entries ------------------------------------------------------------------------------
+
+;; The oracle, guarded, and the vectors it gives. Needs nothing from the package
+;; but is the suite's model; `stdlib` keeps the entry's shape.
+generated x: i32 -> Result[List[Text]] [
+  try spotCheck x: 0.
+  ret Ok { v: (calls x: 0) }.
+].
+
+export models stdlib: Path -> Result[Text] [
+  vectors := try generated x: 0.
+  report text: (("Generated " append: (Text from: (vectors count))) append: " independent conversion vectors").
+  ret Ok { v: "passed" }.
+].
+
+export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
+  vectors := try generated x: 0.
+  w := try Suite::open stdlib: stdlib suite: "time" scratch: scratch gritpack: gritpack compiler: compiler.
+  ret Suite::close workspace: w outcome: (inside workspace: w vectors: vectors).
+].

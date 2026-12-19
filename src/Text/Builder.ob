@@ -1,0 +1,115 @@
+MODULE Text.Builder;
+IMPORT Text, U := Text.UTF8;
+
+TYPE Builder* = RECORD
+  text: STRING;
+  used, limit: INTEGER
+END;
+
+PROCEDURE Reset*(VAR b: Builder);
+BEGIN
+  b.text := ""; b.used := 0
+END Reset;
+
+PROCEDURE Init*(VAR b: Builder; maxBytes: INTEGER): BOOLEAN;
+BEGIN
+  IF maxBytes >= 0 THEN Reset(b); b.limit := maxBytes END;
+  RETURN maxBytes >= 0
+END Init;
+
+PROCEDURE Length*(VAR b: Builder): INTEGER;
+BEGIN
+  RETURN LEN(b.text)
+END Length;
+
+PROCEDURE UTF8Length*(VAR b: Builder): INTEGER;
+BEGIN
+  RETURN b.used
+END UTF8Length;
+
+PROCEDURE Available*(VAR b: Builder): INTEGER;
+BEGIN
+  RETURN b.limit - b.used
+END Available;
+
+PROCEDURE Snapshot*(VAR b: Builder): STRING;
+BEGIN
+  RETURN b.text
+END Snapshot;
+
+(* Transfer the builder's holding to the left operand of +. The runtime
+   can extend a unique value, and copies it if another holder still exists.
+   Call only after every recoverable check has succeeded. *)
+PROCEDURE Take(VAR b: Builder): STRING;
+VAR prefix: STRING;
+BEGIN
+  prefix := b.text; b.text := "";
+  RETURN prefix
+END Take;
+
+PROCEDURE Commit(VAR b: Builder; s: STRING; width: INTEGER);
+BEGIN
+  IF width > 0 THEN
+    IF b.used = 0 THEN b.text := s ELSE b.text := Take(b) + s END;
+    b.used := b.used + width
+  END
+END Commit;
+
+(* Stop at the first scalar that cannot fit. Never sum beyond the budget. *)
+PROCEDURE Measure(s: STRING; room: INTEGER): INTEGER;
+VAR i, used, width: INTEGER;
+BEGIN
+  i := 0; used := 0;
+  WHILE (i < LEN(s)) & (used >= 0) DO
+    width := U.Width(ORD(s[i]));
+    IF width > room - used THEN used := -1
+    ELSE used := used + width; INC(i)
+    END
+  END;
+  RETURN used
+END Measure;
+
+PROCEDURE Append*(VAR b: Builder; s: STRING): BOOLEAN;
+VAR width: INTEGER;
+BEGIN
+  width := Measure(s, Available(b));
+  IF width >= 0 THEN Commit(b, s, width) END;
+  RETURN width >= 0
+END Append;
+
+PROCEDURE AppendChar*(VAR b: Builder; ch: CHAR): BOOLEAN;
+VAR width: INTEGER; ok: BOOLEAN;
+BEGIN
+  width := U.Width(ORD(ch)); ok := width <= Available(b);
+  IF ok THEN Commit(b, STR(ch), width) END;
+  RETURN ok
+END AppendChar;
+
+(* Canonical decimal and Boolean spellings have one byte per scalar. *)
+PROCEDURE AppendASCII(VAR b: Builder; s: STRING): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := LEN(s) <= Available(b);
+  IF ok THEN Commit(b, s, LEN(s)) END;
+  RETURN ok
+END AppendASCII;
+
+PROCEDURE AppendInt*(VAR b: Builder; value: INTEGER): BOOLEAN;
+BEGIN
+  RETURN AppendASCII(b, Text.FromInt(value))
+END AppendInt;
+
+PROCEDURE AppendBool*(VAR b: Builder; value: BOOLEAN): BOOLEAN;
+BEGIN
+  RETURN AppendASCII(b, Text.FromBool(value))
+END AppendBool;
+
+PROCEDURE AppendLine*(VAR b: Builder; s: STRING): BOOLEAN;
+VAR room, width: INTEGER;
+BEGIN
+  room := Available(b); width := -1;
+  IF room > 0 THEN width := Measure(s, room - 1) END;
+  IF width >= 0 THEN Commit(b, s + "\n", width + 1) END;
+  RETURN width >= 0
+END AppendLine;
+END Text.Builder.

@@ -1,0 +1,8 @@
+MODULE Main;
+(* Instrumented work counts: see Drive and the generated Grid. *)
+IMPORT Grid;
+PROCEDURE main*(): INTEGER;
+BEGIN
+  Grid.Run
+RETURN 0 END main;
+END Main.

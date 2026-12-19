@@ -1,0 +1,316 @@
+;; The generated Binary client, Vectors.ob, as tests/binary/vectors.py writes
+;; it: typed Oberon calls whose expected values come from unbounded integer
+;; arithmetic here, never from the library. Small fixed words (8 and 16 bits)
+;; run in native loops; larger fixed words take their bytes from a big-endian
+;; two's complement conversion, and variable words from LEB128 digits, signed
+;; ones through mathematical ZigZag.
+;;
+;; Python's unbounded integers are modelled by Decimal at scale 0, whose
+;; 128-bit mantissa holds every value used here (at most 2^65).
+;;
+;; The one definition of the generator: tests/binary/check.capt and
+;; tests/host-free/check.capt (its "binary" consumer) both use it, as both
+;; check.py files import vectors.py. This file is not an entry file, so it
+;; can be an include root (-I tests/binary/vectors).
+module Oberon::BinaryVectors.
+
+use Oberon::Suite.
+
+;; --- unbounded integers ------------------------------------------------------
+
+number n: i32 -> Decimal [ ret n as: Decimal. ].
+
+;; Typed homes for literal lists.
+integers of: List[i32] -> List[i32] [ ret of. ].
+truths of: List[bool] -> List[bool] [ ret of. ].
+texts of: List[Text] -> List[Text] [ ret of. ].
+
+power2 n: i32 -> Decimal [
+  out := number n: 1.
+  i := 0.
+  [ i < n ] whileTrue: [
+    out := out * (number n: 2).
+    i := i + 1.
+  ].
+  ret out.
+].
+
+;; Python's // and %: the quotient rounds toward negative infinity.
+floorDiv a: Decimal by: Decimal -> Decimal [ ret a divide: by scale: 0 rounding: #Floor. ].
+floorMod a: Decimal by: Decimal -> Decimal [ ret a - ((floorDiv a: a by: by) * by). ].
+
+;; A hexadecimal literal, as Python writes 0x0123456789ABCDEF.
+hex digits: Text -> Result[Decimal] [
+  out := number n: 0.
+  fault := false.
+  (digits codePoints) forEach: [ :c |
+    d := ((c >= 48) & (c <= 57)) ifTrue: [ c - 48 ] ifFalse: [
+      ((c >= 65) & (c <= 70)) ifTrue: [ c - 55 ] ifFalse: [
+        ((c >= 97) & (c <= 102)) ifTrue: [ c - 87 ] ifFalse: [ 0 - 1 ] ] ].
+    (d < 0) ifTrue: [ fault := true ].
+    out := (out * (number n: 16)) + (number n: d).
+  ].
+  fault ifTrue: [ ret Fail { err: (Suite::problem why: ("not a hexadecimal literal: " append: digits)) } ].
+  ret Ok { v: out }.
+].
+
+;; Python's int.to_bytes(size, "big", signed=signed), which refuses a value
+;; that does not fit.
+toBytes value: Decimal size: i32 signed: bool -> Result[List[Decimal]] [
+  span := power2 n: size * 8.
+  half := floorDiv a: span by: (number n: 2).
+  low := signed ifTrue: [ (number n: 0) - half ] ifFalse: [ number n: 0 ].
+  high := signed ifTrue: [ half ] ifFalse: [ span ].
+  try Suite::require that: ((value >= low) & (value < high))
+    else: (("int too big to convert: " append: (Text from: value))).
+  word := (value < (number n: 0)) ifTrue: [ value + span ] ifFalse: [ value ].
+  little := List empty: Decimal.
+  i := 0.
+  [ i < size ] whileTrue: [
+    little := little push: (floorMod a: word by: (number n: 256)).
+    word := floorDiv a: word by: (number n: 256).
+    i := i + 1.
+  ].
+  ret Ok { v: (reversed items: little) }.
+].
+
+reversed items: List[Decimal] -> List[Decimal] [
+  out := List empty: Decimal.
+  i := (items count) - 1.
+  [ i >= 0 ] whileTrue: [
+    out := out push: (items at: i).
+    i := i - 1.
+  ].
+  ret out.
+].
+
+;; LEB128: seven bits a byte, least significant first, 128 marks "more".
+varint word: Decimal -> List[Decimal] [
+  out := List empty: Decimal.
+  w := word.
+  [ w >= (number n: 128) ] whileTrue: [
+    digit := floorMod a: w by: (number n: 128).
+    w := floorDiv a: w by: (number n: 128).
+    out := out push: (digit + (number n: 128)).
+  ].
+  ret out push: w.
+].
+
+;; An INTEGER literal: words at or above 2^63 are their two's complement.
+literal value: Decimal -> Text [
+  v := (value >= (power2 n: 63)) ifTrue: [ value - (power2 n: 64) ] ifFalse: [ value ].
+  (v = ((number n: 0) - (power2 n: 63))) ifTrue: [ ret "Min" ].
+  ret Text from: v.
+].
+
+;; --- the vectors -------------------------------------------------------------
+
+;; Each placeholder `{key}` of the template replaced, in order.
+fill template: Text with: List[Text] -> Text [
+  out := template.
+  i := 0.
+  [ (i + 1) < (with count) ] whileTrue: [
+    out := out replace: (("{" append: (with at: i)) append: "}") with: (with at: i + 1).
+    i := i + 2.
+  ].
+  ret out.
+].
+
+checks name: Text bits: i32 signed: bool variable: bool -> Text [
+  unsigned64 := (bits = 64) & (signed not).
+  typ := unsigned64 ifTrue: [ "UINT64" ] ifFalse: [ "INTEGER" ].
+  sentinel := unsigned64 ifTrue: [ "SYSTEM.VAL(UINT64, 77)" ] ifFalse: [ "77" ].
+  readFail := variable ifTrue: [ "" ] ifFalse: [
+    "\n  ASSERT(~B.Read{name}(dst, pos, result));\n  ASSERT((pos = start) & (result = {sentinel}));" ].
+  readShort := variable ifTrue: [ "" ] ifFalse: [
+    "\n    ASSERT(~B.Read{name}(dst, pos, result));\n    ASSERT((pos = 12 - n) & (result = {sentinel}));" ].
+  readFull := variable ifTrue: [ "" ] ifFalse: [
+    "\n    pos := start; result := {sentinel};\n    ASSERT(B.Read{name}(dst, pos, result));\n    ASSERT((pos = start + size) & (result = expected));" ].
+  sizeTest := variable ifTrue: [ "ASSERT(B.{name}Size(expected) = size);" ] ifFalse: [ "" ].
+  invalid := "".
+  (bits < 64) ifTrue: [
+    top := power2 n: bits - (signed ifTrue: [ 1 ] ifFalse: [ 0 ]).
+    low := signed ifTrue: [ (number n: 0) - top ] ifFalse: [ number n: 0 ].
+    invalid := fill template: "\n  pos := 1;\n  ASSERT(~B.Write{name}(dst, pos, {below})); ASSERT(pos = 1); Unchanged(dst);\n  ASSERT(~B.Write{name}(dst, pos, {top})); ASSERT(pos = 1); Unchanged(dst);"
+      with: #( "below", (Text from: (low - (number n: 1))), "top", (Text from: top) ).
+  ].
+  template := #(
+    "\nPROCEDURE Bad{name}(start, count, reason: INTEGER);\n",
+    "VAR dst: Packet; pos: INTEGER; result: {typ}; r: Bytes.Range;\nBEGIN\n",
+    "  Guard(dst); result := {sentinel};\n  r.start := start; r.count := count;\n",
+    "  ASSERT(B.Take{name}(dst, r, result) = reason);\n",
+    "  ASSERT((r.start = start) & (r.count = count) & (result = {sentinel}));\n",
+    "  IF (start < 0) OR (start >= 12) THEN\n    pos := start;{readFail}\n",
+    "    ASSERT(~B.Write{name}(dst, pos, result)); ASSERT(pos = start); Unchanged(dst)\n",
+    "  END;{invalid}\nEND Bad{name};\n\n",
+    "PROCEDURE Check{name}(src: Packet; size: INTEGER; expected: {typ});\n",
+    "VAR dst: Packet; result: {typ}; r: Bytes.Range; pos, n, start, pass: INTEGER;\nBEGIN\n",
+    "  {sizeTest}\n  Guard(dst); result := {sentinel};\n  FOR n := 0 TO size - 1 DO\n",
+    "    r.start := 1; r.count := n;\n    ASSERT(B.Take{name}(src, r, result) = B.NeedMore);\n",
+    "    ASSERT((r.start = 1) & (r.count = n) & (result = {sentinel}));\n    pos := 12 - n;{readShort}\n",
+    "    ASSERT(~B.Write{name}(dst, pos, expected)); ASSERT(pos = 12 - n); Unchanged(dst)\n  END;\n",
+    "  FOR pass := 0 TO 1 DO\n    IF pass = 0 THEN start := 1 ELSE start := 12 - size END;\n",
+    "    Guard(dst); pos := start;\n    ASSERT(B.Write{name}(dst, pos, expected)); ASSERT(pos = start + size);\n",
+    "    CheckBytes(dst, src, start, size);{readFull}\n",
+    "    r.start := start; r.count := size + 1 - pass; result := {sentinel};\n    ASSERT(B.Take{name}(dst, r, result) = B.Ready);\n",
+    "    ASSERT((r.start = start + size) & (r.count = 1 - pass) & (result = expected))\n  END\nEND Check{name};\n" ) join: "".
+  ;; The fragments first: they hold placeholders of their own.
+  ret fill template: template with: #( "readFail", readFail, "readShort", readShort, "readFull", readFull,
+    "sizeTest", sizeTest, "invalid", invalid, "name", name, "typ", typ, "sentinel", sentinel ).
+].
+
+;; Every word from `low` to `top` - 1 that is an edge: the ends, small and
+;; patterned words, and each power of two and its negation, one either side.
+boundaries bits: i32 signed: bool -> Result[List[Decimal]] [
+  top := power2 n: bits - (signed ifTrue: [ 1 ] ifFalse: [ 0 ]).
+  zero := number n: 0.
+  low := signed ifTrue: [ zero - top ] ifFalse: [ zero ].
+  ascending := try hex digits: "12345678".
+  patterned := try hex digits: "0123456789ABCDEF".
+  descending := try hex digits: "FEDCBA9876543210".
+  words := List empty: Decimal.
+  words := ((((words push: low) push: (low + (number n: 1))) push: (top - (number n: 1))) push: (top - (number n: 2))).
+  (integers of: #( (0 - 2), (0 - 1), 0, 1, 2, 150, 300 )) forEach: [ :small | words := words push: (number n: small) ].
+  words := ((words push: ascending) push: patterned) push: descending.
+  power := 0.
+  [ power <= bits ] whileTrue: [
+    (integers of: #( (0 - 1), 0, 1 )) forEach: [ :delta |
+      words := words push: ((power2 n: power) + (number n: delta)).
+      words := words push: ((zero - (power2 n: power)) + (number n: delta)).
+    ].
+    power := power + 1.
+  ].
+  ret Ok { v: (((words select: [ :w | (low <= w) & (w < top) ]) distinct) sortedBy: [ :w | w ]) }.
+].
+
+struct Vector { value: Decimal, wire: List[Decimal] }.
+
+vectors bits: i32 signed: bool variable: bool -> Result[List[Vector]] [
+  out := List empty: Vector.
+  variable ifFalse: [
+    fixed := try boundaries bits: bits signed: signed.
+    fixed forEach: [ :value |
+      wire := try toBytes value: value size: bits / 8 signed: signed.
+      out := out push: Vector { value: value, wire: wire }.
+    ].
+    ret Ok { v: out }.
+  ].
+  words := try boundaries bits: 64 signed: false.
+  power := 7.
+  [ power < 64 ] whileTrue: [
+    (integers of: #( (0 - 2), (0 - 1), 0, 1 )) forEach: [ :delta | words := words push: ((power2 n: power) + (number n: delta)) ].
+    power := power + 7.
+  ].
+  two := number n: 2.
+  signed ifTrue: [
+    (integers of: #( 1, 2, 3, 127, 128, 129 )) forEach: [ :small | words := words push: (number n: small) ].
+    signedWords := try boundaries bits: 64 signed: true.
+    ;; ZigZag: n >= 0 is 2n, n < 0 is -2n - 1.
+    signedWords forEach: [ :n |
+      words := words push: ((n >= (number n: 0)) ifTrue: [ two * n ] ifFalse: [ ((number n: 0) - (two * n)) - (number n: 1) ]).
+    ].
+  ].
+  ((words distinct) sortedBy: [ :w | w ]) forEach: [ :word |
+    half := floorDiv a: word by: two.
+    even := (floorMod a: word by: two) = (number n: 0).
+    value := signed
+      ifTrue: [ even ifTrue: [ half ] ifFalse: [ ((number n: 0) - half) - (number n: 1) ] ]
+      ifFalse: [ word ].
+    out := out push: Vector { value: value, wire: (varint word: word) }.
+  ].
+  ret Ok { v: out }.
+].
+
+struct Run { text: Text, count: i32 }.
+
+suite name: Text bits: i32 signed: bool variable: bool little: bool -> Result[Run] [
+  calls := List empty: Text.
+  ;; (start, count) pairs, written as the client spells them.
+  pairs := texts of: #( "-1", "0", "0", "-1", "12", "1", "13", "0", "1", "Max",
+    "Min", "0", "Max", "1", "0", "Min", "12", "0" ).
+  p := 0.
+  [ p < (pairs count) ] whileTrue: [
+    start := pairs at: p.
+    size := pairs at: p + 1.
+    reason := ((start = "12") & (size = "0")) ifTrue: [ "NeedMore" ] ifFalse: [ "InvalidRange" ].
+    calls := calls push: (fill template: "Bad{name}({start}, {count}, B.{reason})"
+      with: #( "name", name, "start", start, "count", size, "reason", reason )).
+    p := p + 2.
+  ].
+  count := 0.
+  (bits <= 16)
+    ifTrue: [
+      top := power2 n: bits.
+      loop := List empty: Text.
+      (bits = 8)
+        ifTrue: [ loop := loop push: "src[1] := raw" ]
+        ifFalse: [
+          hi := little ifTrue: [ "2" ] ifFalse: [ "1" ].
+          lo := little ifTrue: [ "1" ] ifFalse: [ "2" ].
+          loop := loop push: (fill template: "src[{hi}] := raw DIV 256; src[{lo}] := raw MOD 256"
+            with: #( "hi", hi, "lo", lo )).
+        ].
+      loop := loop push: "value := raw".
+      signed ifTrue: [
+        loop := loop push: (fill template: "IF raw >= {half} THEN value := raw - {top} END"
+          with: #( "half", (Text from: (floorDiv a: top by: (number n: 2))), "top", (Text from: top) )).
+      ].
+      loop := loop push: (fill template: "Check{name}(src, {size}, value)"
+        with: #( "name", name, "size", (Text from: bits / 8) )).
+      calls := calls push: (fill template: "FOR raw := 0 TO {last} DO\n    {statements}\n  END"
+        with: #( "last", (Text from: (top - (number n: 1))), "statements", (loop join: ";\n    ") )).
+      count := try top tryAs: i32.
+    ]
+    ifFalse: [
+      all := try vectors bits: bits signed: signed variable: variable.
+      all forEach: [ :vector |
+        wire := little ifTrue: [ reversed items: (vector wire) ] ifFalse: [ (vector wire) ].
+        arg := literal value: (vector value).
+        ((bits = 64) & (signed not)) ifTrue: [ arg := ("SYSTEM.VAL(UINT64, " append: arg) append: ")" ].
+        padded := wire.
+        [ (padded count) < 10 ] whileTrue: [ padded := padded push: (number n: 165) ].
+        digits := (padded collect: [ :b | Text from: b ]) join: ", ".
+        calls := calls push: (fill template: "Wire(src, {digits}); Check{name}(src, {size}, {arg})"
+          with: #( "digits", digits, "name", name, "size", (Text from: (wire count)), "arg", arg )).
+        count := count + 1.
+      ].
+    ].
+  text := fill template: "\nPROCEDURE Run{name};\nVAR src: Packet; raw, value: INTEGER;\nBEGIN\n  Guard(src);\n  {body}\nEND Run{name};\n"
+    with: #( "body", (calls join: ";\n  "), "name", name ).
+  ret Ok { v: Run { text: text, count: count } }.
+].
+
+;; Vectors.ob, and the lines vectors.py prints: "FixedVectors 264374" and
+;; "VariableVectors 588" for the current shapes.
+export struct Generated { source: Text, said: List[Text] }.
+
+export generate stdlib: Path -> Result[Generated] [
+  parts := #( "MODULE Main;", "IMPORT B := Binary, Bytes, SYSTEM;",
+    "\nPROCEDURE Wire(VAR src: Packet; a,b,c,d,e,f,g,h,i,j: INTEGER);\nBEGIN\n  src[1] := a; src[2] := b; src[3] := c; src[4] := d; src[5] := e;\n  src[6] := f; src[7] := g; src[8] := h; src[9] := i; src[10] := j\nEND Wire;\n" ).
+  said := List empty: Text.
+  (truths of: #( false, true )) forEach: [ :variable |
+    label := variable ifTrue: [ "VariableVectors" ] ifFalse: [ "FixedVectors" ].
+    runs := List empty: Text.
+    total := 0.
+    widths := variable ifTrue: [ integers of: #( 64 ) ] ifFalse: [ integers of: #( 8, 16, 32, 64 ) ].
+    widths forEach: [ :bits |
+      (truths of: #( false, true )) forEach: [ :signed |
+        endians := ((bits = 8) | variable) ifTrue: [ texts of: #( "" ) ] ifFalse: [ texts of: #( "BE", "LE" ) ].
+        endians forEach: [ :endian |
+          name := (((variable ifTrue: [ "Var" ] ifFalse: [ "" ]) append: (signed ifTrue: [ "I" ] ifFalse: [ "U" ]))
+            append: (Text from: bits)) append: endian.
+          parts := parts push: (checks name: name bits: bits signed: signed variable: variable).
+          run := try suite name: name bits: bits signed: signed variable: variable little: (endian = "LE").
+          parts := parts push: (run text).
+          total := total + (run count).
+          runs := runs push: ("Run" append: name).
+        ].
+      ].
+    ].
+    parts := parts push: (fill template: "PROCEDURE {label};\nBEGIN {runs}\nEND {label};"
+      with: #( "runs", (runs join: "; "), "label", label )).
+    said := said push: ((label append: " ") append: (Text from: total)).
+  ].
+  ret Ok { v: Generated { source: ((parts push: "END Main.") push: "") join: "\n", said: said } }.
+].
+

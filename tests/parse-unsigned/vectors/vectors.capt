@@ -1,0 +1,174 @@
+;; The unsigned vectors of tests/parse-unsigned/unsigned_vectors.py: the U
+;; table of CONVERSIONS-TESTS.md checked against the oracle, every base's
+;; boundary cases, one block of Check calls per case (Oracle.ob), the
+;; exact-length arrays (Fit.ob), and the unsigned digests procedure
+;; (expect_proc). Expectations come from Oberon::ParseOracle, the port of
+;; tests/parse/oracle.py.
+;;
+;; The one definition of the generator: tests/parse-unsigned/check.capt,
+;; tests/parse-unsigned-text/check.capt and tests/host-free/check.capt (its
+;; "text-unsigned" and "text-uint" consumers) use it, as their check.py
+;; files import unsigned_vectors.py. This file is not an entry file, so it
+;; can be an include root (-I tests/parse-unsigned/vectors).
+module Oberon::UnsignedVectors.
+
+use Oberon::ParseOracle.
+use Oberon::Suite.
+
+struct Case { label: Text, base: Decimal, data: Octets }.
+
+text t: Text -> Octets [ ret Octets fromUtf8: t. ].
+raw units: List[i32] -> Octets [ ret ParseOracle::octets units: units. ].
+
+row key: Text data: Octets base: i32 -> Case [ ret Case { label: key, base: (base as: Decimal), data: data }. ].
+
+struct URow { case: Case, parsed: ParseOracle::Parsed }.
+
+no key: Text data: Octets base: i32 status: Text at: i32 -> URow [
+  ret URow { case: (row key: key data: data base: base), parsed: (ParseOracle::failed status: status at: at) }.
+].
+
+yes key: Text data: Octets base: i32 value: Decimal -> URow [
+  ret URow { case: (row key: key data: data base: base), parsed: (ParseOracle::ok value: value) }.
+].
+
+;; (id, input, base, expected status, errorAt, value) from CONVERSIONS-TESTS.md.
+uRows of: i32 -> List[URow] [
+  umax := ParseOracle::bound name: "umax".
+  max := ParseOracle::bound name: "max".
+  r := List empty: URow.
+  r := ((r push: (no key: "U01" data: (text t: "") base: 10 status: "MissingDigits" at: 0))
+    push: (yes key: "U02" data: (text t: "0") base: 10 value: (0 as: Decimal)))
+    push: (yes key: "U03" data: (text t: "18446744073709551615") base: 10 value: umax).
+  r := ((r push: (no key: "U04" data: (text t: "18446744073709551616") base: 10 status: "Overflow" at: 19))
+    push: (no key: "U05" data: (text t: "+1") base: 10 status: "InvalidDigit" at: 0))
+    push: (no key: "U06" data: (text t: "-0") base: 10 status: "InvalidDigit" at: 0).
+  r := ((r push: (yes key: "U07" data: (text t: "FFFFffffFFFFffff") base: 16 value: umax))
+    push: (no key: "U08" data: (text t: "10000000000000000") base: 16 status: "Overflow" at: 16))
+    push: (no key: "U09" data: (text t: ("1" append: (ParseOracle::repeat text: "0" count: 64))) base: 2 status: "Overflow" at: 64).
+  r := ((r push: (yes key: "U10" data: (text t: (ParseOracle::repeat text: "1" count: 64)) base: 2 value: umax))
+    push: (yes key: "U11" data: (text t: "3W5E11264SGSF") base: 36 value: umax))
+    push: (no key: "U12" data: (text t: "3w5e11264sgsg") base: 36 status: "Overflow" at: 12).
+  r := ((r push: (yes key: "U13" data: (text t: "9223372036854775808") base: 10 value: max + (1 as: Decimal)))
+    push: (no key: "U14" data: (text t: "0x10") base: 16 status: "InvalidDigit" at: 1))
+    push: (no key: "U15" data: (text t: "12 ") base: 10 status: "InvalidDigit" at: 2).
+  r := ((r push: (no key: "U16" data: (text t: "z") base: 35 status: "InvalidDigit" at: 0))
+    push: (no key: "U17" data: (text t: "18446744073709551616x") base: 10 status: "Overflow" at: 19))
+    push: (no key: "U18" data: (raw units: #( 49, 0 )) base: 10 status: "InvalidDigit" at: 1).
+  r := ((r push: (no key: "U19" data: (raw units: #( 49, 195, 169 )) base: 10 status: "InvalidDigit" at: 1))
+    push: (no key: "U20" data: (raw units: #( 217, 161 )) base: 10 status: "InvalidDigit" at: 0))
+    push: (yes key: "U21" data: (text t: ((ParseOracle::repeat text: "0" count: 1024) append: "7")) base: 10 value: (7 as: Decimal)).
+  bases := ((((((List empty: Decimal) push: (1 as: Decimal)) push: (0 as: Decimal)) push: ((0 - 1) as: Decimal))
+    push: (37 as: Decimal)) push: (ParseOracle::bound name: "min")) push: max.
+  bases forEach: [ :b |
+    r := r push: URow { case: Case { label: "U22", base: b, data: (text t: "10") },
+      parsed: (ParseOracle::failed status: "InvalidBase" at: 0 - 1) }.
+  ].
+  ret r.
+].
+
+parsedOf case: Case -> ParseOracle::Parsed [
+  ret ParseOracle::parseUnsigned data: (ParseOracle::units data: (case data)) base: (case base).
+].
+
+;; The U table must agree with the oracle; then every base's boundary cases.
+export cases of: i32 -> Result[List[Case]] [
+  out := List empty: Case.
+  (uRows of: 0) forEach: [ :u |
+    got := parsedOf case: (u case).
+    try Suite::require that: ((ParseOracle::describe parsed: got) = (ParseOracle::describe parsed: (u parsed)))
+      else: (((((u case) label) append: ": the oracle gives ") append: (ParseOracle::describe parsed: got))
+        append: (", the table " append: (ParseOracle::describe parsed: (u parsed)))).
+    out := out push: (u case).
+  ].
+  umax := ParseOracle::bound name: "umax".
+  bang := text t: "!".
+  base := 2.
+  [ base <= 36 ] whileTrue: [
+    overText := try ParseOracle::spell value: umax + (1 as: Decimal) base: base.
+    topText := try ParseOracle::spell value: umax base: base.
+    over := text t: overText.
+    top := text t: topText.
+    bad := ParseOracle::invalidUnit base: base.
+    out := (((out push: (row key: "umax+1" data: over base: base))
+      push: (row key: "umax+1 then !" data: (over append: bang) base: base))
+      push: (row key: "umax+1 upper" data: (ParseOracle::upper data: over) base: base))
+      push: (row key: "umax+1 zeros" data: ((text t: (ParseOracle::repeat text: "0" count: 90)) append: over) base: base).
+    out := (((out push: (row key: "umax then bad" data: (top append: bad) base: base))
+      push: (row key: "umax then BAD" data: (top append: (ParseOracle::upper data: bad)) base: base))
+      push: (row key: "umax+1 short" data: (over sliceFrom: 0 to: (over count) - 1) base: base))
+      push: (row key: "umax zeros" data: ((text t: (ParseOracle::repeat text: "0" count: 300)) append: top) base: base).
+    out := ((((out push: (row key: "plus" data: ((text t: "+") append: top) base: base))
+      push: (row key: "minus zero" data: (text t: "-0") base: base))
+      push: (row key: "nul" data: (raw units: #( 49, 0 )) base: base))
+      push: (row key: "non-ascii" data: (raw units: #( 49, 195, 169 )) base: base))
+      push: (row key: "zero then sign" data: (text t: "00+1") base: base).
+    base := base + 1.
+  ].
+  ret Ok { v: out }.
+].
+
+export lines of: i32 -> Result[List[Text]] [
+  out := List empty: Text.
+  all := try cases of: 0.
+  all forEach: [ :case |
+    parsed := parsedOf case: case.
+    base := Text from: (case base).
+    out := out push: ((("(* " append: (case label)) append: ", base ") append: (base append: " *)")).
+    (ParseOracle::calls target: "C" data: (case data)) forEach: [ :l | out := out push: l ].
+    ((parsed status) = "Ok")
+      ifTrue: [
+        value := try (parsed value) ifSome: [ :v | Ok { v: v } ] ifNone: [ Fail { err: (Suite::problem why: "Ok without a value") } ].
+        whole := try (case base) tryAs: i32.
+        spelled := try ParseOracle::spell value: value base: whole.
+        (ParseOracle::textCalls target: "C" data: (text t: spelled) first: "K" more: "K") forEach: [ :l | out := out push: l ].
+        w := try ParseOracle::word value: value.
+        out := out push: ((((((("C.Format(" append: w) append: ", ") append: base) append: "); C.Unsigned(")
+          append: base) append: ", P.Ok, -1, ") append: (w append: ");")).
+      ]
+      ifFalse: [
+        out := out push: ((((("C.Fail(" append: (ParseOracle::literal value: (case base))) append: ", P.")
+          append: (parsed status)) append: ", ") append: ((Text from: (parsed at)) append: ");")).
+      ].
+  ].
+  ret Ok { v: out }.
+].
+
+fitMax of: i32 -> i32 [ ret 70. ].
+
+fitModule of: i32 -> Text [
+  procs := List empty: Text.
+  arms := List empty: Text.
+  n := 1.
+  [ n <= (fitMax of: 0) ] whileTrue: [
+    t := "PROCEDURE B#N#(value: UINT64; base: INTEGER; VAR out: ARRAY OF BYTE): INTEGER;\nVAR a: ARRAY #N# OF BYTE; i, count: INTEGER;\nBEGIN\n  FOR i := 0 TO #M# DO a[i] := Sentinel END;\n  count := U.FormatBytes(a, value, base);\n  FOR i := 0 TO #M# DO out[i] := a[i] END;\n  RETURN count\nEND B#N#;\n".
+    procs := procs push: ((t replace: "#N#" with: (Text from: n)) replace: "#M#" with: (Text from: n - 1)).
+    arms := arms push: ((((Text from: n) append: ": r := B") append: (Text from: n)) append: "(value, base, out)").
+    n := n + 1.
+  ].
+  head := ("MODULE Fit;\nIMPORT U := Text.Unsigned;\n\nCONST Max* = " append: (Text from: (fitMax of: 0)))
+    append: "; Sentinel* = 170;\n\n".
+  ret ((((head append: (procs join: "\n"))
+    append: "PROCEDURE FormatExact*(value: UINT64; base, n: INTEGER; VAR out: ARRAY OF BYTE): INTEGER;\n")
+    append: "VAR r: INTEGER;\nBEGIN\n  CASE n OF\n    ") append: (arms join: "\n  | "))
+    append: "\n  END;\n  RETURN r\nEND FormatExact;\nEND Fit.\n".
+].
+
+;; unsigned_vectors.py's expect_proc(): each base's sequence count and digest,
+;; ending at "END Expect;\n\n".
+export expectProc of: i32 -> Result[Text] [
+  expect := try ParseOracle::expectProc name: "Expect" unsigned: true.
+  ret Ok { v: (expect append: "\n") }.
+].
+
+;; Oracle.ob and Fit.ob into the client's src. Gives the number of cases.
+export generate workspace: Suite::Workspace package: Text -> Result[i32] [
+  out := try lines of: 0.
+  expect := try expectProc of: 0.
+  oracle := ParseOracle::runModule name: "Oracle" imports: "C := Check, P := Text.Parse, SYSTEM"
+    numbered: (ParseOracle::numbered prefix: "Cases" cases: out per: 40) extra: expect.
+  try Suite::write workspace: workspace relative: (package append: "/src/Oracle.ob") content: oracle.
+  try Suite::write workspace: workspace relative: (package append: "/src/Fit.ob") content: (fitModule of: 0).
+  all := try cases of: 0.
+  ret Ok { v: (all count) }.
+].

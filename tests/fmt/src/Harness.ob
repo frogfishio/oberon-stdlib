@@ -1,0 +1,120 @@
+MODULE Harness;
+(* The TEXT-FMT-TESTS shared harness: every case runs through the STRING
+   procedure and the builder procedure with the same input and style. *)
+IMPORT Text, F := Text.Fmt, B := Text.Builder;
+
+CONST Txt* = 0; Int* = 1; Fix* = 2;
+
+TYPE Case* = RECORD
+  kind*: INTEGER;
+  text*: STRING;
+  value*, base*, places*: INTEGER;
+  real*: REAL
+END;
+
+VAR count*: INTEGER;
+
+PROCEDURE Style*(VAR s: F.Style; width, align: INTEGER; fill: CHAR);
+BEGIN F.Default(s); s.width := width; s.align := align; s.fill := fill
+END Style;
+
+PROCEDURE Field(c: Case; style: F.Style; VAR result: STRING): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF c.kind = Txt THEN status := F.TextField(c.text, style, result)
+  ELSIF c.kind = Int THEN status := F.Int(c.value, c.base, style, result)
+  ELSE status := F.Fixed(c.real, c.places, style, result)
+  END;
+  RETURN status
+END Field;
+
+PROCEDURE Append(VAR b: B.Builder; c: Case; style: F.Style): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF c.kind = Txt THEN status := F.AppendText(b, c.text, style)
+  ELSIF c.kind = Int THEN status := F.AppendInt(b, c.value, c.base, style)
+  ELSE status := F.AppendFixed(b, c.real, c.places, style)
+  END;
+  RETURN status
+END Append;
+
+PROCEDURE SameStyle(a, b: F.Style): BOOLEAN;
+BEGIN RETURN (a.width = b.width) & (a.align = b.align) & (a.fill = b.fill)
+END SameStyle;
+
+(* Builder seeded with "é:" (3 bytes) and room bytes after it. *)
+PROCEDURE Seeded(VAR b: B.Builder; room: INTEGER; VAR snap: STRING);
+BEGIN
+  ASSERT(B.Init(b, 3 + room)); ASSERT(B.Append(b, "é:"));
+  snap := B.Snapshot(b)
+END Seeded;
+
+PROCEDURE Unchanged(VAR b: B.Builder; snap: STRING; room: INTEGER);
+BEGIN
+  ASSERT(B.Snapshot(b) = "é:"); ASSERT(snap = "é:");
+  ASSERT(B.Available(b) = room); ASSERT(B.UTF8Length(b) = 3); ASSERT(B.Length(b) = 2)
+END Unchanged;
+
+PROCEDURE Appended(VAR b: B.Builder; c: Case; style: F.Style; want: STRING; room: INTEGER);
+VAR snap: STRING; copy: F.Style; n: INTEGER;
+BEGIN
+  n := Text.UTF8Length(want);
+  Seeded(b, room, snap); copy := style;
+  ASSERT(Append(b, c, style) = F.Ok);
+  ASSERT(SameStyle(copy, style));
+  ASSERT(B.Snapshot(b) = "é:" + want); ASSERT(snap = "é:");
+  ASSERT(B.Available(b) = room - n);
+  ASSERT(B.Length(b) = 2 + LEN(want))
+END Appended;
+
+(* A successful case: exact room, spare room, one byte short then a retry. *)
+PROCEDURE Ok*(c: Case; style: F.Style; want: STRING);
+VAR result, snap: STRING; b: B.Builder; copy, plain: F.Style; n: INTEGER;
+BEGIN
+  INC(count);
+  result := "keep"; copy := style;
+  ASSERT(Field(c, style, result) = F.Ok);
+  ASSERT(result = want); ASSERT(SameStyle(copy, style));
+  n := Text.UTF8Length(want);
+  Appended(b, c, style, want, n);
+  Appended(b, c, style, want, n + 7);
+  IF n > 0 THEN
+    Seeded(b, n - 1, snap);
+    ASSERT(Append(b, c, style) = F.NoSpace);
+    Unchanged(b, snap, n - 1);
+    F.Default(plain);
+    ASSERT(F.AppendText(b, "", plain) = F.Ok); Unchanged(b, snap, n - 1);
+    IF n > 1 THEN ASSERT(B.Append(b, "z")); ASSERT(B.Snapshot(b) = "é:z") END
+  ELSE
+    Seeded(b, 0, snap);
+    ASSERT(Append(b, c, style) = F.Ok); Unchanged(b, snap, 0)
+  END
+END Ok;
+
+(* An argument error: reported before any capacity check, with room and with
+   a full builder; nothing changes. *)
+PROCEDURE Fails*(c: Case; style: F.Style; status: INTEGER);
+VAR result, snap: STRING; b: B.Builder; copy: F.Style;
+BEGIN
+  INC(count);
+  result := "keep"; copy := style;
+  ASSERT(Field(c, style, result) = status);
+  ASSERT(result = "keep"); ASSERT(SameStyle(copy, style));
+  Seeded(b, 64, snap);
+  ASSERT(Append(b, c, style) = status); Unchanged(b, snap, 64);
+  Seeded(b, 0, snap);
+  ASSERT(Append(b, c, style) = status); Unchanged(b, snap, 0)
+END Fails;
+
+PROCEDURE SetText*(VAR c: Case; s: STRING);
+BEGIN c.kind := Txt; c.text := s
+END SetText;
+
+PROCEDURE SetInt*(VAR c: Case; value, base: INTEGER);
+BEGIN c.kind := Int; c.value := value; c.base := base
+END SetInt;
+
+PROCEDURE SetReal*(VAR c: Case; value: REAL; places: INTEGER);
+BEGIN c.kind := Fix; c.real := value; c.places := places
+END SetReal;
+END Harness.

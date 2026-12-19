@@ -1,0 +1,146 @@
+MODULE Time;
+IMPORT Host;
+
+CONST
+  Max = 9223372036854775807;
+  (* Largest timeout accepted by the bounded host waits. *)
+  MaxWaitMillis* = 2147483647;
+TYPE
+  Duration* = RECORD ns: INTEGER END;
+  Instant* = RECORD ns: INTEGER END;
+  Timestamp* = RECORD ns: INTEGER END;
+  Clock* = RECORD
+    simulated: BOOLEAN;
+    tick: Instant;
+    wall: Timestamp
+  END;
+
+PROCEDURE Scale(value, unit: INTEGER; VAR d: Duration): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := (value >= 0) & (value <= Max DIV unit);
+  IF ok THEN d.ns := value * unit END;
+  RETURN ok
+END Scale;
+
+PROCEDURE Nanoseconds*(n: INTEGER; VAR d: Duration): BOOLEAN;
+BEGIN RETURN Scale(n, 1, d) END Nanoseconds;
+
+PROCEDURE Milliseconds*(n: INTEGER; VAR d: Duration): BOOLEAN;
+BEGIN RETURN Scale(n, 1000000, d) END Milliseconds;
+
+PROCEDURE Seconds*(n: INTEGER; VAR d: Duration): BOOLEAN;
+BEGIN RETURN Scale(n, 1000000000, d) END Seconds;
+
+PROCEDURE InNanoseconds*(d: Duration): INTEGER;
+BEGIN RETURN d.ns END InNanoseconds;
+
+PROCEDURE InMilliseconds*(d: Duration): INTEGER;
+BEGIN RETURN d.ns DIV 1000000 END InMilliseconds;
+
+PROCEDURE InSeconds*(d: Duration): INTEGER;
+BEGIN RETURN d.ns DIV 1000000000 END InSeconds;
+
+(* Shortest whole-millisecond wait not shorter than d, capped at
+   MaxWaitMillis. A capped wait wakes early. Recompute from the deadline
+   after every wake. *)
+PROCEDURE WaitMillis*(d: Duration): INTEGER;
+VAR ms: INTEGER;
+BEGIN
+  ms := d.ns DIV 1000000;
+  IF d.ns MOD 1000000 # 0 THEN INC(ms) END;
+  IF ms > MaxWaitMillis THEN ms := MaxWaitMillis END;
+  RETURN ms
+END WaitMillis;
+
+PROCEDURE Add*(a, b: Duration; VAR sum: Duration): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := a.ns <= Max - b.ns;
+  IF ok THEN sum.ns := a.ns + b.ns END;
+  RETURN ok
+END Add;
+
+PROCEDURE Subtract*(a, b: Duration; VAR difference: Duration): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := a.ns >= b.ns;
+  IF ok THEN difference.ns := a.ns - b.ns END;
+  RETURN ok
+END Subtract;
+
+PROCEDURE FromUnixNanos*(n: INTEGER; VAR stamp: Timestamp);
+BEGIN stamp.ns := n END FromUnixNanos;
+
+PROCEDURE UnixNanos*(stamp: Timestamp): INTEGER;
+BEGIN RETURN stamp.ns END UnixNanos;
+
+PROCEDURE Elapsed*(start, finish: Instant; VAR d: Duration): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := finish.ns >= start.ns;
+  IF ok THEN d.ns := finish.ns - start.ns END;
+  RETURN ok
+END Elapsed;
+
+PROCEDURE Deadline*(start: Instant; delay: Duration; VAR due: Instant): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := start.ns <= Max - delay.ns;
+  IF ok THEN due.ns := start.ns + delay.ns END;
+  RETURN ok
+END Deadline;
+
+PROCEDURE Expired*(now, due: Instant): BOOLEAN;
+BEGIN RETURN now.ns >= due.ns END Expired;
+
+PROCEDURE Remaining*(now, due: Instant; VAR d: Duration);
+BEGIN
+  IF now.ns >= due.ns THEN d.ns := 0 ELSE d.ns := due.ns - now.ns END
+END Remaining;
+
+(* A zero-initialized clock reads the system. Simulation is local to one value. *)
+PROCEDURE System*(VAR clock: Clock);
+BEGIN clock.simulated := FALSE END System;
+
+PROCEDURE Simulate*(VAR clock: Clock; initial: Timestamp);
+BEGIN
+  clock.simulated := TRUE; clock.tick.ns := 0; clock.wall := initial
+END Simulate;
+
+PROCEDURE Now*(clock: Clock; VAR instant: Instant);
+BEGIN
+  IF clock.simulated THEN instant := clock.tick ELSE instant.ns := Host.Monotonic() END
+END Now;
+
+PROCEDURE Wall*(clock: Clock; VAR stamp: Timestamp);
+BEGIN
+  IF clock.simulated THEN stamp := clock.wall ELSE stamp.ns := Host.Wall() END
+END Wall;
+
+PROCEDURE Since*(clock: Clock; start: Instant; VAR d: Duration): BOOLEAN;
+VAR finish: Instant;
+BEGIN
+  Now(clock, finish);
+  RETURN Elapsed(start, finish, d)
+END Since;
+
+PROCEDURE SetWall*(VAR clock: Clock; stamp: Timestamp): BOOLEAN;
+BEGIN
+  IF clock.simulated THEN clock.wall := stamp END;
+  RETURN clock.simulated
+END SetWall;
+
+PROCEDURE Advance*(VAR clock: Clock; step: Duration): BOOLEAN;
+VAR ok: BOOLEAN; limit: INTEGER;
+BEGIN
+  limit := Max - step.ns;
+  ok := clock.simulated & (clock.tick.ns <= limit) & (clock.wall.ns <= limit);
+  IF ok THEN
+    clock.tick.ns := clock.tick.ns + step.ns;
+    clock.wall.ns := clock.wall.ns + step.ns
+  END;
+  RETURN ok
+END Advance;
+
+END Time.

@@ -1,0 +1,282 @@
+MODULE Main;
+IMPORT P := Text.Parse, Bytes, Radix;
+
+CONST Max = 9223372036854775807;
+
+(* Guard each token and test the same bytes with a different coordinate origin. *)
+PROCEDURE Number(data: ARRAY OF BYTE; expected, offset, answer: INTEGER);
+VAR chars: ARRAY 24 OF CHAR; src: ARRAY 26 OF BYTE; part: Bytes.Range;
+    n, i, status, at, value: INTEGER;
+BEGIN
+  n := LEN(data);
+  FOR i := 0 TO n - 1 DO chars[i] := CHR(data[i]); src[i+3] := data[i] END;
+  chars[n] := 0X; src[0] := 255; src[1] := 45; src[2] := 48; src[n+3] := 57;
+  value := 77; at := 88;
+  status := P.Integer(chars, value, at);
+  ASSERT((status = expected) & (at = offset) & (value = answer));
+  value := 77; at := 88;
+  status := P.IntegerBytes(data, value, at);
+  ASSERT((status = expected) & (at = offset) & (value = answer));
+  value := 77; at := 88;
+  status := P.IntegerBytesPrefix(data, n, value, at);
+  ASSERT((status = expected) & (at = offset) & (value = answer));
+  part.start := 3; part.count := n; value := 77; at := 88;
+  status := P.IntegerField(src, part, value, at);
+  ASSERT((status = expected) & (value = answer));
+  IF offset < 0 THEN ASSERT(at = -1) ELSE ASSERT(at = offset + 3) END;
+  ASSERT((part.start = 3) & (part.count = n))
+END Number;
+
+PROCEDURE Flag(data: ARRAY OF BYTE; expected, offset: INTEGER; answer: BOOLEAN);
+VAR chars: ARRAY 8 OF CHAR; src: ARRAY 12 OF BYTE; part: Bytes.Range;
+    n, i, status, at: INTEGER; seed, value, want: BOOLEAN;
+BEGIN
+  n := LEN(data);
+  FOR i := 0 TO n - 1 DO chars[i] := CHR(data[i]); src[i+3] := data[i] END;
+  chars[n] := 0X; src[0] := 255; src[1] := 0; src[2] := 61; src[n+3] := 57;
+  part.start := 3; part.count := n;
+  FOR i := 0 TO 1 DO
+    seed := i = 1;
+    IF expected = P.Ok THEN want := answer ELSE want := seed END;
+    value := seed; at := 88;
+    status := P.Boolean(chars, value, at);
+    ASSERT((status = expected) & (at = offset) & (value = want));
+    value := seed; at := 88;
+    status := P.BooleanBytes(data, value, at);
+    ASSERT((status = expected) & (at = offset) & (value = want));
+    value := seed; at := 88;
+    status := P.BooleanField(src, part, value, at);
+    ASSERT((status = expected) & (value = want));
+    IF offset < 0 THEN ASSERT(at = -1) ELSE ASSERT(at = offset + 3) END;
+    ASSERT((part.start = 3) & (part.count = n))
+  END
+END Flag;
+
+PROCEDURE Empty(start: INTEGER);
+VAR src: ARRAY 4 OF BYTE; part: Bytes.Range; status, at, value: INTEGER; flag: BOOLEAN;
+BEGIN
+  part.start := start; part.count := 0;
+  value := 77; at := 88;
+  status := P.IntegerField(src, part, value, at);
+  ASSERT((status = P.MissingDigits) & (at = start) & (value = 77));
+  flag := TRUE; at := 88;
+  status := P.BooleanField(src, part, flag, at);
+  ASSERT((status = P.InvalidBoolean) & (at = start) & flag);
+  flag := FALSE; at := 88;
+  status := P.BooleanField(src, part, flag, at);
+  ASSERT((status = P.InvalidBoolean) & (at = start) & ~flag)
+END Empty;
+
+PROCEDURE Invalid(start, count: INTEGER);
+VAR src: ARRAY 4 OF BYTE; part: Bytes.Range; status, at, value, i: INTEGER; flag: BOOLEAN;
+BEGIN
+  part.start := start; part.count := count;
+  value := 77; at := 88;
+  status := P.IntegerField(src, part, value, at);
+  ASSERT((status = P.InvalidRange) & (at = -1) & (value = 77));
+  FOR i := 0 TO 1 DO
+    flag := i = 1; at := 88;
+    status := P.BooleanField(src, part, flag, at);
+    ASSERT((status = P.InvalidRange) & (at = -1) & (flag = (i = 1)))
+  END;
+  ASSERT((part.start = start) & (part.count = count))
+END Invalid;
+
+PROCEDURE Prefix(count, expected, offset, answer: INTEGER);
+VAR data: ARRAY 3 OF BYTE; status, value, at: INTEGER;
+BEGIN
+  data[0] := 49; data[1] := 50; data[2] := 120;
+  value := 77; at := 88;
+  status := P.IntegerBytesPrefix(data, count, value, at);
+  ASSERT((status = expected) & (at = offset) & (value = answer))
+END Prefix;
+
+PROCEDURE Scratch;
+VAR src: ARRAY 21 OF BYTE; digits: ARRAY 6 OF BYTE; line, key, part: Bytes.Range;
+    status, value, at, i: INTEGER; flag: BOOLEAN;
+BEGIN
+  src[12] := 112; src[13] := 111; src[14] := 114; src[15] := 116; src[16] := 61;
+  src[17] := 57; src[18] := 48; src[19] := 120; src[20] := 48;
+  line.start := 12; line.count := 9;
+  status := Bytes.CutByte(src, line, 61, key, part);
+  ASSERT((status = Bytes.Found) & (part.start = 17) & (part.count = 4));
+  value := 77; at := 88;
+  status := P.IntegerField(src, part, value, at);
+  ASSERT((status = P.InvalidDigit) & (at = 19) & (value = 77));
+  FOR i := 0 TO 5 DO digits[i] := 49 + i END;
+  digits[0] := 52; digits[1] := 50;
+  part.start := 0; part.count := 2;
+  status := P.IntegerField(digits, part, value, at);
+  ASSERT((status = P.Ok) & (value = 42) & (at = -1));
+  status := P.IntegerBytes(digits, value, at);
+  ASSERT((status = P.Ok) & (value = 423456));
+  digits[0] := 102; digits[1] := 97; digits[2] := 108; digits[3] := 115; digits[4] := 101;
+  part.count := 4; flag := TRUE;
+  status := P.BooleanField(digits, part, flag, at);
+  ASSERT((status = P.InvalidBoolean) & (at = 4) & flag);
+  part.count := 5;
+  status := P.BooleanField(digits, part, flag, at);
+  ASSERT((status = P.Ok) & (at = -1) & ~flag)
+END Scratch;
+
+PROCEDURE Boundaries;
+VAR chars: ARRAY 6 OF CHAR; bytes: ARRAY 5 OF BYTE; long: ARRAY 1025 OF BYTE;
+    i, value, status, at: INTEGER; flag: BOOLEAN; part: Bytes.Range;
+BEGIN
+  bytes[0] := 116; bytes[1] := 114; bytes[2] := 117; bytes[3] := 101; bytes[4] := 0;
+  FOR i := 0 TO 4 DO chars[i] := CHR(bytes[i]) END;
+  chars[5] := 78X; flag := FALSE;
+  status := P.Boolean(chars, flag, at);
+  ASSERT((status = P.Ok) & flag & (at = -1));
+  status := P.BooleanBytes(bytes, flag, at);
+  ASSERT((status = P.InvalidBoolean) & flag & (at = 4));
+  chars[0] := 31X; chars[1] := 0X; chars[2] := 32X;
+  status := P.Integer(chars, value, at);
+  ASSERT((status = P.Ok) & (value = 1));
+  bytes[0] := 49; bytes[1] := 0; bytes[2] := 50;
+  status := P.IntegerBytesPrefix(bytes, 3, value, at);
+  ASSERT((status = P.InvalidDigit) & (value = 1) & (at = 1));
+  bytes[1] := 195; bytes[2] := 169;
+  status := P.IntegerBytesPrefix(bytes, 3, value, at);
+  ASSERT((status = P.InvalidDigit) & (at = 1));
+  FOR i := 0 TO 1023 DO long[i] := 48 END;
+  long[1024] := 55; part.start := 0; part.count := 1025;
+  status := P.IntegerField(long, part, value, at);
+  ASSERT((status = P.Ok) & (value = 7));
+  long[513] := 120;
+  status := P.IntegerField(long, part, value, at);
+  ASSERT((status = P.InvalidDigit) & (at = 513) & (value = 7))
+END Boundaries;
+
+PROCEDURE Vectors;
+VAR
+  b1: ARRAY 1 OF BYTE;
+  b2: ARRAY 2 OF BYTE;
+  b3: ARRAY 3 OF BYTE;
+  b4: ARRAY 4 OF BYTE;
+  b5: ARRAY 5 OF BYTE;
+  b6: ARRAY 6 OF BYTE;
+  b19: ARRAY 19 OF BYTE;
+  b20: ARRAY 20 OF BYTE;
+BEGIN
+  (* N02 *)
+  b1[0] := 43;
+  Number(b1, P.MissingDigits, 1, 77);
+  (* N03 *)
+  b1[0] := 45;
+  Number(b1, P.MissingDigits, 1, 77);
+  (* N04 *)
+  b2[0] := 43; b2[1] := 120;
+  Number(b2, P.InvalidDigit, 1, 77);
+  (* N05 *)
+  b3[0] := 32; b3[1] := 52; b3[2] := 50;
+  Number(b3, P.InvalidDigit, 0, 77);
+  (* N06 *)
+  b3[0] := 52; b3[1] := 50; b3[2] := 32;
+  Number(b3, P.InvalidDigit, 2, 77);
+  (* N07 *)
+  b3[0] := 49; b3[1] := 50; b3[2] := 120;
+  Number(b3, P.InvalidDigit, 2, 77);
+  (* N08 *)
+  b5[0] := 49; b5[1] := 95; b5[2] := 48; b5[3] := 48; b5[4] := 48;
+  Number(b5, P.InvalidDigit, 1, 77);
+  (* N09 *)
+  b5[0] := 43; b5[1] := 48; b5[2] := 48; b5[3] := 52; b5[4] := 50;
+  Number(b5, P.Ok, -1, 42);
+  (* N10 *)
+  b2[0] := 45; b2[1] := 48;
+  Number(b2, P.Ok, -1, 0);
+  (* N11 *)
+  b19[0] := 57; b19[1] := 50; b19[2] := 50; b19[3] := 51; b19[4] := 51;
+  b19[5] := 55; b19[6] := 50; b19[7] := 48; b19[8] := 51; b19[9] := 54;
+  b19[10] := 56; b19[11] := 53; b19[12] := 52; b19[13] := 55; b19[14] := 55;
+  b19[15] := 53; b19[16] := 56; b19[17] := 48; b19[18] := 55;
+  Number(b19, P.Ok, -1, 9223372036854775807);
+  (* N12 *)
+  b19[0] := 57; b19[1] := 50; b19[2] := 50; b19[3] := 51; b19[4] := 51;
+  b19[5] := 55; b19[6] := 50; b19[7] := 48; b19[8] := 51; b19[9] := 54;
+  b19[10] := 56; b19[11] := 53; b19[12] := 52; b19[13] := 55; b19[14] := 55;
+  b19[15] := 53; b19[16] := 56; b19[17] := 48; b19[18] := 56;
+  Number(b19, P.Overflow, 18, 77);
+  (* N13 *)
+  b20[0] := 45; b20[1] := 57; b20[2] := 50; b20[3] := 50; b20[4] := 51;
+  b20[5] := 51; b20[6] := 55; b20[7] := 50; b20[8] := 48; b20[9] := 51;
+  b20[10] := 54; b20[11] := 56; b20[12] := 53; b20[13] := 52; b20[14] := 55;
+  b20[15] := 55; b20[16] := 53; b20[17] := 56; b20[18] := 48; b20[19] := 56;
+  Number(b20, P.Ok, -1, -Max - 1);
+  (* N14 *)
+  b20[0] := 45; b20[1] := 57; b20[2] := 50; b20[3] := 50; b20[4] := 51;
+  b20[5] := 51; b20[6] := 55; b20[7] := 50; b20[8] := 48; b20[9] := 51;
+  b20[10] := 54; b20[11] := 56; b20[12] := 53; b20[13] := 52; b20[14] := 55;
+  b20[15] := 55; b20[16] := 53; b20[17] := 56; b20[18] := 48; b20[19] := 57;
+  Number(b20, P.Overflow, 19, 77);
+  (* N15 *)
+  b20[0] := 57; b20[1] := 50; b20[2] := 50; b20[3] := 51; b20[4] := 51;
+  b20[5] := 55; b20[6] := 50; b20[7] := 48; b20[8] := 51; b20[9] := 54;
+  b20[10] := 56; b20[11] := 53; b20[12] := 52; b20[13] := 55; b20[14] := 55;
+  b20[15] := 53; b20[16] := 56; b20[17] := 48; b20[18] := 56; b20[19] := 120;
+  Number(b20, P.Overflow, 18, 77);
+  (* N16 *)
+  b3[0] := 49; b3[1] := 46; b3[2] := 48;
+  Number(b3, P.InvalidDigit, 1, 77);
+  (* N31 *)
+  b3[0] := 45; b3[1] := 45; b3[2] := 49;
+  Number(b3, P.InvalidDigit, 1, 77);
+  (* N32 *)
+  b1[0] := 48;
+  Number(b1, P.Ok, -1, 0);
+  (* B01 *)
+  b4[0] := 116; b4[1] := 114; b4[2] := 117; b4[3] := 101;
+  Flag(b4, P.Ok, -1, TRUE);
+  (* B02 *)
+  b5[0] := 102; b5[1] := 97; b5[2] := 108; b5[3] := 115; b5[4] := 101;
+  Flag(b5, P.Ok, -1, FALSE);
+  (* B04 *)
+  b3[0] := 116; b3[1] := 114; b3[2] := 117;
+  Flag(b3, P.InvalidBoolean, 3, FALSE);
+  (* B05 *)
+  b4[0] := 102; b4[1] := 97; b4[2] := 108; b4[3] := 115;
+  Flag(b4, P.InvalidBoolean, 4, FALSE);
+  (* B06 *)
+  b5[0] := 70; b5[1] := 97; b5[2] := 108; b5[3] := 115; b5[4] := 101;
+  Flag(b5, P.InvalidBoolean, 0, FALSE);
+  (* B07 *)
+  b4[0] := 116; b4[1] := 82; b4[2] := 117; b4[3] := 101;
+  Flag(b4, P.InvalidBoolean, 1, FALSE);
+  (* B08 *)
+  b5[0] := 116; b5[1] := 114; b5[2] := 117; b5[3] := 116; b5[4] := 104;
+  Flag(b5, P.InvalidBoolean, 3, FALSE);
+  (* B09 *)
+  b6[0] := 102; b6[1] := 97; b6[2] := 108; b6[3] := 115; b6[4] := 101;
+  b6[5] := 33;
+  Flag(b6, P.InvalidBoolean, 5, FALSE);
+  (* B10 *)
+  b1[0] := 49;
+  Flag(b1, P.InvalidBoolean, 0, FALSE);
+  (* B11 *)
+  b3[0] := 121; b3[1] := 101; b3[2] := 115;
+  Flag(b3, P.InvalidBoolean, 0, FALSE);
+  (* B12 *)
+  b5[0] := 32; b5[1] := 116; b5[2] := 114; b5[3] := 117; b5[4] := 101;
+  Flag(b5, P.InvalidBoolean, 0, FALSE);
+  (* B13 *)
+  b5[0] := 116; b5[1] := 114; b5[2] := 117; b5[3] := 101; b5[4] := 32;
+  Flag(b5, P.InvalidBoolean, 4, FALSE);
+END Vectors;
+
+PROCEDURE main(): INTEGER;
+BEGIN
+  Vectors;
+  Empty(3); Empty(4);
+  Invalid(-1, 0); Invalid(0, -1); Invalid(5, 0); Invalid(3, 2);
+  Invalid(1, Max); Invalid(-Max - 1, 0); Invalid(Max, 1);
+  Prefix(2, P.Ok, -1, 12); Prefix(3, P.InvalidDigit, 2, 77);
+  Prefix(0, P.MissingDigits, 0, 77);
+  Prefix(-1, P.InvalidDigit, 0, 77); Prefix(4, P.InvalidDigit, 0, 77);
+  Prefix(-Max - 1, P.InvalidDigit, 0, 77); Prefix(Max, P.InvalidDigit, 0, 77);
+  Scratch;
+  Boundaries;
+  Radix.Run;
+  RETURN 0
+END main;
+END Main.

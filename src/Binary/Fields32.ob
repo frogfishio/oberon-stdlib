@@ -1,0 +1,42 @@
+MODULE Binary;
+IMPORT Bytes;
+
+PROCEDURE ReadU32LE*(src: ARRAY OF BYTE; VAR pos: INTEGER; VAR value: INTEGER): BOOLEAN;
+BEGIN RETURN ReadWord(src, pos, value, 4, TRUE, FALSE)
+END ReadU32LE;
+
+PROCEDURE TakeU32LE*(src: ARRAY OF BYTE; VAR remaining: Bytes.Range; VAR value: INTEGER): INTEGER;
+BEGIN RETURN TakeWord(src, remaining, value, 4, TRUE, FALSE)
+END TakeU32LE;
+
+PROCEDURE WriteU32LE*(VAR dst: ARRAY OF BYTE; VAR pos: INTEGER; value: INTEGER): BOOLEAN;
+BEGIN
+  RETURN (value >= 0) & (value <= 4294967295) & Store(dst, pos, value, 4, TRUE)
+END WriteU32LE;
+
+PROCEDURE ReadI32BE*(src: ARRAY OF BYTE; VAR pos: INTEGER; VAR value: INTEGER): BOOLEAN;
+BEGIN RETURN ReadWord(src, pos, value, 4, FALSE, TRUE)
+END ReadI32BE;
+
+PROCEDURE TakeI32BE*(src: ARRAY OF BYTE; VAR remaining: Bytes.Range; VAR value: INTEGER): INTEGER;
+BEGIN RETURN TakeWord(src, remaining, value, 4, FALSE, TRUE)
+END TakeI32BE;
+
+PROCEDURE WriteI32BE*(VAR dst: ARRAY OF BYTE; VAR pos: INTEGER; value: INTEGER): BOOLEAN;
+BEGIN
+  RETURN (value >= -2147483648) & (value <= 2147483647) & Store(dst, pos, value, 4, FALSE)
+END WriteI32BE;
+
+PROCEDURE ReadI32LE*(src: ARRAY OF BYTE; VAR pos: INTEGER; VAR value: INTEGER): BOOLEAN;
+BEGIN RETURN ReadWord(src, pos, value, 4, TRUE, TRUE)
+END ReadI32LE;
+
+PROCEDURE TakeI32LE*(src: ARRAY OF BYTE; VAR remaining: Bytes.Range; VAR value: INTEGER): INTEGER;
+BEGIN RETURN TakeWord(src, remaining, value, 4, TRUE, TRUE)
+END TakeI32LE;
+
+PROCEDURE WriteI32LE*(VAR dst: ARRAY OF BYTE; VAR pos: INTEGER; value: INTEGER): BOOLEAN;
+BEGIN
+  RETURN (value >= -2147483648) & (value <= 2147483647) & Store(dst, pos, value, 4, TRUE)
+END WriteI32LE;
+END Binary.

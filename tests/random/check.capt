@@ -1,0 +1,252 @@
+;; Resolve Random and run the native public client, then a second client
+;; generated from an independent unsigned-word oracle (the former
+;; tests/random/reference.py, ported below; it writes the same client text):
+;; streams for six seeds, bounded draws and five shuffles, each replayed by
+;; Random and compared with the oracle.
+;;
+;; Both clients are built unoptimized with --heap-stats, as check.py builds
+;; them. The suite has no compiler-free model: check.py runs the oracle only to
+;; write the second client.
+;;
+;; The oracle's 32-bit and, or, xor, shifts and rotations are Std::Words
+;; (DR-0046 §2) on i64 words masked to 32 bits, as reference.py masks its
+;; unbounded integers. The oracle is deterministic: no samples, no seed of
+;; Captain's own.
+;;
+;;   native stdlib: P scratch: S gritpack: G [compiler: C]
+;;                        every import bound, and, given C, both clients
+module Oberon::RandomCheck.
+
+use Oberon::Suite.
+use Std::Words.
+
+;; --- the oracle -------------------------------------------------------------------
+
+;; Four unsigned 32-bit words, as reference.py's `words` holds them.
+export struct Stream { a: i64, b: i64, c: i64, d: i64 }.
+export struct Drawn { value: i64, rest: Stream }.
+export struct Shuffled { items: List[i64], rest: Stream }.
+
+;; reference.py's MASK, 2^32 - 1.
+mask x: i32 -> i64 [ ret 4294967295 as: i64. ].
+
+;; reference.py's `rotate(x, k)`: x masked to 32 bits, rotated left by k.
+rotate x: i64 by: i32 -> i64 [
+  w := Words and: x with: (mask x: 0).
+  k := by.
+  ret Words and: (Words or: (Words shiftLeft: w by: k) with: (Words shiftRight: w by: 32 - k)) with: (mask x: 0).
+].
+
+;; reference.py's `words`: the next 32-bit word and the state after it.
+struct Word { value: i64, rest: Stream }.
+
+step stream: Stream -> Word [
+  a := (stream a).
+  b := (stream b).
+  c := (stream c).
+  d := (stream d).
+  value := Words and: ((rotate x: a + d by: 7) + a) with: (mask x: 0).
+  rest := Stream {
+    a: (Words xor: (Words xor: a with: d) with: b),
+    b: (Words xor: (Words xor: b with: c) with: a),
+    c: (Words xor: (Words xor: c with: a) with: (Words and: (Words shiftLeft: b by: 9) with: (mask x: 0))),
+    d: (rotate x: (Words xor: d with: b) by: 11) }.
+  ret Word { value: value, rest: rest }.
+].
+
+;; reference.py's `stream(seed)` before its first value: words from
+;; (seed & MASK, (seed >> 32) & MASK, 2654435769, 3144134277), 16 discarded.
+seeded seed: i64 -> Result[Stream] [
+  s := Stream { a: (Words and: seed with: (mask x: 0)),
+    b: (Words and: (Words shiftRight: seed by: 32) with: (mask x: 0)),
+    c: 2654435769, d: 3144134277 }.
+  k := 0.
+  [ k < 16 ] whileTrue: [
+    s := ((step stream: s) rest).
+    k := k + 1.
+  ].
+  ret Ok { v: s }.
+].
+
+;; One value of `stream`: ((w1 << 32) | w2) >> 1 of the next two words, each
+;; (rotate(a + d, 7) + a) & MASK before the state steps to
+;; (a ^ d ^ b, b ^ c ^ a, c ^ a ^ ((b << 9) & MASK), rotate(d ^ b, 11)).
+draw stream: Stream -> Result[Drawn] [
+  first := step stream: stream.
+  second := step stream: (first rest).
+  value := Words shiftRight: (Words or: (Words shiftLeft: (first value) by: 32) with: (second value)) by: 1.
+  ret Ok { v: Drawn { value: value, rest: (second rest) } }.
+].
+
+;; 2^63, exactly.
+twoTo63 x: i32 -> Decimal [
+  out := 1 as: Decimal.
+  i := 0.
+  [ i < 63 ] whileTrue: [
+    out := out * (2 as: Decimal).
+    i := i + 1.
+  ].
+  ret out.
+].
+
+;; The remainder of a value no less than zero.
+remainder of: i64 by: i64 -> i64 [ ret of - ((of / by) * by). ].
+
+;; reference.py's `below`: a draw at or above 2^63 mod bound, reduced mod bound.
+below stream: Stream bound: i64 -> Result[Drawn] [
+  whole := twoTo63 x: 0.
+  span := bound as: Decimal.
+  low := try (whole - ((whole divide: span scale: 0 rounding: #Floor) * span)) tryAs: i64.
+  got := try draw stream: stream.
+  [ (got value) < low ] whileTrue: [ got := try draw stream: (got rest) ].
+  ret Ok { v: Drawn { value: (remainder of: (got value) by: bound), rest: (got rest) } }.
+].
+
+;; reference.py's `shuffle`: descending Fisher-Yates, j from below(i), then
+;; positions j and i - 1 exchanged.
+shuffle stream: Stream count: i64 -> Result[Shuffled] [
+  items := List empty: i64.
+  k := 0 as: i64.
+  [ k < count ] whileTrue: [
+    items := items push: k.
+    k := k + 1.
+  ].
+  s := stream.
+  i := count.
+  [ i > 1 ] whileTrue: [
+    got := try below stream: s bound: i.
+    s := (got rest).
+    i := i - 1.
+    at := try (i tryAs: i32).
+    j := try ((got value) tryAs: i32).
+    held := items at: at.
+    items := (items at: at put: (items at: j)) at: j put: held.
+  ].
+  ret Ok { v: Shuffled { items: items, rest: s } }.
+].
+
+;; --- the generated client -------------------------------------------------------------
+
+texts of: List[Text] -> List[Text] [ ret of. ].
+integers of: List[i64] -> List[i64] [ ret of. ].
+caseList of: List[Case] -> List[Case] [ ret of. ].
+
+lowest x: i32 -> i64 [ ret ((0 as: i64) - 9223372036854775807) - 1. ].
+
+;; Oberon has no literal for the lowest INTEGER.
+literal seed: i64 -> Text [
+  ret (seed = (lowest x: 0)) ifTrue: [ "-9223372036854775807 - 1" ] ifFalse: [ Text from: seed ].
+].
+
+export struct Case { seed: i64, count: i64 }.
+
+;; One procedure per permutation case: replay the seed, shuffle both array
+;; types, then compare the following draw with the oracle.
+permutation case: Case index: i32 -> Result[List[Text]] [
+  start := try seeded seed: (case seed).
+  shuffled := try shuffle stream: start count: (case count).
+  after := try draw stream: (shuffled rest).
+  name := "Shuffle" append: (Text from: index).
+  n := Text from: (case count).
+  lines := texts of: #( ("PROCEDURE " append: name) append: ";",
+    ((("VAR a, b: Random.State; items: ARRAY " append: n) append: " OF INTEGER; data: ARRAY ") append: n)
+      append: " OF BYTE; i: INTEGER;",
+    (("BEGIN Random.Seed(a, " append: (literal seed: (case seed))) append: "); b := a;"),
+    (("  FOR i := 0 TO " append: (Text from: (case count) - 1)) append: " DO items[i] := i; data[i] := i MOD 256 END;"),
+    "  Random.Shuffle(a, items); Random.ShuffleBytes(b, data);" ).
+  i := 0.
+  [ i < ((shuffled items) count) ] whileTrue: [
+    v := (shuffled items) at: i.
+    at := Text from: i.
+    lines := lines push: ((((((("  ASSERT(items[" append: at) append: "] = ") append: (Text from: v))
+      append: "); ASSERT(data[") append: at) append: "] = ") append: ((Text from: (remainder of: v by: 256)) append: ");")).
+    i := i + 1.
+  ].
+  value := Text from: (after value).
+  lines := lines push: ((("  ASSERT(Random.Next(a) = " append: value) append: "); ASSERT(Random.Next(b) = ")
+    append: (value append: ")")).
+  ret Ok { v: (lines push: (("END " append: name) append: ";")) }.
+].
+
+;; The bounds each seed draws below: small, 2^32 and MAX, then 12 times 2^62 + 1.
+bounds x: i32 -> List[i64] [
+  out := integers of: #( (1 as: i64), (2 as: i64), (3 as: i64), (10 as: i64), (4294967296 as: i64), (9223372036854775807 as: i64) ).
+  k := 0.
+  [ k < 12 ] whileTrue: [
+    out := out push: (4611686018427387905 as: i64).
+    k := k + 1.
+  ].
+  ret out.
+].
+
+;; Six values, the bounded draws, then one more value, for one seed.
+streamLines seed: i64 -> Result[List[Text]] [
+  lines := texts of: #( ("Random.Seed(s, " append: (literal seed: seed)) append: ");" ).
+  s := try seeded seed: seed.
+  k := 0.
+  [ k < 6 ] whileTrue: [
+    got := try draw stream: s.
+    lines := lines push: (("ASSERT(Random.Next(s) = " append: (Text from: (got value))) append: ");").
+    s := (got rest).
+    k := k + 1.
+  ].
+  (bounds x: 0) forEach: [ :n |
+    got := try below stream: s bound: n.
+    lines := lines push: (((("ASSERT(Random.Below(s, " append: (Text from: n)) append: ", x)); ASSERT(x = ")
+      append: (Text from: (got value))) append: ");").
+    s := (got rest).
+  ].
+  last := try draw stream: s.
+  ret Ok { v: (lines push: (("ASSERT(Random.Next(s) = " append: (Text from: (last value))) append: ");")) }.
+].
+
+export struct Client { source: Text, cases: i32 }.
+
+;; check.py's second client, line for line.
+client x: i32 -> Result[Client] [
+  lines := #( "MODULE Main; IMPORT Random;" ).
+  cases := caseList of: #( Case { seed: 7, count: 2 }, Case { seed: 7, count: 3 }, Case { seed: ((0 as: i64) - 5), count: 52 },
+    Case { seed: 1099511627779, count: 257 }, Case { seed: (lowest x: 0), count: 1000 } ).
+  names := List empty: Text.
+  i := 0.
+  [ i < (cases count) ] whileTrue: [
+    part := try permutation case: (cases at: i) index: i.
+    part forEach: [ :line | lines := lines push: line ].
+    names := names push: ("Shuffle" append: (Text from: i)).
+    i := i + 1.
+  ].
+  lines := (lines push: "PROCEDURE main*(): INTEGER;") push: "VAR s: Random.State; x: INTEGER; BEGIN".
+  names forEach: [ :name | lines := lines push: (name append: ";") ].
+  (integers of: #( (0 as: i64), (42 as: i64), ((0 - 1) as: i64), (4294967296 as: i64), (9223372036854775807 as: i64), (lowest x: 0) ))
+    forEach: [ :seed |
+      part := try streamLines seed: seed.
+      part forEach: [ :line | lines := lines push: line ].
+    ].
+  lines := lines push: "RETURN 0 END main; END Main.".
+  ret Ok { v: Client { source: (lines join: "\n"), cases: (names count) } }.
+].
+
+;; --- the native clients -----------------------------------------------------------------
+
+inside workspace: Suite::Workspace -> Result[Text] [
+  try Suite::addBoth workspace: workspace.
+  try Suite::bindImports workspace: workspace requiring: #( "Main", "Random" ).
+  (workspace compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: "passed, without a compiler" } ].
+  try Suite::buildAndRun workspace: workspace flags: #( "--heap-stats" ) out: "random-test"
+    building: 10min running: 30s.
+  generated := try client x: 0.
+  try Suite::write workspace: workspace relative: ((Suite::suiteName workspace: workspace) append: "/src/Main.ob")
+    content: (generated source).
+  try Suite::buildAndRun workspace: workspace flags: #( "--heap-stats" ) out: "random-test"
+    building: 10min running: 30s.
+  report text: (("Random v1 streams, bounds, shuffles and independent vectors passed, including "
+    append: (Text from: (generated cases))) append: " model permutations").
+  ret Ok { v: "passed" }.
+].
+
+;; --- entries ------------------------------------------------------------------------------
+
+export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
+  w := try Suite::open stdlib: stdlib suite: "random" scratch: scratch gritpack: gritpack compiler: compiler.
+  ret Suite::close workspace: w outcome: (inside workspace: w).
+].

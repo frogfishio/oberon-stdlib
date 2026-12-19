@@ -1,0 +1,392 @@
+MODULE Main;
+(* Heap-free Text.Real client (built with --heap none, with and without -O).
+   Expected REAL values are compiler literals, an independent conversion.
+   The bit-exact corpus runs in the driver client. *)
+IMPORT R := Text.Real, P := Text.Parse, Bytes;
+
+CONST
+  Sentinel = 0A5H;
+  MaxInt = 9223372036854775807; MinInt = -MaxInt - 1;
+
+VAR
+  want: ARRAY 400 OF CHAR;
+  src: ARRAY 2200 OF BYTE;
+  zero, negZero, inf, nan, max, minSub, maxSub, minNormal: REAL;
+  a1: ARRAY 1 OF BYTE; a2: ARRAY 2 OF BYTE; a3: ARRAY 3 OF BYTE; a4: ARRAY 4 OF BYTE;
+  a5: ARRAY 5 OF BYTE; a6: ARRAY 6 OF BYTE; a7: ARRAY 7 OF BYTE; a8: ARRAY 8 OF BYTE;
+  a9: ARRAY 9 OF BYTE; a17: ARRAY 17 OF BYTE; a18: ARRAY 18 OF BYTE; a19: ARRAY 19 OF BYTE;
+  a20: ARRAY 20 OF BYTE; a21: ARRAY 21 OF BYTE; a22: ARRAY 22 OF BYTE; a23: ARRAY 23 OF BYTE;
+  a24: ARRAY 24 OF BYTE; a25: ARRAY 25 OF BYTE; a328: ARRAY 328 OF BYTE;
+  a329: ARRAY 329 OF BYTE; a330: ARRAY 330 OF BYTE;
+
+PROCEDURE Negative(x: REAL): BOOLEAN;
+BEGIN RETURN (x < 0.0) OR (x = 0.0) & (1.0 / x < 0.0)
+END Negative;
+
+(* Same value and same sign, so 0.0 and -0.0 differ. *)
+PROCEDURE Same(x, y: REAL): BOOLEAN;
+BEGIN RETURN (x = y) & (Negative(x) = Negative(y))
+END Same;
+
+PROCEDURE Length(): INTEGER;
+VAR n: INTEGER;
+BEGIN n := 0; WHILE want[n] # 0X DO INC(n) END; RETURN n
+END Length;
+
+(* One formatter call into dst, then the whole of dst is checked: the
+   payload when it fits, sentinels everywhere else. expected = -1 means
+   the call must refuse whatever the room. *)
+PROCEDURE Into(VAR dst: ARRAY OF BYTE; fixed: BOOLEAN; value: REAL; places, expected: INTEGER);
+VAR i, n: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(dst) - 1 DO dst[i] := Sentinel END;
+  IF fixed THEN n := R.FixedBytes(dst, value, places) ELSE n := R.FormatBytes(dst, value) END;
+  IF (expected >= 0) & (expected <= LEN(dst)) THEN
+    ASSERT(n = expected);
+    FOR i := 0 TO n - 1 DO ASSERT(dst[i] = ORD(want[i])) END;
+    FOR i := n TO LEN(dst) - 1 DO ASSERT(dst[i] = Sentinel) END
+  ELSE
+    ASSERT(n = -1);
+    FOR i := 0 TO LEN(dst) - 1 DO ASSERT(dst[i] = Sentinel) END
+  END
+END Into;
+
+(* Every destination size: exact fit, one short and spare room are among them
+   for each expected length used below. *)
+PROCEDURE Sizes(fixed: BOOLEAN; value: REAL; places, expected: INTEGER);
+BEGIN
+  Into(a1, fixed, value, places, expected); Into(a2, fixed, value, places, expected);
+  Into(a3, fixed, value, places, expected); Into(a4, fixed, value, places, expected);
+  Into(a5, fixed, value, places, expected); Into(a6, fixed, value, places, expected);
+  Into(a7, fixed, value, places, expected); Into(a8, fixed, value, places, expected);
+  Into(a9, fixed, value, places, expected); Into(a17, fixed, value, places, expected);
+  Into(a18, fixed, value, places, expected); Into(a19, fixed, value, places, expected);
+  Into(a20, fixed, value, places, expected); Into(a21, fixed, value, places, expected);
+  Into(a22, fixed, value, places, expected); Into(a23, fixed, value, places, expected);
+  Into(a24, fixed, value, places, expected); Into(a25, fixed, value, places, expected);
+  Into(a328, fixed, value, places, expected); Into(a329, fixed, value, places, expected);
+  Into(a330, fixed, value, places, expected)
+END Sizes;
+
+PROCEDURE Shortest(value: REAL);
+BEGIN Sizes(FALSE, value, 0, Length())
+END Shortest;
+
+PROCEDURE Fixed(value: REAL; places: INTEGER);
+BEGIN Sizes(TRUE, value, places, Length())
+END Fixed;
+
+PROCEDURE Refused(fixed: BOOLEAN; value: REAL; places: INTEGER);
+BEGIN Sizes(fixed, value, places, -1)
+END Refused;
+
+(* Parse want as a field at start 3 behind guard digits, with stale digits
+   after it, and as an exact prefix at 0; then unit by unit through a
+   Scanner with origin 11. *)
+PROCEDURE Parse(status, at: INTEGER; value: REAL);
+VAR part: Bytes.Range; s: R.Scanner; n, i, got, gotAt: INTEGER; x, seed: REAL; going: BOOLEAN;
+BEGIN
+  n := Length();
+  src[0] := 49; src[1] := 46; src[2] := 53;
+  FOR i := 0 TO n - 1 DO src[3 + i] := ORD(want[i]) END;
+  src[3 + n] := 57; src[4 + n] := 101; src[5 + n] := 57;
+  seed := 42.0;
+  FOR i := 0 TO 1 DO
+    x := seed; gotAt := 99; part.start := 3; part.count := n;
+    got := R.ParseField(src, part, x, gotAt);
+    ASSERT(got = status); ASSERT((part.start = 3) & (part.count = n));
+    IF status = P.Ok THEN ASSERT(Same(x, value)); ASSERT(gotAt = -1)
+    ELSE ASSERT(Same(x, seed)); ASSERT(gotAt = at + 3)
+    END;
+    seed := negZero
+  END;
+  FOR i := 0 TO n - 1 DO src[i] := ORD(want[i]) END;
+  x := 7.0; gotAt := 99;
+  ASSERT(Bytes.Prefix(src, n, part));
+  got := R.ParseField(src, part, x, gotAt);
+  ASSERT(got = status);
+  IF status = P.Ok THEN ASSERT(Same(x, value)) ELSE ASSERT((x = 7.0) & (gotAt = at)) END;
+  R.Start(s, 11); i := 0; going := TRUE;
+  WHILE i < n DO
+    IF going THEN going := R.Feed(s, ORD(want[i])) ELSE ASSERT(~R.Feed(s, ORD(want[i]))) END;
+    INC(i)
+  END;
+  x := 7.0;
+  got := R.Finish(s, x, gotAt); ASSERT(got = status);
+  IF status = P.Ok THEN ASSERT(Same(x, value) & (gotAt = -1))
+  ELSE ASSERT((x = 7.0) & ((gotAt = at + 11) OR (at = 0) & (status = P.Overflow) & (gotAt = 11)))
+  END;
+  (* Finish is repeatable. *)
+  x := 7.0; ASSERT(R.Finish(s, x, gotAt) = status)
+END Parse;
+
+PROCEDURE Ok(value: REAL);
+BEGIN Parse(P.Ok, -1, value)
+END Ok;
+
+PROCEDURE Fails(status, at: INTEGER);
+BEGIN Parse(status, at, 0.0)
+END Fails;
+
+(* ---- Streaming Scanner contract (CONVERSIONS-REAL.md, Streaming limits) ---- *)
+
+(* Feeds want unit by unit: the first taken units are accepted and every
+   later one is refused. *)
+PROCEDURE Take(VAR s: R.Scanner; taken: INTEGER);
+VAR i: INTEGER;
+BEGIN
+  i := 0;
+  WHILE want[i] # 0X DO ASSERT(R.Feed(s, ORD(want[i])) = (i < taken)); INC(i) END
+END Take;
+
+(* Finish three times from two different seeds: the same named status and
+   errorAt each time; value is written only on Ok and is otherwise untouched,
+   bit for bit (a finite seed and -0.0). *)
+PROCEDURE Settles(VAR s: R.Scanner; status, at: INTEGER; value: REAL);
+VAR k, got, code: INTEGER; x, seed: REAL;
+BEGIN
+  seed := 7.0;
+  FOR k := 0 TO 2 DO
+    x := seed; got := 99;
+    code := R.Finish(s, x, got);
+    ASSERT(code = status); ASSERT(got = at);
+    IF status = P.Ok THEN ASSERT(Same(x, value)) ELSE ASSERT(Same(x, seed)) END;
+    IF k = 1 THEN seed := negZero END
+  END
+END Settles;
+
+(* want is a valid prefix; unit cannot continue it. The unit is an invalid
+   digit at its own position, without arithmetic on the unit, and the stop
+   is latched: later digits are refused and Finish does not change. *)
+PROCEDURE Rejects(unit: INTEGER);
+VAR s: R.Scanner; n: INTEGER;
+BEGIN
+  n := Length();
+  R.Start(s, 5); Take(s, n);
+  ASSERT(~R.Feed(s, unit)); Settles(s, P.InvalidDigit, 5 + n, 0.0);
+  ASSERT(~R.Feed(s, 49)); ASSERT(~R.Feed(s, unit)); Settles(s, P.InvalidDigit, 5 + n, 0.0)
+END Rejects;
+
+PROCEDURE RejectsAll;
+BEGIN
+  Rejects(MinInt); Rejects(MaxInt); Rejects(-1); Rejects(-48); Rejects(47); Rejects(58);
+  Rejects(256); Rejects(48 + 256); Rejects(MinInt + 48)
+END RejectsAll;
+
+PROCEDURE Streaming;
+VAR s: R.Scanner; i: INTEGER;
+BEGIN
+  (* A negative origin latches InvalidRange at -1 before any unit. *)
+  R.Start(s, -1); want := "1.5"; Take(s, 0); Settles(s, P.InvalidRange, -1, 0.0);
+  R.Start(s, -1); Settles(s, P.InvalidRange, -1, 0.0);
+  R.Start(s, MinInt); want := "+"; Take(s, 0); Settles(s, P.InvalidRange, -1, 0.0);
+  R.Start(s, MinInt); ASSERT(~R.Feed(s, MinInt)); Settles(s, P.InvalidRange, -1, 0.0);
+  R.Start(s, -5); want := "x"; Take(s, 0); Settles(s, P.InvalidRange, -1, 0.0);
+  (* Start recovers the same scanner. *)
+  R.Start(s, 3); want := "2.5"; Take(s, 3); Settles(s, P.Ok, -1, 2.5);
+  R.Start(s, 0); want := "-"; Take(s, 1); Settles(s, P.MissingDigits, 1, 0.0);
+
+  (* Origin MAX: one unit (index MAX) can be consumed. The empty input ends
+     at MAX. After a lone sign the MissingDigits end would be MAX + 1, so
+     Finish gives InvalidRange; Ok reports no position, so "5" is Ok. A
+     second unit (index MAX + 1) latches InvalidRange without consuming. *)
+  R.Start(s, MaxInt); Settles(s, P.MissingDigits, MaxInt, 0.0);
+  want := "+"; Take(s, 1); Settles(s, P.InvalidRange, -1, 0.0);
+  want := "1"; Take(s, 0); Settles(s, P.InvalidRange, -1, 0.0);
+  R.Start(s, MaxInt); want := "5"; Take(s, 1); Settles(s, P.Ok, -1, 5.0);
+  want := "x"; Take(s, 0); Settles(s, P.InvalidRange, -1, 0.0);
+  R.Start(s, MaxInt); want := "-7"; Take(s, 1); Settles(s, P.InvalidRange, -1, 0.0);
+  R.Start(s, MaxInt); ASSERT(~R.Feed(s, MinInt)); Settles(s, P.InvalidDigit, MaxInt, 0.0);
+  R.Start(s, MaxInt); want := "x"; Take(s, 0); Settles(s, P.InvalidDigit, MaxInt, 0.0);
+
+  (* Origin MAX - 1: units at MAX - 1 and MAX are consumed. *)
+  R.Start(s, MaxInt - 1); want := "+"; Take(s, 1); Settles(s, P.MissingDigits, MaxInt, 0.0);
+  want := "1"; Take(s, 1); Settles(s, P.Ok, -1, 1.0);
+  want := "2"; Take(s, 0); Settles(s, P.InvalidRange, -1, 0.0);
+  R.Start(s, MaxInt - 1); want := "5"; Take(s, 1); Settles(s, P.Ok, -1, 5.0);
+  R.Start(s, MaxInt - 1); want := "x"; Take(s, 0); Settles(s, P.InvalidDigit, MaxInt - 1, 0.0);
+  R.Start(s, MaxInt - 1); ASSERT(~R.Feed(s, MinInt)); Settles(s, P.InvalidDigit, MaxInt - 1, 0.0);
+  R.Start(s, MaxInt - 1); want := "5x"; Take(s, 1); Settles(s, P.InvalidDigit, MaxInt, 0.0);
+  R.Start(s, MaxInt - 1); want := "1e"; Take(s, 2); Settles(s, P.InvalidRange, -1, 0.0);
+  R.Start(s, MaxInt - 1); want := "+5x"; Take(s, 2); Settles(s, P.InvalidRange, -1, 0.0);
+  R.Start(s, MaxInt - 2); want := "-"; Take(s, 1); Settles(s, P.MissingDigits, MaxInt - 1, 0.0);
+  want := "9"; Take(s, 1); Settles(s, P.Ok, -1, -9.0);
+  want := "9"; Take(s, 1); Settles(s, P.Ok, -1, -99.0);
+  want := "9"; Take(s, 0); Settles(s, P.InvalidRange, -1, 0.0);
+  R.Start(s, MaxInt - 3); want := "1e400"; Take(s, 4); Settles(s, P.InvalidRange, -1, 0.0);
+  R.Start(s, MaxInt - 4); want := "1e400"; Take(s, 5); Settles(s, P.Overflow, MaxInt - 4, 0.0);
+
+  (* Units outside the grammar, MIN(INTEGER) included, in every phase. *)
+  want := ""; RejectsAll;  want := "-"; RejectsAll;  want := "1"; RejectsAll;
+  want := "1."; RejectsAll;  want := "1.5"; RejectsAll;  want := "1e"; RejectsAll;
+  want := "1e-"; RejectsAll;  want := "1e5"; RejectsAll;  want := "0.00"; RejectsAll;
+
+  (* Later input is ignored after a latched stop; Finish is repeatable. *)
+  R.Start(s, 0); want := "1x2"; Take(s, 1); Settles(s, P.InvalidDigit, 1, 0.0);
+  want := "5"; Take(s, 0); Settles(s, P.InvalidDigit, 1, 0.0);
+  R.Start(s, 9); want := "1e400"; Take(s, 5); Settles(s, P.Overflow, 9, 0.0);
+  R.Start(s, 0); want := "-1.5e-3"; Take(s, 7); Settles(s, P.Ok, -1, -0.0015);
+
+  (* Start resets every field: sign, exponent sign, point, kept digits and
+     the sticky digit. 770 nonzero digits set the sticky digit; a stale one
+     would round the following tie up. *)
+  R.Start(s, 0); FOR i := 1 TO 770 DO ASSERT(R.Feed(s, 49)) END;
+  want := "e-1"; Take(s, 3);
+  R.Start(s, 0); want := "9007199254740993"; Take(s, 16); Settles(s, P.Ok, -1, 9007199254740992.0);
+  R.Start(s, 0); want := "25"; Take(s, 2); Settles(s, P.Ok, -1, 25.0)
+END Streaming;
+
+PROCEDURE ParseCases;
+BEGIN
+  want := "0"; Ok(0.0);  want := "+0.0"; Ok(0.0);
+  want := "-0"; Ok(negZero);  want := "-0.0e-5"; Ok(negZero);
+  want := "1.5"; Ok(1.5);  want := "-2.5E3"; Ok(-2500.0);  want := "007.50"; Ok(7.5);
+  want := "0.1"; Ok(0.1);  want := "1e16"; Ok(1.0E16);  want := "1E-5"; Ok(1.0E-5);
+  want := "5e-324"; Ok(minSub);  want := "4.9406564584124654e-324"; Ok(minSub);
+  want := "2.4703282292062327e-324"; Ok(0.0);  want := "2.4703282292062328e-324"; Ok(minSub);
+  want := "2.2250738585072011e-308"; Ok(maxSub);  want := "2.225073858507201e-308"; Ok(maxSub);
+  want := "2.2250738585072014e-308"; Ok(minNormal);
+  want := "1.7976931348623157e308"; Ok(max);  want := "1.7976931348623158e308"; Ok(max);
+  want := "-1.7976931348623158e+308"; Ok(-max);
+  want := "1.7976931348623159e308"; Fails(P.Overflow, 0);
+  want := "1e309"; Fails(P.Overflow, 0);  want := "-1e400"; Fails(P.Overflow, 0);
+  want := "1e999999999999999999999"; Fails(P.Overflow, 0);
+  want := "9007199254740993"; Ok(9007199254740992.0);
+  want := "9007199254740995"; Ok(9007199254740996.0);
+  want := "1e-400"; Ok(0.0);  want := "-1e-400"; Ok(negZero);
+  want := "1e-999999999999999999999"; Ok(0.0);  want := "0e999999999999999999999"; Ok(0.0);
+  want := ""; Fails(P.MissingDigits, 0);  want := "-"; Fails(P.MissingDigits, 1);
+  want := "+"; Fails(P.MissingDigits, 1);  want := "1."; Fails(P.MissingDigits, 2);
+  want := "1e"; Fails(P.MissingDigits, 2);  want := "1e+"; Fails(P.MissingDigits, 3);
+  want := ".5"; Fails(P.InvalidDigit, 0);  want := "1.e5"; Fails(P.InvalidDigit, 2);
+  want := "1e5.0"; Fails(P.InvalidDigit, 3);  want := "1.5.2"; Fails(P.InvalidDigit, 3);
+  want := "1e1e1"; Fails(P.InvalidDigit, 3);  want := " 1"; Fails(P.InvalidDigit, 0);
+  want := "1 "; Fails(P.InvalidDigit, 1);  want := "+-1"; Fails(P.InvalidDigit, 1);
+  want := "--1"; Fails(P.InvalidDigit, 1);  want := "0x1p3"; Fails(P.InvalidDigit, 1);
+  want := "inf"; Fails(P.InvalidDigit, 0);  want := "-Infinity"; Fails(P.InvalidDigit, 1);
+  want := "nan"; Fails(P.InvalidDigit, 0);  want := "NaN"; Fails(P.InvalidDigit, 0);
+  want := "1_000"; Fails(P.InvalidDigit, 1);  want := "1,5"; Fails(P.InvalidDigit, 1);
+  want := "1e400x"; Fails(P.InvalidDigit, 5);  want := "é"; Fails(P.InvalidDigit, 0)
+END ParseCases;
+
+(* Long tokens: 2,000 leading zeros; a 1,500-digit mantissa; NUL inside. *)
+PROCEDURE LongCases;
+VAR part: Bytes.Range; i, at: INTEGER; x: REAL;
+BEGIN
+  FOR i := 0 TO 1999 DO src[i] := 48 END;
+  src[2000] := 49; src[2001] := 46; src[2002] := 53;
+  part.start := 0; part.count := 2003;
+  ASSERT((R.ParseField(src, part, x, at) = P.Ok) & (x = 1.5));
+  src[0] := 48; src[1] := 46;
+  FOR i := 2 TO 1499 DO src[i] := 48 END;
+  src[1500] := 49; src[1501] := 101; src[1502] := 49; src[1503] := 52; src[1504] := 57; src[1505] := 57;
+  part.count := 1506;                                   (* 0.000...01e1499 = 1 *)
+  ASSERT((R.ParseField(src, part, x, at) = P.Ok) & (x = 1.0));
+  FOR i := 0 TO 1499 DO src[i] := 49 + i MOD 9 END;    (* 1234567891234... e-1480 *)
+  src[1500] := 101; src[1501] := 45; src[1502] := 49; src[1503] := 52; src[1504] := 56; src[1505] := 48;
+  ASSERT((R.ParseField(src, part, x, at) = P.Ok) & (x = 1.234567891234568E+19));
+  src[5] := 0; x := 3.0;
+  ASSERT((R.ParseField(src, part, x, at) = P.InvalidDigit) & (at = 5) & (x = 3.0));
+  (* 1,500 exponent digits saturate without overflow: 1e99...9 and 1e-99...9. *)
+  src[0] := 49; src[1] := 101; src[2] := 45;
+  FOR i := 3 TO 1502 DO src[i] := 57 END;
+  part.count := 1503; x := 3.0;
+  ASSERT((R.ParseField(src, part, x, at) = P.Ok) & Same(x, 0.0) & (at = -1));
+  src[2] := 57; x := 3.0;
+  ASSERT((R.ParseField(src, part, x, at) = P.Overflow) & (at = 0) & (x = 3.0));
+  (* Cancelling exponents: 2,000 nines then e-1995 is 10^5 - 10^-1995,
+     which rounds to 100000. *)
+  FOR i := 0 TO 1999 DO src[i] := 57 END;
+  src[2000] := 101; src[2001] := 45; src[2002] := 49; src[2003] := 57; src[2004] := 57; src[2005] := 53;
+  part.count := 2006;
+  ASSERT((R.ParseField(src, part, x, at) = P.Ok) & (x = 100000.0))
+END LongCases;
+
+PROCEDURE Ranges;
+VAR part: Bytes.Range; x: REAL; at: INTEGER;
+BEGIN
+  x := 3.0; at := 5;
+  part.start := -1; part.count := 1;
+  ASSERT((R.ParseField(src, part, x, at) = P.InvalidRange) & (at = -1) & (x = 3.0));
+  part.start := 0; part.count := -1;
+  ASSERT((R.ParseField(src, part, x, at) = P.InvalidRange) & (x = 3.0));
+  part.start := LEN(src); part.count := 1;
+  ASSERT((R.ParseField(src, part, x, at) = P.InvalidRange) & (x = 3.0));
+  part.start := 1; part.count := 9223372036854775807;
+  ASSERT((R.ParseField(src, part, x, at) = P.InvalidRange) & (x = 3.0));
+  part.start := LEN(src); part.count := 0;
+  ASSERT((R.ParseField(src, part, x, at) = P.MissingDigits) & (at = LEN(src)) & (x = 3.0))
+END Ranges;
+
+PROCEDURE FormatCases;
+BEGIN
+  want := "0.0"; Shortest(zero);  want := "-0.0"; Shortest(negZero);
+  want := "1.0"; Shortest(1.0);  want := "-1.5"; Shortest(-1.5);
+  want := "0.1"; Shortest(0.1);  want := "100.0"; Shortest(100.0);
+  want := "1000000000000000.0"; Shortest(1.0E15);  want := "1e16"; Shortest(1.0E16);
+  want := "1.2345678901234568e17"; Shortest(1.2345678901234568E17);
+  want := "0.0001"; Shortest(0.0001);  want := "1e-5"; Shortest(0.00001);
+  want := "5e-5"; Shortest(5.0E-5);
+  want := "5e-324"; Shortest(minSub);  want := "1.5e-323"; Shortest(3.0 * minSub);
+  want := "2.225073858507201e-308"; Shortest(maxSub);
+  want := "2.2250738585072014e-308"; Shortest(minNormal);
+  want := "1.7976931348623157e308"; Shortest(max);
+  want := "-1.7976931348623157e308"; Shortest(-max);
+  want := "0.3333333333333333"; Shortest(1.0 / 3.0);  want := "0.3"; Shortest(0.3);
+  want := "9.223372036854776e18"; Shortest(9223372036854775808.0);
+  want := "1e21"; Shortest(1.0E21);  want := "1e22"; Shortest(1.0E22);
+  want := "1e23"; Shortest(1.0E23);
+  want := "-2.2250738585072014e-308"; Shortest(-minNormal);
+  want := "-2.225073858507202e-308"; Shortest(-minNormal - minSub);
+  Refused(FALSE, inf, 0); Refused(FALSE, -inf, 0); Refused(FALSE, nan, 0)
+END FormatCases;
+
+PROCEDURE FixedCases;
+BEGIN
+  want := "12"; Fixed(12.5, 0);  want := "12.50"; Fixed(12.5, 2);
+  want := "12.500000000000000000"; Fixed(12.5, 18);
+  want := "1.12"; Fixed(1.125, 2);  want := "1.38"; Fixed(1.375, 2);
+  want := "-1.12"; Fixed(-1.125, 2);  want := "-1.38"; Fixed(-1.375, 2);
+  want := "10.00"; Fixed(9.9990234375, 2);  want := "100"; Fixed(99.5, 0);
+  want := "10"; Fixed(9.5, 0);
+  want := "0.0"; Fixed(zero, 1);  want := "-0.0"; Fixed(negZero, 1);
+  want := "-0.1"; Fixed(-0.125, 1);  want := "-0"; Fixed(-0.5, 0);
+  want := "1.12"; Fixed(1.1249999999999998, 2);  want := "1.13"; Fixed(1.1250000000000002, 2);
+  want := "0"; Fixed(0.5, 0);  want := "2"; Fixed(1.5, 0);  want := "2"; Fixed(2.5, 0);
+  want := "0.000000000000000000"; Fixed(minSub, 18);
+  want := "-0.000000000000000000"; Fixed(-minSub, 18);
+  want := "0.100000000000000006"; Fixed(0.1, 18);
+  want := "-179769313486231570814527423731704356798070567525844996598917476803157260780028538760589558632766878171540458953514382464234321326889464182768467546703537516986049910576551282076245490090389328944075868508455133942304583236903222948165808559332123348274797826204144723168738177180919299881250404026184124858368.000000000000000000";
+  Fixed(-max, 18);
+  Refused(TRUE, 1.0, -1); Refused(TRUE, 1.0, 19);
+  Refused(TRUE, 1.0, -9223372036854775807 - 1); Refused(TRUE, 1.0, 9223372036854775807);
+  Refused(TRUE, inf, 2); Refused(TRUE, -inf, 0); Refused(TRUE, nan, 3)
+END FixedCases;
+
+(* Format then parse every value of a small sweep; the bit-exact corpus is in
+   the driver. *)
+PROCEDURE RoundTrip;
+VAR out: ARRAY R.MaxBytes OF BYTE; part: Bytes.Range; x, y: REAL; i, n, at: INTEGER;
+BEGIN
+  x := minSub;
+  FOR i := 0 TO 2200 DO
+    n := R.FormatBytes(out, x); ASSERT(n > 0);
+    ASSERT(Bytes.Prefix(out, n, part));
+    ASSERT((R.ParseField(out, part, y, at) = P.Ok) & Same(x, y));
+    n := R.FormatBytes(out, -x);
+    ASSERT(Bytes.Prefix(out, n, part));
+    ASSERT((R.ParseField(out, part, y, at) = P.Ok) & Same(-x, y));
+    x := x * 1.4142135623730951
+  END
+END RoundTrip;
+
+PROCEDURE main*(): INTEGER;
+BEGIN
+  zero := 0.0; negZero := -zero; inf := 1.0 / zero; nan := zero / zero;
+  max := 1.7976931348623157E+308; minSub := 4.9406564584124654E-324;
+  maxSub := 2.225073858507201E-308; minNormal := 2.2250738585072014E-308;
+  ASSERT(Negative(negZero) & ~Negative(zero) & (maxSub + minSub = minNormal));
+  Streaming; ParseCases; LongCases; Ranges; FormatCases; FixedCases; RoundTrip;
+  RETURN 0
+END main;
+END Main.

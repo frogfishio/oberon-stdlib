@@ -1,0 +1,578 @@
+;; Run the native Arena clients, as tests/arena/check.py runs them.
+;;
+;; The workspace holds the stdlib as `stdlib` and this suite's package as
+;; `client`, as check.py names them. Every client is built unoptimized and
+;; with -O, each with --heap-size and --heap-stats, and must exit 0 with
+;; live_records=0:
+;;
+;;   Arena                                8M  src/Main.ob and the generated Model.ob
+;;   Arena reply frame client             1M  frame/Main.ob alone
+;;   Arena identity exhaustion and reuse  8K  exhaustion/Main.ob alone, against a
+;;                                            private Arena.ob with MaxOpen = 1 and
+;;                                            MaxIdentity = 2
+;;
+;; Model.ob is a 400-operation replay, written as model.py wrote it: an
+;; independent model of the Arena block contract (ARENA.md) decides every
+;; expected status, query and copied-out digest, and the replay asserts each
+;; one natively. Its operations are drawn from Std::Samples with seed 20261218
+;; (model.py used random.Random(20261218)): the same kinds of operation, in the
+;; same proportions and the same number, not the same values (DR-0046
+;; decision 2). The seed and the count of every operation kind are reported.
+;;
+;;   native stdlib: P scratch: S gritpack: G [compiler: C]
+;;                        the workspace made a Gritpack workspace with Model.ob
+;;                        generated, and, given C, every client built and run
+;;   models stdlib: P     generates the replay and reports its operations, as
+;;                        `python3 model.py` did; reads and writes nothing
+module Oberon::ArenaCheck.
+
+use Oberon::Suite.
+use Std::Samples.
+
+;; --- the independent model, as model.py --------------------------------------------------
+;;
+;; The model owns its own byte array, used counter, epoch and block table and
+;; decides every expected status from the written contract (ARENA.md), never
+;; from the Oberon implementation. Copy takes the whole source range before
+;; writing any of it, which is memmove, as the overlap oracle.
+
+page -> i64 [ ret 4096. ].
+capacity -> i64 [ ret (page * 3) + 100. ].
+sourceSize -> i64 [ ret 9000. ].
+slots -> i32 [ ret 24. ].
+modulus -> i64 [ ret 1000000007. ].
+highest -> i64 [ ret 9223372036854775807. ].
+lowest -> i64 [ ret ((0 as: i64) - highest) - 1. ].
+seed -> i64 [ ret 20261218. ].
+steps -> i64 [ ret 400. ].
+
+;; A model position as an octet index. Only positions the model has already
+;; found valid are narrowed, so a failure here is a fault in the model.
+small n: i64 -> Result[i32] [ ret n tryAs: i32. ].
+
+nothing -> Octets [ ret (Octets fromU8: 0) sliceFrom: 0 to: 0. ].
+
+;; `count` octets, each `value`.
+repeated value: i32 count: i64 -> Octets [
+  out := nothing.
+  piece := Octets fromU8: value.
+  n := count.
+  [ n > 0 ] whileTrue: [
+    ((n modulo: 2) = 1) ifTrue: [ out := out append: piece ].
+    piece := piece append: piece.
+    n := n / 2.
+  ].
+  ret out.
+].
+
+;; The client's src array: (i * 37 + 11) MOD 256.
+source -> Octets [
+  out := nothing.
+  i := 0.
+  [ (i as: i64) < sourceSize ] whileTrue: [
+    out := out append: (Octets fromU8: (((i * 37) + 11) modulo: 256)).
+    i := i + 1.
+  ].
+  ret out.
+].
+
+;; The client's Digest: d := (d * 131 + byte + 1) MOD 1000000007 over all of it.
+digest data: Octets -> i64 [
+  d := 0 as: i64.
+  i := 0.
+  [ i < (data count) ] whileTrue: [
+    d := (((d * 131) + ((data at: i) as: i64)) + 1) modulo: modulus.
+    i := i + 1.
+  ].
+  ret d.
+].
+
+;; size >= 0, 0 <= start <= size and 0 <= count <= size - start; each test only
+;; once the one before it holds, so no difference is taken of an extreme value.
+validRange size: i64 start: i64 count: i64 -> bool [
+  (size < 0) ifTrue: [ ret false ].
+  ((start < 0) | (start > size)) ifTrue: [ ret false ].
+  ret (count >= 0) & (count <= (size - start)).
+].
+
+;; `part` written over `into` from `at`.
+put part: Octets into: Octets at: i64 -> Result[Octets] [
+  p := try small n: at.
+  ret Ok { v: (((into sliceFrom: 0 to: p) append: part) append: (into sliceFrom: p + (part count) to: (into count))) }.
+].
+
+;; `count` octets of `data` from `start`.
+range data: Octets start: i64 count: i64 -> Result[Octets] [
+  s := try small n: start.
+  e := try small n: start + count.
+  ret Ok { v: (data sliceFrom: s to: e) }.
+].
+
+;; A block variable: present, or the zero block. Blocks of h have owner 1; the
+;; foreign arena's blocks have owner 2.
+struct Block { present: bool, owner: i64, epoch: i64, start: i64, count: i64 }.
+struct Model { data: Octets, used: i64, epoch: i64, blocks: List[Block], dst: Octets, src: Octets }.
+struct Outcome { model: Model, status: Text }.
+
+zero -> Block [ ret Block { present: false, owner: 0, epoch: 0, start: 0, count: 0 }. ].
+
+fresh -> Model [
+  blocks := List empty: Block.
+  [ (blocks count) < slots ] whileTrue: [ blocks := blocks push: zero ].
+  ret Model { data: (repeated value: 0 count: capacity), used: 0, epoch: 1, blocks: blocks,
+    dst: (repeated value: 0 count: sourceSize), src: source }.
+].
+
+changed model: Model data: Octets used: i64 blocks: List[Block] -> Model [
+  ret Model { data: data, used: used, epoch: (model epoch), blocks: blocks, dst: (model dst), src: (model src) }.
+].
+
+outcome model: Model status: Text -> Result[Outcome] [ ret Ok { v: Outcome { model: model, status: status } }. ].
+
+valid model: Model slot: i32 -> bool [
+  b := (model blocks) at: slot.
+  ((b present) & ((b owner) = 1) & ((b epoch) = (model epoch))) ifFalse: [ ret false ].
+  ret validRange size: (model used) start: (b start) count: (b count).
+].
+
+;; The block's length as the generator reads it, valid or not: the zero
+;; block's is 0.
+extent model: Model slot: i32 -> i64 [ ret (((model blocks) at: slot) count). ].
+
+retain model: Model slot: i32 bytes: Octets count: i64 -> Result[Outcome] [
+  data := try put part: bytes into: (model data) at: (model used).
+  b := Block { present: true, owner: 1, epoch: (model epoch), start: (model used), count: count }.
+  ret outcome model: (changed model: model data: data used: (model used) + count blocks: ((model blocks) at: slot put: b))
+    status: "Ok".
+].
+
+keep model: Model slot: i32 start: i64 count: i64 -> Result[Outcome] [
+  (validRange size: sourceSize start: start count: count) ifFalse: [ ret outcome model: model status: "InvalidRange" ].
+  (count > (capacity - (model used))) ifTrue: [ ret outcome model: model status: "Full" ].
+  bytes := try range data: (model src) start: start count: count.
+  ret retain model: model slot: slot bytes: bytes count: count.
+].
+
+alloc model: Model slot: i32 count: i64 -> Result[Outcome] [
+  (count < 0) ifTrue: [ ret outcome model: model status: "InvalidRange" ].
+  (count > (capacity - (model used))) ifTrue: [ ret outcome model: model status: "Full" ].
+  ret retain model: model slot: slot bytes: (repeated value: 0 count: count) count: count.
+].
+
+overwrite model: Model at: i64 bytes: Octets -> Result[Outcome] [
+  data := try put part: bytes into: (model data) at: at.
+  ret outcome model: (changed model: model data: data used: (model used) blocks: (model blocks)) status: "Ok".
+].
+
+write model: Model slot: i32 offset: i64 start: i64 count: i64 -> Result[Outcome] [
+  (valid model: model slot: slot) ifFalse: [ ret outcome model: model status: "InvalidBlock" ].
+  b := (model blocks) at: slot.
+  ((validRange size: (b count) start: offset count: count) & (validRange size: sourceSize start: start count: count))
+    ifFalse: [ ret outcome model: model status: "InvalidRange" ].
+  bytes := try range data: (model src) start: start count: count.
+  ret overwrite model: model at: (b start) + offset bytes: bytes.
+].
+
+fill model: Model slot: i32 offset: i64 count: i64 value: i32 -> Result[Outcome] [
+  (valid model: model slot: slot) ifFalse: [ ret outcome model: model status: "InvalidBlock" ].
+  b := (model blocks) at: slot.
+  (validRange size: (b count) start: offset count: count) ifFalse: [ ret outcome model: model status: "InvalidRange" ].
+  ret overwrite model: model at: (b start) + offset bytes: (repeated value: value count: count).
+].
+
+copy model: Model slot: i32 offset: i64 count: i64 to: i32 at: i64 -> Result[Outcome] [
+  ((valid model: model slot: slot) & (valid model: model slot: to))
+    ifFalse: [ ret outcome model: model status: "InvalidBlock" ].
+  a := (model blocks) at: slot.
+  b := (model blocks) at: to.
+  ((validRange size: (a count) start: offset count: count) & (validRange size: (b count) start: at count: count))
+    ifFalse: [ ret outcome model: model status: "InvalidRange" ].
+  ;; The whole source range is taken before any of it is written: memmove.
+  bytes := try range data: (model data) start: (a start) + offset count: count.
+  ret overwrite model: model at: (b start) + at bytes: bytes.
+].
+
+copyOut model: Model slot: i32 offset: i64 count: i64 at: i64 -> Result[Outcome] [
+  (valid model: model slot: slot) ifFalse: [ ret outcome model: model status: "InvalidBlock" ].
+  b := (model blocks) at: slot.
+  ((validRange size: (b count) start: offset count: count) & (validRange size: sourceSize start: at count: count))
+    ifFalse: [ ret outcome model: model status: "InvalidRange" ].
+  bytes := try range data: (model data) start: (b start) + offset count: count.
+  dst := try put part: bytes into: (model dst) at: at.
+  ret outcome model: Model { data: (model data), used: (model used), epoch: (model epoch), blocks: (model blocks),
+    dst: dst, src: (model src) } status: "Ok".
+].
+
+length model: Model slot: i32 -> i64 [
+  (valid model: model slot: slot) ifTrue: [ ret (((model blocks) at: slot) count) ].
+  ret (0 as: i64) - 1.
+].
+
+reset model: Model -> Model [
+  ret Model { data: (model data), used: 0, epoch: (model epoch) + 1, blocks: (model blocks), dst: (model dst),
+    src: (model src) }.
+].
+
+;; --- the replay, drawn from Std::Samples, as model.py's generate -------------------------
+;;
+;; Step n draws only samples n * 32 to n * 32 + 31 of the seed, each at a fixed
+;; place, so any step can be drawn again from its number alone.
+
+;; True with probability `percent` / 100 (model.py's `rng.random() < p`).
+chance percent: i64 at: i64 -> bool [ ret (Samples below: 100 at: at seed: seed) < percent. ].
+
+;; From `low` to `high`, each as likely (randint).
+between low: i64 high: i64 at: i64 -> i64 [ ret low + (Samples below: (high - low) + 1 at: at seed: seed). ].
+
+;; One item of a list, each as likely (choice).
+choose from: List[i64] at: i64 -> Result[i64] [
+  k := try small n: (Samples below: ((from count) as: i64) at: at seed: seed).
+  ret Ok { v: (from at: k) }.
+].
+
+;; A slot: a live one 85 times in 100 when there is one, else any (randrange).
+;; Draws `at` to `at + 2`.
+pick model: Model at: i64 -> Result[i32] [
+  live := List empty: i64.
+  k := 0.
+  [ k < slots ] whileTrue: [
+    (valid model: model slot: k) ifTrue: [ live := live push: (k as: i64) ].
+    k := k + 1.
+  ].
+  any := Samples below: (slots as: i64) at: at + 2 seed: seed.
+  (((live isEmpty) not) & (chance percent: 85 at: at)) ifTrue: [ any := try choose from: live at: at + 1 ].
+  ret small n: any.
+].
+
+;; model.py's pick_count: a count for Keep or Alloc with `room` left. Draws
+;; `at` and `at + 1`.
+count room: i64 at: i64 -> Result[i64] [
+  r := Samples below: 100 at: at seed: seed.
+  (r < 25) ifTrue: [ ret Ok { v: (between low: 0 high: 3 at: at + 1) } ].
+  (r < 45) ifTrue: [ ret Ok { v: (between low: page - 6 high: page + 6 at: at + 1) } ].
+  (r < 55) ifTrue: [ ret Ok { v: room } ].
+  (r < 62) ifTrue: [ ret Ok { v: room + 1 } ].
+  (r < 65) ifTrue: [ ret choose from: #( (0 as: i64) - 1, highest, lowest ) at: at + 1 ].
+  ret Ok { v: (between low: 0 high: page / 2 at: at + 1) }.
+].
+
+struct Span { offset: i64, count: i64 }.
+
+;; model.py's pick_in_block: an (offset, count) pair, usually valid, sometimes
+;; just outside. Draws `at` to `at + 2`.
+span length: i64 at: i64 -> Result[Span] [
+  r := Samples below: 100 at: at seed: seed.
+  (r < 8) ifTrue: [
+    pairs := List empty: Span.
+    pairs := pairs push: Span { offset: (0 as: i64) - 1, count: 0 }.
+    pairs := pairs push: Span { offset: 0, count: (0 as: i64) - 1 }.
+    pairs := pairs push: Span { offset: length, count: 1 }.
+    pairs := pairs push: Span { offset: length + 1, count: 0 }.
+    pairs := pairs push: Span { offset: highest, count: 1 }.
+    pairs := pairs push: Span { offset: 1, count: highest }.
+    pairs := pairs push: Span { offset: lowest, count: 0 }.
+    k := try small n: (Samples below: 7 at: at + 1 seed: seed).
+    ret Ok { v: (pairs at: k) }.
+  ].
+  (length = 0) ifTrue: [ ret Ok { v: Span { offset: 0, count: 0 } } ].
+  offset := between low: 0 high: length at: at + 1.
+  n := between low: 0 high: length - offset at: at + 2.
+  (r < 15) ifTrue: [ n := n + 1 ].
+  ret Ok { v: Span { offset: offset, count: n } }.
+].
+
+num n: i64 -> Text [ ret Text from: n. ].
+int n: i32 -> Text [ ret Text from: n. ].
+
+;; One step's effect: the model after it, the lines it asserts and the kind
+;; of operation it was, as model.py's note.
+struct Step { model: Model, lines: List[Text], note: Text }.
+
+once model: Model line: Text note: Text -> Result[Step] [
+  ret Ok { v: Step { model: model, lines: #( line ), note: note } }.
+].
+
+resetStep model: Model -> Result[Step] [
+  ret once model: (reset model: model) line: "  ASSERT(A.Reset(h) = A.Ok);" note: "Reset".
+].
+
+;; One of model.py's steps, from samples `at` to `at + 31`.
+step model: Model at: i64 -> Result[Step] [
+  m := model.
+  op := Samples below: 100 at: at seed: seed.
+  room := capacity - (m used).
+  i := try pick model: m at: at + 1.
+  (((m used) > (capacity / 2)) & (chance percent: 6 at: at + 4)) ifTrue: [ ret resetStep model: m ].
+  (op < 16) ifTrue: [
+    n := try count room: room at: at + 8.
+    start := 0 as: i64.
+    (n >= 0) ifTrue: [
+      most := sourceSize - n.
+      (most < 0) ifTrue: [ most := 0 ].
+      start := between low: 0 high: most at: at + 10.
+    ].
+    (chance percent: 5 at: at + 11) ifTrue: [
+      start := try choose from: #( (0 as: i64) - 1, sourceSize, highest ) at: at + 12.
+    ].
+    o := try keep model: m slot: i start: start count: n.
+    ret once model: (o model)
+      line: (#( "  ASSERT(A.Keep(h, src, ", (num n: start), ", ", (num n: n), ", blk[", (int n: i), "]) = A.",
+        (o status), ");" ) join: "")
+      note: ("Keep " append: (o status)).
+  ].
+  (op < 30) ifTrue: [
+    n := try count room: room at: at + 8.
+    o := try alloc model: m slot: i count: n.
+    ret once model: (o model)
+      line: (#( "  ASSERT(A.Alloc(h, ", (num n: n), ", blk[", (int n: i), "]) = A.", (o status), ");" ) join: "")
+      note: ("Alloc " append: (o status)).
+  ].
+  (op < 42) ifTrue: [
+    s := try span length: (extent model: m slot: i) at: at + 8.
+    start := 0 as: i64.
+    (((s count) >= 0) & ((s count) <= sourceSize)) ifTrue: [
+      start := between low: 0 high: sourceSize - (s count) at: at + 11.
+    ].
+    o := try write model: m slot: i offset: (s offset) start: start count: (s count).
+    ret once model: (o model)
+      line: (#( "  ASSERT(A.Write(h, blk[", (int n: i), "], ", (num n: (s offset)), ", src, ", (num n: start), ", ",
+        (num n: (s count)), ") = A.", (o status), ");" ) join: "")
+      note: ("Write " append: (o status)).
+  ].
+  (op < 54) ifTrue: [
+    s := try span length: (extent model: m slot: i) at: at + 8.
+    value := try small n: (Samples below: 256 at: at + 11 seed: seed).
+    o := try fill model: m slot: i offset: (s offset) count: (s count) value: value.
+    ret once model: (o model)
+      line: (#( "  ASSERT(A.Fill(h, blk[", (int n: i), "], ", (num n: (s offset)), ", ", (num n: (s count)), ", ",
+        (int n: value), ") = A.", (o status), ");" ) join: "")
+      note: ("Fill " append: (o status)).
+  ].
+  (op < 72) ifTrue: [
+    ;; Prefer the same block to force overlap in either direction.
+    j := i.
+    (chance percent: 50 at: at + 11) ifFalse: [ j := try pick model: m at: at + 12 ].
+    la := extent model: m slot: i.
+    lb := extent model: m slot: j.
+    s := try span length: la at: at + 8.
+    n := (s count).
+    offset := (s offset).
+    dstOffset := try choose from: #( (0 as: i64) - 1, lb, lb + 1, highest ) at: at + 19.
+    ((n >= 0) & (lb >= n) & (chance percent: 90 at: at + 15)) ifTrue: [
+      dstOffset := between low: 0 high: lb - n at: at + 16.
+      ((i = j) & (chance percent: 60 at: at + 17)) ifTrue: [
+        ;; Small shifts across a page boundary inside one block.
+        shift := try choose from: #( (0 as: i64) - page, (0 as: i64) - 7, (0 as: i64) - 1, 1, 7, page ) at: at + 18.
+        ;; 0 <= offset + shift <= lb - n, without adding to an extreme offset.
+        ((offset >= ((0 as: i64) - shift)) & (offset <= ((lb - n) - shift))) ifTrue: [ dstOffset := offset + shift ].
+      ].
+    ].
+    o := try copy model: m slot: i offset: offset count: n to: j at: dstOffset.
+    overlap := false.
+    ((i = j) & ((o status) = "Ok") & (n > 0)) ifTrue: [
+      apart := offset - dstOffset.
+      (apart < 0) ifTrue: [ apart := (0 as: i64) - apart ].
+      overlap := (apart < n) & (offset != dstOffset).
+    ].
+    ret once model: (o model)
+      line: (#( "  ASSERT(A.Copy(h, blk[", (int n: i), "], ", (num n: offset), ", ", (num n: n), ", blk[", (int n: j), "], ",
+        (num n: dstOffset), ") = A.", (o status), ");" ) join: "")
+      note: ((overlap ifTrue: [ "Copy overlap " ] ifFalse: [ "Copy " ]) append: (o status)).
+  ].
+  (op < 92) ifTrue: [
+    s := try span length: (extent model: m slot: i) at: at + 8.
+    n := (s count).
+    fits := (n >= 0) & (n <= sourceSize).
+    dstStart := 0 as: i64.
+    past := sourceSize + 1.
+    fits ifTrue: [
+      dstStart := between low: 0 high: sourceSize - n at: at + 11.
+      past := (sourceSize - n) + 1.
+    ].
+    (chance percent: 5 at: at + 12) ifTrue: [
+      dstStart := try choose from: #( (0 as: i64) - 1, past ) at: at + 13.
+    ].
+    o := try copyOut model: m slot: i offset: (s offset) count: n at: dstStart.
+    lines := List empty: Text.
+    lines := lines push: (#( "  ASSERT(A.CopyOut(h, blk[", (int n: i), "], ", (num n: (s offset)), ", ", (num n: n),
+      ", dst, ", (num n: dstStart), ") = A.", (o status), ");" ) join: "").
+    lines := lines push: (#( "  ASSERT(Digest(dst) = ", (num n: (digest data: ((o model) dst))), ");" ) join: "").
+    ret Ok { v: Step { model: (o model), lines: lines, note: ("CopyOut " append: (o status)) } }.
+  ].
+  (op < 97) ifTrue: [
+    lines := List empty: Text.
+    lines := lines push: (#( "  ASSERT(A.Length(h, blk[", (int n: i), "]) = ", (num n: (length model: m slot: i)), ");" ) join: "").
+    lines := lines push: (#( "  ASSERT((A.Used(h) = ", (num n: (m used)), ") & (A.Available(h) = ",
+      (num n: capacity - (m used)), "));" ) join: "").
+    ret Ok { v: Step { model: m, lines: lines, note: "Query" } }.
+  ].
+  ret resetStep model: m.
+].
+
+;; The replay's Oberon source and what it reports, as model.py's generate.
+struct Replay { source: Text, said: List[Text] }.
+
+;; Lines as model.py split them: 40 to a procedure, `prefix` and its number.
+struct Procedures { text: Text, calls: List[Text] }.
+
+procedures lines: List[Text] prefix: Text -> Procedures [
+  procs := List empty: Text.
+  calls := List empty: Text.
+  first := 0.
+  [ first < (lines count) ] whileTrue: [
+    name := prefix append: (Text from: (calls count)).
+    chunk := List empty: Text.
+    k := first.
+    [ (k < (lines count)) & (k < (first + 40)) ] whileTrue: [
+      chunk := chunk push: (lines at: k).
+      k := k + 1.
+    ].
+    procs := procs push: (#( "PROCEDURE ", name, ";\nBEGIN\n", (chunk join: "\n"), "\nEND ", name, ";\n" ) join: "").
+    calls := calls push: name.
+    first := first + 40.
+  ].
+  ret Procedures { text: (procs join: ""), calls: calls }.
+].
+
+;; How many of each kind of operation, sorted by kind, as model.py printed them.
+tally notes: List[Text] label: Text -> List[Text] [
+  said := List empty: Text.
+  ((notes distinct) sorted) forEach: [ :key |
+    said := said push: (#( label, " ", key, ": ", (int n: ((notes select: [ :x | x = key ]) count)) ) join: "").
+  ].
+  ret said.
+].
+
+generate -> Result[Replay] [
+  m := fresh.
+  lines := List empty: Text.
+  notes := List empty: Text.
+  ;; A foreign arena with the same capacity gives blocks whose coordinates
+  ;; can match live ones. They must fail with InvalidBlock against h.
+  lines := lines push: (#( "  ASSERT(A.Open(other, ", (num n: capacity), ") = A.Ok);" ) join: "").
+  k := 0.
+  [ k < 3 ] whileTrue: [
+    s := (slots - 1) - k.
+    lines := lines push: (#( "  ASSERT(A.Keep(other, src, ", (int n: k), ", ", (num n: page), ", blk[", (int n: s),
+      "]) = A.Ok);" ) join: "").
+    b := Block { present: true, owner: 2, epoch: 1, start: (k as: i64) * page, count: page }.
+    m := changed model: m data: (m data) used: (m used) blocks: ((m blocks) at: s put: b).
+    k := k + 1.
+  ].
+  n := 0 as: i64.
+  [ n < steps ] whileTrue: [
+    st := try step model: m at: n * 32.
+    m := (st model).
+    (st lines) forEach: [ :line | lines := lines push: line ].
+    notes := notes push: (st note).
+    n := n + 1.
+  ].
+  ;; Verify every live block's full contents once more.
+  k := 0.
+  [ k < slots ] whileTrue: [
+    b := (m blocks) at: k.
+    ((valid model: m slot: k) & ((b count) <= sourceSize)) ifTrue: [
+      o := try copyOut model: m slot: k offset: 0 count: (b count) at: 0.
+      m := (o model).
+      lines := lines push: (#( "  ASSERT(A.CopyOut(h, blk[", (int n: k), "], 0, ", (num n: (b count)), ", dst, 0) = A.",
+        (o status), ");" ) join: "").
+      lines := lines push: (#( "  ASSERT(Digest(dst) = ", (num n: (digest data: (m dst))), ");" ) join: "").
+    ].
+    k := k + 1.
+  ].
+  lines := lines push: "  ASSERT(A.Release(other) = A.Ok);".
+  ;; The most negative INTEGER has no literal form; name it. Small
+  ;; procedures keep optimizing compile time linear.
+  lines := lines collect: [ :line | line replace: (Text from: lowest) with: "lo" ].
+  p := procedures lines: lines prefix: "Step".
+  text := #(
+    "MODULE Main;",
+    "IMPORT A := Arena;",
+    "(* Generated by tests/arena/check.capt from an independent Captain model. *)",
+    "",
+    (#( "VAR h, other: A.Handle; blk: ARRAY ", (int n: slots), " OF A.Block;" ) join: ""),
+    (#( "    src, dst: ARRAY ", (num n: sourceSize), " OF BYTE; lo: INTEGER;" ) join: ""),
+    "",
+    "PROCEDURE Digest(data: ARRAY OF BYTE): INTEGER;",
+    "VAR i, d: INTEGER;",
+    "BEGIN",
+    "  d := 0;",
+    (#( "  FOR i := 0 TO LEN(data) - 1 DO d := (d * 131 + data[i] + 1) MOD ", (num n: modulus), " END" ) join: ""),
+    "RETURN d END Digest;",
+    "",
+    (p text),
+    "PROCEDURE Model;",
+    "VAR i: INTEGER;",
+    "BEGIN",
+    "  lo := ORD({63});",
+    (#( "  FOR i := 0 TO ", (num n: sourceSize), " - 1 DO src[i] := (i * 37 + 11) MOD 256 END;" ) join: ""),
+    (#( "  ASSERT(A.Open(h, ", (num n: capacity), ") = A.Ok);" ) join: ""),
+    (("  " append: ((p calls) join: "; ")) append: ";"),
+    "  ASSERT(A.Release(h) = A.Ok)",
+    "END Model;",
+    "END Main.",
+    "" ) join: "\n".
+  said := #( (#( "model seed ", (num n: seed), " (Std::Samples), ", (int n: (notes count)), " operations" ) join: "") ).
+  (tally notes: notes label: "model") forEach: [ :line | said := said push: line ].
+  ret Ok { v: Replay { source: text, said: said } }.
+].
+
+;; --- the native clients --------------------------------------------------------------------
+
+;; One client at one heap size, unoptimized and with -O, as check.py's run().
+;; Each must exit 0 and leave no live record.
+profile workspace: Suite::Workspace label: Text heap: Text -> Result[i32] [
+  #( "unoptimized", "['-O']" ) forEach: [ :how |
+    flags := #( "--heap-size", heap ).
+    (how = "['-O']") ifTrue: [ flags := flags push: "-O" ].
+    o := try Suite::buildAndRunClean workspace: workspace flags: flags out: "test"
+      building: 120s running: 60s.
+    report text: ((((label append: " ") append: how) append: " ") append: (((o stderr) utf8Lossy) trimmed)).
+  ].
+  ret Ok { v: 0 }.
+].
+
+;; The client package holds only `file`, taken from the suite, as its Main.
+only workspace: Suite::Workspace file: Text -> Result[i32] [
+  try Suite::clearSources workspace: workspace package: "client".
+  ret Suite::copy workspace: workspace root: (workspace suite) relative: file to: "client/src/Main.ob".
+].
+
+inside workspace: Suite::Workspace -> Result[Text] [
+  try Suite::addPackage workspace: workspace from: (workspace stdlib) as: "stdlib".
+  try Suite::addPackage workspace: workspace from: (workspace suite) as: "client".
+  ;; src/Main.ob calls Model, which the replay defines beside it.
+  replay := try generate.
+  (replay said) forEach: [ :line | report text: line ].
+  try Suite::write workspace: workspace relative: "client/src/Model.ob" content: (replay source).
+  try Suite::initialise workspace: workspace.
+  (workspace compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: "passed, without a compiler" } ].
+
+  try profile workspace: workspace label: "Arena" heap: "8M".
+  try only workspace: workspace file: "frame/Main.ob".
+  try profile workspace: workspace label: "Arena reply frame client" heap: "1M".
+
+  ;; Restrict only the disposable copy. One slot and a tight outer budget
+  ;; force reuse without exposing identity setters or addresses to clients.
+  arena := "stdlib/src/Arena.ob".
+  try Suite::edit workspace: workspace relative: arena from: "MaxOpen* = 128;" with: "MaxOpen* = 1;".
+  try Suite::edit workspace: workspace relative: arena
+    from: "MaxIdentity = 9223372036854775807;" with: "MaxIdentity = 2;".
+  try only workspace: workspace file: "exhaustion/Main.ob".
+  try profile workspace: workspace label: "Arena identity exhaustion and reuse" heap: "8K".
+  ret Ok { v: "passed" }.
+].
+
+;; --- entries ------------------------------------------------------------------------------
+
+export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
+  w := try Suite::open stdlib: stdlib suite: "arena" scratch: scratch gritpack: gritpack compiler: compiler.
+  ret Suite::close workspace: w outcome: (inside workspace: w).
+].
+
+;; The replay alone, generated and reported as `python3 model.py` did.
+export models stdlib: Path -> Result[Text] [
+  replay := try generate.
+  (replay said) forEach: [ :line | report text: line ].
+  ret Ok { v: (#( "passed: Model.ob has ", (int n: (((replay source) lines) count)), " lines" ) join: "") }.
+].

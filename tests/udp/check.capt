@@ -1,0 +1,66 @@
+;; Resolve Net.UDP and run the native public client, in one of two profiles
+;; as tests/udp/check.py runs them:
+;;
+;;   native  (check.py)             against the bounded test provider: the
+;;           suite's profile/UDP.ob becomes the stdlib's Host.UDP source and
+;;           the client gains the two provider-only checks
+;;   host    (check.py --provided)  over the real loopback, with the
+;;           compiler's Host.UDP
+;;
+;; The client binds ephemeral ports of 127.0.0.1 and ::1 and talks to itself;
+;; the suite only builds and runs it, once, unoptimized with heap statistics.
+;; No fixture models.
+;;
+;;   native stdlib: P scratch: S gritpack: G [compiler: C]
+;;   host   stdlib: P scratch: S gritpack: G [compiler: C]
+;;                        every import bound, Host.UDP from the expected
+;;                        provider, and, given C, the client built and run
+module Oberon::UDPCheck.
+
+use Oberon::Suite.
+
+;; The two refusals only the bounded provider gives on demand.
+useProvider workspace: Suite::Workspace -> Result[i32] [
+  main := (Suite::suiteName workspace: workspace) append: "/src/Main.ob".
+  try Suite::edit workspace: workspace relative: main from: "(* Provider-only size check *)"
+    with: "ASSERT(UDP.SendTo(a, second, large, 0, LEN(large)) = UDP.TooLarge);".
+  try Suite::edit workspace: workspace relative: main from: "(* Provider-only backpressure check *)"
+    with: "ASSERT(UDP.SendTo(a, second, src, 1, 1) = IO.WouldBlock);".
+  ret Suite::copy workspace: workspace root: (workspace suite) relative: "profile/UDP.ob"
+    to: ((Suite::stdlibName workspace: workspace) append: "/src/HostUDP.ob").
+].
+
+inside workspace: Suite::Workspace host: bool -> Result[Text] [
+  try Suite::addBoth workspace: workspace.
+  host ifFalse: [ try useProvider workspace: workspace ].
+  try Suite::initialise workspace: workspace.
+  graph := try Suite::capture workspace: workspace.
+  try Suite::requireProvider graph: graph provider: "Host.UDP" supplied: host.
+  ;; capture has already refused an edge that is neither bound nor external.
+  names := Suite::resolvedNames graph: graph.
+  missing := #( "Main", "Net.UDP", "Net.Status", "Host.UDP" ) reject: [ :want | names includes: want ].
+  try Suite::require that: (missing isEmpty) else: ("Gritpack did not resolve " append: (missing join: ", ")).
+  report text: (("Gritpack resolved all " append: (Text from: ((graph imports) count))) append: " imports").
+  (workspace compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: "passed, without a compiler" } ].
+  try Suite::buildAndRunClean workspace: workspace flags: (List empty: Text) out: "udp-test"
+    building: 10min running: 30s.
+  report text: (host ifTrue: [ "UDP host loopback passed" ] ifFalse: [ "UDP bounded test provider passed" ]).
+  ret Ok { v: "passed" }.
+].
+
+run stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] host: bool -> Result[Text] [
+  w := try Suite::open stdlib: stdlib suite: "udp" scratch: scratch gritpack: gritpack compiler: compiler.
+  ret Suite::close workspace: w outcome: (inside workspace: w host: host).
+].
+
+;; --- entries ------------------------------------------------------------------------------
+
+;; check.py: the bounded test provider.
+export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
+  ret run stdlib: stdlib scratch: scratch gritpack: gritpack compiler: compiler host: false.
+].
+
+;; check.py --provided: the real loopback.
+export host stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
+  ret run stdlib: stdlib scratch: scratch gritpack: gritpack compiler: compiler host: true.
+].

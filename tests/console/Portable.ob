@@ -1,0 +1,60 @@
+MODULE Main;
+IMPORT IO, C := IO.Console, P := Process, Bytes;
+
+PROCEDURE main*(): INTEGER;
+VAR mode, value: STRING; buf: ARRAY 3 OF BYTE; part: Bytes.Range;
+    code, n, status, sent: INTEGER; d: Dump;
+BEGIN
+  code := 0;
+  ASSERT(P.Argument(0,mode) = P.Ok);
+  IF mode = "arguments" THEN
+    ASSERT((P.ProgramName(value) = P.Ok) & (value = "tool-alias"));
+    ASSERT(P.ArgumentCount() = 5);
+    ASSERT((P.Argument(1,value) = P.Ok) & (value = ""));
+    ASSERT((P.Argument(2,value) = P.Ok) & (value = "café 🙂"));
+    ASSERT((P.Argument(3,value) = P.Unrepresentable) & (value = "café 🙂"));
+    ASSERT((P.Argument(4,value) = P.Ok) & (value = "-x"));
+    ASSERT((P.Environment("Δ",value) = P.Ok) & (value = "a=b\nc"));
+    ASSERT((P.Environment("MODE",value) = P.Ok) & (value = "UPPER"));
+    ASSERT((P.Environment("Mode",value) = P.Ok) & (value = "mixed"))
+  ELSIF mode = "dump" THEN
+    IF Pump(d) # IO.End THEN code := 1; status := C.ErrorLine("dump failed") END
+  ELSIF mode = "prompt" THEN
+    ASSERT(C.Print("?") = IO.Ok);
+    ASSERT((C.ReadSome(buf,0,1,n) = IO.Ok) & (n = 1) & (buf[0] = 121))
+  ELSIF mode = "selector" THEN
+    (* Unknown selectors fail first, even for empty and invalid ranges. *)
+    FOR n := -1 TO 3 BY 4 DO
+      part.start := 0; part.count := 0; sent := -1;
+      ASSERT(C.WriteAllRange(n,buf,part,sent) = IO.Failed); ASSERT(sent = 0);
+      part.start := -1; sent := -1;
+      ASSERT(C.WriteAllRange(n,buf,part,sent) = IO.Failed); ASSERT(sent = 0)
+    END;
+    part.start := 0; part.count := 0; sent := -1;
+    ASSERT(C.WriteAllRange(99,buf,part,sent) = IO.Failed); ASSERT(sent = 0);
+    part.start := -1; sent := -1;
+    ASSERT(C.WriteAllRange(99,buf,part,sent) = IO.Failed); ASSERT(sent = 0);
+    part.start := 3; part.count := 0; sent := -1;
+    ASSERT(C.WriteAllRange(C.Stdout,buf,part,sent) = IO.Ok); ASSERT(sent = 0);
+    ASSERT(C.WriteAllRange(C.Stderr,buf,part,sent) = IO.Ok); ASSERT(sent = 0)
+  ELSIF mode = "copy" THEN
+    part.start := 0;
+    REPEAT
+      status := C.ReadSome(buf,0,LEN(buf),n);
+      IF status = IO.Ok THEN
+        part.count := n; ASSERT(C.WriteAllRange(C.Stdout,buf,part,sent) = IO.Ok);
+        ASSERT(sent = n)
+      END
+    UNTIL status # IO.Ok;
+    ASSERT(status = IO.End)
+  ELSE
+    status := C.Print("payload");
+    IF mode = "full" THEN ASSERT(status = IO.NoSpace)
+    ELSIF mode = "pipe" THEN ASSERT(status = IO.Closed)
+    ELSE ASSERT((mode = "closed") & (status = IO.Closed))
+    END;
+    ASSERT(C.ErrorLine("handled") = IO.Ok); code := 42
+  END;
+  RETURN code
+END main;
+END Main.

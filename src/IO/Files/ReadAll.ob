@@ -1,0 +1,85 @@
+MODULE IO.Files;
+IMPORT IO, M := Bytes.Managed;
+
+CONST Validate* = 1; Open* = 2; Read* = 3; Closing* = 4; Write* = 5; Publish* = 6; Decode* = 7;
+      Cleanup* = 8; InvalidUTF8* = 14;
+      NotApplicable* = 0; NotPublished* = 1; Published* = 2; Unknown* = 3;
+TYPE Report* = RECORD
+       stage*, reason*, closeReason*, cleanupReason*, publication*, errorAt*: INTEGER
+     END;
+
+PROCEDURE Take(VAR data: BYTES): BYTES;
+VAR result, empty: BYTES;
+BEGIN
+  result := data; data := empty;
+  RETURN result
+END Take;
+
+(* Short host transfers fill one private block before it is frozen, so the
+   number of allocations depends on the payload size, never on how the host
+   splits it. Concatenation grows the uniquely held result in place. The
+   remaining budget is limit - LEN(data) - used and never exceeds limit. *)
+PROCEDURE Flush(VAR data: BYTES; block: ARRAY OF BYTE; VAR used: INTEGER);
+VAR piece: BYTES;
+BEGIN
+  IF used > 0 THEN
+    ASSERT(M.Freeze(block, used, piece) = M.Ok);
+    data := Take(data) + piece; used := 0
+  END
+END Flush;
+
+PROCEDURE Collect(VAR f: File; limit: INTEGER; VAR data: BYTES; VAR report: Report): INTEGER;
+VAR block: ARRAY 512 OF BYTE; probe: ARRAY 1 OF BYTE; room, used, n, status: INTEGER;
+BEGIN
+  used := 0;
+  REPEAT
+    room := limit - LEN(data) - used;
+    IF room = 0 THEN
+      status := ReadSome(f, probe, 0, 1, n);
+      IF status = IO.Ok THEN report.reason := TooLarge; status := IO.Failed END
+    ELSE
+      IF room > LEN(block) - used THEN room := LEN(block) - used END;
+      status := ReadSome(f, block, used, room, n);
+      IF status = IO.Ok THEN
+        used := used + n;
+        IF used = LEN(block) THEN Flush(data, block, used) END
+      END
+    END
+  UNTIL status # IO.Ok;
+  IF status = IO.End THEN status := IO.Ok; Flush(data, block, used)
+  ELSE
+    report.stage := Read;
+    IF report.reason = None THEN report.reason := Reason(f) END
+  END;
+  RETURN status
+END Collect;
+
+PROCEDURE ReadAll*(path: STRING; maxBytes: INTEGER; VAR value: BYTES;
+                   VAR report: Report): INTEGER;
+VAR f: File; data: BYTES; status, closed: INTEGER;
+BEGIN
+  report.errorAt := -1;
+  report.stage := None; report.reason := None; report.closeReason := None;
+  report.cleanupReason := None; report.publication := NotApplicable;
+  IF maxBytes < 0 THEN
+    status := IO.Failed; report.stage := Validate; report.reason := InvalidLimit
+  ELSE
+    status := OpenRead(f, path);
+    IF status # IO.Ok THEN
+      report.reason := Reason(f);
+      IF report.reason = InvalidPath THEN report.stage := Validate ELSE report.stage := Open END
+    ELSE
+      status := Collect(f, maxBytes, data, report);
+      closed := Close(f);
+      IF closed # IO.Ok THEN
+        report.closeReason := Reason(f);
+        IF status = IO.Ok THEN
+          status := closed; report.stage := Closing; report.reason := report.closeReason
+        END
+      END;
+      IF status = IO.Ok THEN value := data END
+    END
+  END;
+  RETURN status
+END ReadAll;
+END IO.Files.

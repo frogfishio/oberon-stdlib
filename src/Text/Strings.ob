@@ -1,0 +1,234 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+MODULE Text.Strings;
+
+PROCEDURE Length*(src: ARRAY OF CHAR): INTEGER;
+VAR i: INTEGER;
+BEGIN
+  i := 0;
+  WHILE (i < LEN(src)) & (src[i] # 0X) DO i := i + 1 END;
+  RETURN i
+END Length;
+
+PROCEDURE CharAt*(src: ARRAY OF CHAR; index: INTEGER; VAR value: CHAR): BOOLEAN;
+VAR i: INTEGER; ok: BOOLEAN;
+BEGIN
+  ok := (index >= 0) & (index < LEN(src));
+  IF ok THEN
+    i := 0;
+    WHILE (i < index) & (src[i] # 0X) DO i := i + 1 END;
+    ok := (i = index) & (src[i] # 0X);
+    IF ok THEN value := src[i] END
+  END;
+  RETURN ok
+END CharAt;
+
+PROCEDURE CopyRange(src: ARRAY OF CHAR; start: INTEGER; count: INTEGER;
+                    VAR dst: ARRAY OF CHAR): INTEGER;
+VAR i, used: INTEGER;
+BEGIN
+  used := -1;
+  IF count < LEN(dst) THEN
+    FOR i := 0 TO count - 1 DO dst[i] := src[start + i] END;
+    dst[count] := 0X;
+    used := count
+  END;
+  RETURN used
+END CopyRange;
+
+PROCEDURE Substr*(src: ARRAY OF CHAR; start: INTEGER; count: INTEGER;
+                  VAR dst: ARRAY OF CHAR): INTEGER;
+VAR length, used: INTEGER;
+BEGIN
+  used := -1;
+  IF (start >= 0) & (count >= 0) & (count < LEN(dst)) THEN
+    length := Length(src);
+    IF (start <= length) & (count <= length - start) THEN
+      used := CopyRange(src, start, count, dst)
+    END
+  END;
+  RETURN used
+END Substr;
+
+PROCEDURE Space(code: INTEGER): BOOLEAN;
+BEGIN
+  RETURN (code = 32) OR ((code >= 9) & (code <= 13))
+END Space;
+
+PROCEDURE LeftBoundary(src: ARRAY OF CHAR; length: INTEGER): INTEGER;
+VAR first: INTEGER;
+BEGIN
+  first := 0;
+  WHILE (first < length) & Space(ORD(src[first])) DO first := first + 1 END;
+  RETURN first
+END LeftBoundary;
+
+PROCEDURE RightBoundary(src: ARRAY OF CHAR; first: INTEGER; length: INTEGER): INTEGER;
+VAR last: INTEGER;
+BEGIN
+  last := length;
+  WHILE (last > first) & Space(ORD(src[last - 1])) DO last := last - 1 END;
+  RETURN last
+END RightBoundary;
+
+PROCEDURE Trim*(src: ARRAY OF CHAR; VAR dst: ARRAY OF CHAR): INTEGER;
+VAR first, last, length: INTEGER;
+BEGIN
+  length := Length(src);
+  first := LeftBoundary(src, length);
+  last := RightBoundary(src, first, length);
+  RETURN CopyRange(src, first, last - first, dst)
+END Trim;
+
+PROCEDURE TrimLeft*(src: ARRAY OF CHAR; VAR dst: ARRAY OF CHAR): INTEGER;
+VAR first, length: INTEGER;
+BEGIN
+  length := Length(src);
+  first := LeftBoundary(src, length);
+  RETURN CopyRange(src, first, length - first, dst)
+END TrimLeft;
+
+PROCEDURE TrimRight*(src: ARRAY OF CHAR; VAR dst: ARRAY OF CHAR): INTEGER;
+VAR last: INTEGER;
+BEGIN
+  last := RightBoundary(src, 0, Length(src));
+  RETURN CopyRange(src, 0, last, dst)
+END TrimRight;
+
+PROCEDURE Concat*(left: ARRAY OF CHAR; right: ARRAY OF CHAR;
+                  VAR dst: ARRAY OF CHAR): INTEGER;
+VAR leftLength, rightLength, capacity, i, used: INTEGER;
+BEGIN
+  leftLength := Length(left);
+  rightLength := Length(right);
+  capacity := LEN(dst) - 1;
+  used := -1;
+  IF (leftLength <= capacity) & (rightLength <= capacity - leftLength) THEN
+    (* Copy the right operand backwards so dst can be the same array. *)
+    i := rightLength;
+    WHILE i > 0 DO
+      i := i - 1;
+      dst[leftLength + i] := right[i]
+    END;
+    FOR i := 0 TO leftLength - 1 DO dst[i] := left[i] END;
+    used := leftLength + rightLength;
+    dst[used] := 0X
+  END;
+  RETURN used
+END Concat;
+
+(* Every element read by search goes through Same or Less, and extents come
+   from Length. Each comparison body is one expression so an instrumented
+   copy can count reads of the shipped code. *)
+PROCEDURE Same(a: ARRAY OF CHAR; i: INTEGER; b: ARRAY OF CHAR; j: INTEGER): BOOLEAN;
+BEGIN
+  RETURN a[i] = b[j]
+END Same;
+
+PROCEDURE Less(a: ARRAY OF CHAR; i: INTEGER; b: ARRAY OF CHAR; j: INTEGER): BOOLEAN;
+BEGIN
+  RETURN a[i] < b[j]
+END Less;
+
+PROCEDURE MatchesAt(src: ARRAY OF CHAR; needle: ARRAY OF CHAR;
+                    start: INTEGER; count: INTEGER): BOOLEAN;
+VAR i: INTEGER;
+BEGIN
+  i := 0;
+  WHILE (i < count) & Same(src, start + i, needle, i) DO i := i + 1 END;
+  RETURN i = count
+END MatchesAt;
+
+(* Maximal suffix of needle[0, m) under CHAR order, or under the reverse
+   order when flip is TRUE. Returns the suffix start minus one and sets
+   period to the period of that suffix. Invariants: ms < j,
+   1 <= k <= period <= j - ms and j + k <= m, so no sum exceeds m. *)
+PROCEDURE MaxSuffix(needle: ARRAY OF CHAR; m: INTEGER; flip: BOOLEAN;
+                    VAR period: INTEGER): INTEGER;
+VAR ms, j, k: INTEGER;
+BEGIN
+  ms := -1; j := 0; k := 1; period := 1;
+  WHILE j + k < m DO
+    IF Same(needle, j + k, needle, ms + k) THEN
+      IF k # period THEN k := k + 1 ELSE j := j + period; k := 1 END
+    ELSIF Less(needle, j + k, needle, ms + k) # flip THEN
+      j := j + k; k := 1; period := j - ms
+    ELSE
+      ms := j; j := j + 1; k := 1; period := 1
+    END
+  END;
+  RETURN ms
+END MaxSuffix;
+
+(* Crochemore-Perrin two-way matching: first j in [0, n - m] where
+   needle[0, m) occurs at src[j], or -1. Requires 1 <= m <= n, where n and m
+   are the Length of each array, so no index reaches a terminator or the
+   storage after it. The critical position suffix splits the needle; each
+   attempt scans [suffix, m) upwards, then [0, suffix) downwards. A right
+   mismatch at i shifts by i - suffix + 1. A needle with global period
+   "period" shifts by it after a failed attempt and remembers the first
+   m - period matching elements; otherwise the shift is
+   max(suffix, m - suffix) + 1. Every shift is at most m from j <= n - m,
+   so j stays within [0, n] and no sum can overflow. *)
+PROCEDURE TwoWay(src: ARRAY OF CHAR; n: INTEGER; needle: ARRAY OF CHAR; m: INTEGER): INTEGER;
+VAR ms, msr, p, pr, suffix, period, memory, i, j, found: INTEGER;
+    periodic: BOOLEAN;
+BEGIN
+  ms := MaxSuffix(needle, m, FALSE, p);
+  msr := MaxSuffix(needle, m, TRUE, pr);
+  IF msr < ms THEN suffix := ms + 1; period := p ELSE suffix := msr + 1; period := pr END;
+  i := 0;
+  WHILE (i < suffix) & Same(needle, i, needle, period + i) DO i := i + 1 END;
+  periodic := i = suffix;
+  IF ~periodic THEN
+    IF suffix > m - suffix THEN period := suffix + 1 ELSE period := m - suffix + 1 END
+  END;
+  memory := 0; j := 0; found := -1;
+  WHILE (found < 0) & (j <= n - m) DO
+    IF suffix > memory THEN i := suffix ELSE i := memory END;
+    WHILE (i < m) & Same(needle, i, src, j + i) DO i := i + 1 END;
+    IF i < m THEN
+      j := j + (i - suffix + 1); memory := 0
+    ELSE
+      i := suffix - 1;
+      WHILE (i >= memory) & Same(needle, i, src, j + i) DO i := i - 1 END;
+      IF i < memory THEN found := j
+      ELSE
+        j := j + period;
+        IF periodic THEN memory := m - period END
+      END
+    END
+  END;
+  RETURN found
+END TwoWay;
+
+(* Two Length scans plus linear matching: at most 4n + 10m + 2 reads for
+   n = Length(src) and m = Length(needle). *)
+PROCEDURE Find*(src: ARRAY OF CHAR; needle: ARRAY OF CHAR): INTEGER;
+VAR m, n, found: INTEGER;
+BEGIN
+  m := Length(needle);
+  n := Length(src);
+  found := -1;
+  IF m = 0 THEN found := 0
+  ELSIF m <= n THEN found := TwoWay(src, n, needle, m)
+  END;
+  RETURN found
+END Find;
+
+PROCEDURE StartsWith*(src: ARRAY OF CHAR; prefix: ARRAY OF CHAR): BOOLEAN;
+VAR count: INTEGER;
+BEGIN
+  count := Length(prefix);
+  RETURN (count <= Length(src)) & MatchesAt(src, prefix, 0, count)
+END StartsWith;
+
+PROCEDURE EndsWith*(src: ARRAY OF CHAR; suffix: ARRAY OF CHAR): BOOLEAN;
+VAR count, start: INTEGER;
+BEGIN
+  count := Length(suffix);
+  start := Length(src) - count;
+  RETURN (start >= 0) & MatchesAt(src, suffix, start, count)
+END EndsWith;
+END Text.Strings.

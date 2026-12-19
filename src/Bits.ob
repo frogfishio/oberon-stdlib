@@ -1,0 +1,118 @@
+MODULE Bits;
+
+CONST Width* = 64;
+
+PROCEDURE Valid(index: INTEGER): BOOLEAN;
+BEGIN RETURN (index >= 0) & (index < Width) END Valid;
+
+PROCEDURE Test*(word, index: INTEGER; VAR present: BOOLEAN): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := Valid(index);
+  IF ok THEN present := index IN BITS(word) END;
+  RETURN ok
+END Test;
+
+PROCEDURE Set*(VAR word: INTEGER; index: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := Valid(index);
+  IF ok THEN word := ORD(BITS(word) + {index}) END;
+  RETURN ok
+END Set;
+
+PROCEDURE Clear*(VAR word: INTEGER; index: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := Valid(index);
+  IF ok THEN word := ORD(BITS(word) - {index}) END;
+  RETURN ok
+END Clear;
+
+PROCEDURE Toggle*(VAR word: INTEGER; index: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := Valid(index);
+  IF ok THEN word := ORD(BITS(word) / {index}) END;
+  RETURN ok
+END Toggle;
+
+PROCEDURE Mask*(start, count: INTEGER; VAR result: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := (start >= 0) & (start <= Width) & (count >= 0) & (count <= Width - start);
+  IF ok THEN
+    IF count = 0 THEN result := 0 ELSE result := ORD({start..start + count - 1}) END
+  END;
+  RETURN ok
+END Mask;
+
+PROCEDURE ShiftLeft*(word, count: INTEGER; VAR result: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := Valid(count);
+  IF ok THEN result := LSL(word, count) END;
+  RETURN ok
+END ShiftLeft;
+
+(* Logical right shift. Discard the sign extension from ASR. *)
+PROCEDURE ShiftRight*(word, count: INTEGER; VAR result: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := Valid(count);
+  IF ok THEN result := ORD(BITS(ASR(word, count)) * {0..63 - count}) END;
+  RETURN ok
+END ShiftRight;
+
+PROCEDURE RotateLeft*(word, count: INTEGER; VAR result: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := Valid(count);
+  IF ok THEN result := ROR(word, (Width - count) MOD Width) END;
+  RETURN ok
+END RotateLeft;
+
+PROCEDURE RotateRight*(word, count: INTEGER; VAR result: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := Valid(count);
+  IF ok THEN result := ROR(word, count) END;
+  RETURN ok
+END RotateRight;
+
+PROCEDURE PopCount*(word: INTEGER): INTEGER;
+VAR n: INTEGER;
+BEGIN
+  (* Count the sign bit separately so clearing the lowest set bit
+     never subtracts one from the minimum INTEGER. *)
+  n := ORD(word < 0);
+  word := ORD(BITS(word) - {63});
+  WHILE word # 0 DO
+    word := ORD(BITS(word) * BITS(word - 1)); INC(n)
+  END;
+  RETURN n
+END PopCount;
+
+PROCEDURE LeadingZeros*(word: INTEGER): INTEGER;
+VAR n: INTEGER;
+BEGIN
+  n := 0;
+  IF word = 0 THEN n := Width
+  ELSE
+    WHILE word > 0 DO word := LSL(word, 1); INC(n) END
+  END;
+  RETURN n
+END LeadingZeros;
+
+PROCEDURE TrailingZeros*(word: INTEGER): INTEGER;
+VAR n: INTEGER;
+BEGIN
+  n := 0;
+  IF word = 0 THEN n := Width
+  ELSE
+    WHILE ~ODD(word) DO word := ASR(word, 1); INC(n) END
+  END;
+  RETURN n
+END TrailingZeros;
+
+END Bits.

@@ -1,0 +1,73 @@
+MODULE IO.Files;
+IMPORT IO, Bytes;
+
+TYPE CopyReport* = RECORD
+       source*, destination*: Report;
+       bytes*: INTEGER
+     END;
+
+(* Probe at the limit without computing maxBytes + 1. A read or write
+   failure is captured before closing either handle can change Reason. *)
+PROCEDURE Pump(VAR input, output: File; maxBytes: INTEGER; VAR r: CopyReport): INTEGER;
+VAR buf: ARRAY 4096 OF BYTE; part: Bytes.Range; room, n, sent, status: INTEGER;
+BEGIN
+  part.start := 0;
+  REPEAT
+    room := maxBytes - r.bytes;
+    IF room > LEN(buf) THEN room := LEN(buf) END;
+    IF room = 0 THEN status := ReadSome(input, buf, 0, 1, n)
+    ELSE status := ReadSome(input, buf, 0, room, n)
+    END;
+    IF status = IO.Ok THEN
+      IF room = 0 THEN Fail(r.source, Read, TooLarge); status := IO.Failed
+      ELSE
+        part.count := n;
+        status := WriteAllRange(output, buf, part, sent);
+        INC(r.bytes, sent);
+        IF status # IO.Ok THEN Fail(r.destination, Write, Reason(output)) END
+      END
+    ELSIF status # IO.End THEN Fail(r.source, Read, Reason(input))
+    END
+  UNTIL status # IO.Ok;
+  IF (status = IO.End) & (r.destination.stage = None) THEN status := IO.Ok END;
+  RETURN status
+END Pump;
+
+PROCEDURE Copy*(source, destination: STRING; maxBytes: INTEGER; VAR report: CopyReport): INTEGER;
+VAR input, output: File; ticket: Replacement; status, closed, cancelled: INTEGER;
+    cleanup: Report; staged: BOOLEAN;
+BEGIN
+  Clear(report.source, NotApplicable); Clear(report.destination, NotPublished);
+  report.bytes := 0; status := IO.Failed;
+  IF maxBytes < 0 THEN Fail(report.source, Validate, InvalidLimit)
+  ELSIF ~ValidPath(source) THEN Fail(report.source, Validate, InvalidPath)
+  ELSIF ~ValidPath(destination) THEN Fail(report.destination, Validate, InvalidPath)
+  ELSE
+    status := OpenRead(input, source);
+    IF status # IO.Ok THEN Fail(report.source, Open, Reason(input))
+    ELSE
+      status := BeginReplace(ticket, output, destination, report.destination);
+      staged := status = IO.Ok;
+      IF staged THEN status := Pump(input, output, maxBytes, report) END;
+      closed := Close(input);
+      IF closed # IO.Ok THEN
+        report.source.closeReason := Reason(input);
+        IF report.source.stage = None THEN Fail(report.source, Closing, report.source.closeReason) END;
+        IF status = IO.Ok THEN status := closed END
+      END;
+      IF staged THEN
+        IF status = IO.Ok THEN status := FinishReplace(ticket, report.destination)
+        ELSE
+          cancelled := CancelReplace(ticket, cleanup);
+          IF report.destination.stage = None THEN report.destination := cleanup
+          ELSE
+            report.destination.closeReason := cleanup.closeReason;
+            report.destination.cleanupReason := cleanup.cleanupReason
+          END
+        END
+      END
+    END
+  END;
+  RETURN status
+END Copy;
+END IO.Files.

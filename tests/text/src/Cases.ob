@@ -1,0 +1,179 @@
+MODULE Cases;
+(* Fixture rows. check.py parses every Pre, Suf, Ln, Rp and Jn row and
+   recomputes the expected column with an independent Python model, so keep
+   one call per line and never use "|" inside line or join payloads. *)
+IMPORT Text, ML := IO.Memory.Lines;
+
+CONST Max = 9223372036854775807;
+
+(* RemovePrefix and RemoveSuffix. rest starts as "keep" and must end as
+   expected. Also run each case with rest aliasing s. *)
+PROCEDURE Pre(s, prefix: STRING; found: BOOLEAN; expected: STRING);
+VAR rest, same: STRING;
+BEGIN
+  rest := "keep";
+  ASSERT(Text.RemovePrefix(s, prefix, rest) = found);
+  ASSERT(rest = expected);
+  same := s;
+  ASSERT(Text.RemovePrefix(same, prefix, same) = found);
+  IF found THEN ASSERT(same = expected) ELSE ASSERT(same = s) END
+END Pre;
+
+PROCEDURE Suf(s, suffix: STRING; found: BOOLEAN; expected: STRING);
+VAR rest, same: STRING;
+BEGIN
+  rest := "keep";
+  ASSERT(Text.RemoveSuffix(s, suffix, rest) = found);
+  ASSERT(rest = expected);
+  same := s;
+  ASSERT(Text.RemoveSuffix(same, suffix, same) = found);
+  IF found THEN ASSERT(same = expected) ELSE ASSERT(same = s) END
+END Suf;
+
+(* Collect the lines joined by "|". Then replay the encoded source through
+   IO.Memory.Lines, which frames LF and CRLF the same way. *)
+PROCEDURE Ln(s: STRING; count: INTEGER; expected: STRING);
+VAR scan: Text.LineScanner; r: ML.Reader; line, joined: STRING; n, m: INTEGER;
+BEGIN
+  Text.Lines(s, scan); n := 0; joined := ""; line := "keep";
+  WHILE Text.NextLine(scan, line) DO
+    IF n > 0 THEN joined := joined + "|" END;
+    joined := joined + line; INC(n)
+  END;
+  ASSERT((n = count) & (joined = expected));
+  IF n = 0 THEN ASSERT(line = "keep") END;
+  ASSERT(~Text.NextLine(scan, line));
+  ML.Init(r, Text.Encode(s)); m := 0; joined := "";
+  WHILE ML.NextText(r, line) DO
+    IF m > 0 THEN joined := joined + "|" END;
+    joined := joined + line; INC(m)
+  END;
+  ASSERT(ML.Status(r) = ML.End);
+  ASSERT((m = count) & (joined = expected));
+  ML.Clear(r)
+END Ln;
+
+PROCEDURE Rp(s: STRING; count: INTEGER; ok: BOOLEAN; expected: STRING);
+VAR result: STRING;
+BEGIN
+  result := "keep";
+  ASSERT(Text.Repeat(s, count, result) = ok);
+  ASSERT(result = expected)
+END Rp;
+
+(* Split items on "|" into a partly filled array whose unused slots hold
+   a sentinel that must never appear in the result. *)
+PROCEDURE Jn(count: INTEGER; items, separator: STRING; ok: BOOLEAN; expected: STRING);
+VAR parts: ARRAY 8 OF STRING; scan: Text.Scanner; item, result: STRING; i: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(parts) - 1 DO parts[i] := "unused" END;
+  i := 0;
+  IF count > 0 THEN
+    ASSERT(Text.Fields(items, "|", scan));
+    WHILE Text.NextField(scan, item) DO parts[i] := item; INC(i) END
+  END;
+  ASSERT((i = count) OR ~ok);
+  result := "keep";
+  ASSERT(Text.Join(parts, count, separator, result) = ok);
+  ASSERT(result = expected)
+END Jn;
+
+PROCEDURE Affixes*;
+BEGIN
+  (* A01 *) Pre("--name", "--", TRUE, "name");
+  (* A02 *) Pre("-name", "--", FALSE, "keep");
+  (* A03 *) Pre("", "", TRUE, "");
+  (* A04 *) Pre("abc", "", TRUE, "abc");
+  (* A05 *) Pre("", "a", FALSE, "keep");
+  (* A06 *) Pre("abc", "abc", TRUE, "");
+  (* A07 *) Pre("ab", "abc", FALSE, "keep");
+  (* A08 *) Pre("🙂🙂x", "🙂", TRUE, "🙂x");
+  (* A09 *) Pre("\0\0a", "\0", TRUE, "\0a");
+  (* A10 *) Pre("e\u{301}x", "e", TRUE, "\u{301}x");
+  (* A11 *) Pre("\u{e9}x", "e", FALSE, "keep");
+  (* A12 *) Pre("\r\nbody", "\r", TRUE, "\nbody");
+  (* A13 *) Pre("0x1F", "0X", FALSE, "keep");
+  (* A14 *) Suf("main.ob", ".ob", TRUE, "main");
+  (* A15 *) Suf("main.obx", ".ob", FALSE, "keep");
+  (* A16 *) Suf("", "", TRUE, "");
+  (* A17 *) Suf("abc", "", TRUE, "abc");
+  (* A18 *) Suf("line\r", "\r", TRUE, "line");
+  (* A19 *) Suf("line\r\n", "\r", FALSE, "keep");
+  (* A20 *) Suf("e\u{301}", "\u{301}", TRUE, "e");
+  (* A21 *) Suf("x🙂🙂", "🙂", TRUE, "x🙂");
+  (* A22 *) Suf("a\0", "\0", TRUE, "a");
+  (* A23 *) Suf("abc", "abc", TRUE, "");
+  (* A24 *) Suf("bc", "abc", FALSE, "keep");
+  (* A25 *) Suf("a,b,", ",", TRUE, "a,b")
+END Affixes;
+
+PROCEDURE Lines*;
+BEGIN
+  (* L01 *) Ln("", 0, "");
+  (* L02 *) Ln("a", 1, "a");
+  (* L03 *) Ln("a\n", 1, "a");
+  (* L04 *) Ln("a\r\n", 1, "a");
+  (* L05 *) Ln("\n", 1, "");
+  (* L06 *) Ln("\r\n", 1, "");
+  (* L07 *) Ln("\n\n", 2, "|");
+  (* L08 *) Ln("a\nb", 2, "a|b");
+  (* L09 *) Ln("a\r\nb\r\n", 2, "a|b");
+  (* L10 *) Ln("a\n\nb\n", 3, "a||b");
+  (* L11 *) Ln("a\r", 1, "a\r");
+  (* L12 *) Ln("a\rb\n", 1, "a\rb");
+  (* L13 *) Ln("a\r\r\n", 1, "a\r");
+  (* L14 *) Ln("\r", 1, "\r");
+  (* L15 *) Ln("\r\r\n\r", 2, "\r|\r");
+  (* L16 *) Ln("a\0\nb\0", 2, "a\0|b\0");
+  (* L17 *) Ln("\0", 1, "\0");
+  (* L18 *) Ln("🙂\r\n🙂", 2, "🙂|🙂");
+  (* L19 *) Ln("e\n\u{301}x\n", 2, "e|\u{301}x");
+  (* L20 *) Ln("e\u{301}\r\n", 1, "e\u{301}");
+  (* L21 *) Ln("\n\r\n\n", 3, "||");
+  (* L22 *) Ln("tail\n\n", 2, "tail|");
+  (* L23 *) Ln("\u{2028}a\u{85}b\u{c}c", 1, "\u{2028}a\u{85}b\u{c}c");
+  (* L24 *) Ln("x\tz\n\ty", 2, "x\tz|\ty")
+END Lines;
+
+PROCEDURE Repeats*;
+BEGIN
+  (* R01 *) Rp("ab", 3, TRUE, "ababab");
+  (* R02 *) Rp("ab", 1, TRUE, "ab");
+  (* R03 *) Rp("ab", 0, TRUE, "");
+  (* R04 *) Rp("", 0, TRUE, "");
+  (* R05 *) Rp("", 5, TRUE, "");
+  (* R06 *) Rp("", 9223372036854775807, TRUE, "");
+  (* R07 *) Rp("ab", -1, FALSE, "keep");
+  (* R08 *) Rp("", -1, FALSE, "keep");
+  (* R09 *) Rp("a", -9223372036854775807, FALSE, "keep");
+  (* R10 *) Rp("a", 9223372036854775807, FALSE, "keep");
+  (* R11 *) Rp("ab", 1152921504606846976, FALSE, "keep");
+  (* R12 *) Rp("abc", 768614336404564651, FALSE, "keep");
+  (* R13 *) Rp("a", 2305843009213693952, FALSE, "keep");
+  (* R14 *) Rp("🙂", 4, TRUE, "🙂🙂🙂🙂");
+  (* R15 *) Rp("e\u{301}", 2, TRUE, "e\u{301}e\u{301}");
+  (* R16 *) Rp("\0", 3, TRUE, "\0\0\0");
+  (* R17 *) Rp("\r\n", 2, TRUE, "\r\n\r\n");
+  (* R18 *) Rp("-", 7, TRUE, "-------");
+  (* R19 *) Rp("xy", 5, TRUE, "xyxyxyxyxy")
+END Repeats;
+
+PROCEDURE Joins*;
+BEGIN
+  (* J01 *) Jn(3, "a|b|c", ",", TRUE, "a,b,c");
+  (* J02 *) Jn(0, "", ",", TRUE, "");
+  (* J03 *) Jn(1, "", ",", TRUE, "");
+  (* J04 *) Jn(2, "|", ",", TRUE, ",");
+  (* J05 *) Jn(3, "a||c", ", ", TRUE, "a, , c");
+  (* J06 *) Jn(3, "a|b|", ",", TRUE, "a,b,");
+  (* J07 *) Jn(3, "a|b|c", "", TRUE, "abc");
+  (* J08 *) Jn(1, "solo", ",", TRUE, "solo");
+  (* J09 *) Jn(2, "🙂|e\u{301}", "\0", TRUE, "🙂\0e\u{301}");
+  (* J10 *) Jn(2, "line1|line2", "\r\n", TRUE, "line1\r\nline2");
+  (* J11 *) Jn(8, "1|2|3|4|5|6|7|8", "-", TRUE, "1-2-3-4-5-6-7-8");
+  (* J12 *) Jn(5, "1|2|3|4|5", "🙂", TRUE, "1🙂2🙂3🙂4🙂5");
+  (* J13 *) Jn(2, "e|\u{301}", "", TRUE, "e\u{301}");
+  (* J14 *) Jn(-1, "", ",", FALSE, "keep");
+  (* J15 *) Jn(9, "", ",", FALSE, "keep")
+END Joins;
+END Cases.

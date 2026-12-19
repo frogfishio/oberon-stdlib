@@ -1,0 +1,104 @@
+MODULE IO.Console;
+IMPORT IO, Bytes, T := IO.Transfer, U := Text.UTF8, H := Host.Console;
+
+CONST Stdout* = 1; Stderr* = 2;
+VAR inputStop: INTEGER; outputStop: ARRAY 3 OF INTEGER;
+
+(* A faulty provider may already have made an external change. Never retry
+   its count. Keep terminal states separate for the three borrowed streams. *)
+PROCEDURE Check(status, count: INTEGER; writing: BOOLEAN; VAR n, stop: INTEGER): INTEGER;
+VAR result: INTEGER;
+BEGIN
+  result := status;
+  IF (n < 0) OR (n > count) OR ((status # IO.Ok) & (n # 0)) THEN
+    result := IO.ProviderError; n := 0
+  ELSIF status = IO.Ok THEN
+    IF n = 0 THEN result := IO.NoProgress END
+  ELSIF (status # IO.Failed) & (status # IO.Closed) & (status # IO.WouldBlock)
+      & ~(writing & (status = IO.NoSpace)) & ~(~writing & (status = IO.End)) THEN
+    result := IO.ProviderError
+  END;
+  IF (result # IO.WouldBlock) & (result # IO.NoSpace) THEN stop := result END;
+  RETURN result
+END Check;
+
+PROCEDURE ReadSome*(VAR dst: ARRAY OF BYTE; start, count: INTEGER; VAR n: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  n := 0;
+  IF ~Bytes.ValidRange(LEN(dst), start, count) THEN status := IO.InvalidRange
+  ELSIF count = 0 THEN status := IO.Ok
+  ELSIF inputStop # IO.Ok THEN status := inputStop
+  ELSE
+    status := H.ReadSome(dst, start, count, n);
+    status := Check(status, count, FALSE, n, inputStop)
+  END;
+  RETURN status
+END ReadSome;
+
+(* The one selector predicate. Every output entry checks it before range
+   validation, the transfer pump or any host access. *)
+PROCEDURE Selected(output: INTEGER): BOOLEAN;
+BEGIN RETURN (output = Stdout) OR (output = Stderr) END Selected;
+
+PROCEDURE WriteSome*(output: INTEGER; src: ARRAY OF BYTE;
+                     start, count: INTEGER; VAR n: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  n := 0;
+  IF ~Selected(output) THEN status := IO.Failed
+  ELSIF ~Bytes.ValidRange(LEN(src), start, count) THEN status := IO.InvalidRange
+  ELSIF count = 0 THEN status := IO.Ok
+  ELSIF outputStop[output] # IO.Ok THEN status := outputStop[output]
+  ELSE
+    status := H.WriteSome(output, src, start, count, n);
+    status := Check(status, count, TRUE, n, outputStop[output])
+  END;
+  RETURN status
+END WriteSome;
+
+PROCEDURE WriteAllRange*(output: INTEGER; src: ARRAY OF BYTE;
+                         part: Bytes.Range; VAR sent: INTEGER): INTEGER;
+VAR t: T.State; start, count, got, status: INTEGER;
+BEGIN
+  IF Selected(output) THEN
+    status := T.Begin(t, T.Write, LEN(src), part);
+    T.Resume(t, T.Write, LEN(src));
+    WHILE T.Next(t, start, count) DO
+      status := WriteSome(output, src, start, count, got);
+      T.Step(t, status, got)
+    END;
+    status := T.Finish(t, sent)
+  ELSE sent := 0; status := IO.Failed
+  END;
+  RETURN status
+END WriteAllRange;
+
+(* Encode complete scalars into bounded scratch. Drain each live prefix
+   before reusing it. A stop ends the command, including a stop before LF. *)
+PROCEDURE Emit(output: INTEGER; value: STRING; line: BOOLEAN): INTEGER;
+VAR buf: ARRAY 512 OF BYTE; part: Bytes.Range; status, i, sent, scalar, encoded: INTEGER;
+BEGIN
+  status := IO.Ok; i := 0; part.start := 0;
+  WHILE (status = IO.Ok) & (i < LEN(value)) DO
+    part.count := 0;
+    REPEAT
+      scalar := ORD(value[i]);
+      encoded := U.Encode(buf, part.count, scalar);
+      IF encoded = U.Ok THEN INC(i) ELSE ASSERT(encoded = U.NoSpace) END
+    UNTIL (i = LEN(value)) OR (encoded = U.NoSpace);
+    status := WriteAllRange(output, buf, part, sent)
+  END;
+  IF line & (status = IO.Ok) THEN
+    buf[0] := 10; status := WriteSome(output, buf, 0, 1, sent)
+  END;
+  RETURN status
+END Emit;
+
+PROCEDURE Print*(value: STRING): INTEGER;
+BEGIN RETURN Emit(Stdout, value, FALSE) END Print;
+PROCEDURE PrintLine*(value: STRING): INTEGER;
+BEGIN RETURN Emit(Stdout, value, TRUE) END PrintLine;
+PROCEDURE ErrorLine*(value: STRING): INTEGER;
+BEGIN RETURN Emit(Stderr, value, TRUE) END ErrorLine;
+END IO.Console.

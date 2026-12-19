@@ -1,0 +1,118 @@
+MODULE Main;
+(* Text.Fmt acceptance: generated F-table cases (Cases.ob) plus the cases
+   that need their own shape: F01, F10, F11, F17 round trip, F32 NoSpace,
+   F33, F34 and F36. *)
+IMPORT Text, P := Text.Parse, F := Text.Fmt, B := Text.Builder, Cases, H := Harness;
+
+VAR fresh: F.Style;
+
+PROCEDURE Styles;   (* F01 *)
+VAR s, copy: F.Style;
+BEGIN
+  ASSERT((fresh.width = 0) & (fresh.align = F.Right) & (fresh.fill = 0X));
+  s.width := 9; s.align := F.Center; s.fill := "x";
+  F.Default(s);
+  ASSERT((s.width = 0) & (s.align = F.Right) & (s.fill = 0X));
+  copy := s; copy.width := 4; copy.fill := "*";
+  ASSERT((s.width = 0) & (s.fill = 0X))
+END Styles;
+
+PROCEDURE Widest;   (* F10 *)
+VAR s: F.Style; result, letters: STRING;
+BEGIN
+  H.Style(s, F.MaxWidth, F.Right, "🙂");
+  ASSERT(F.TextField("", s, result) = F.Ok);
+  ASSERT((LEN(result) = 4096) & (Text.UTF8Length(result) = 16384));
+  ASSERT(Text.Repeat("a", 4097, letters));
+  H.Style(s, 1, F.Left, 0X);
+  ASSERT((F.TextField(letters, s, result) = F.Ok) & (result = letters))
+END Widest;
+
+PROCEDURE Hex;   (* F11 and F17 round trip *)
+VAR s: F.Style; result: STRING; base, i, value, back, at: INTEGER;
+BEGIN
+  ASSERT(F.Hex(48879) = "beef"); ASSERT(F.Hex(0) = "0"); ASSERT(F.Hex(-255) = "-ff");
+  F.Default(s);
+  FOR base := 2 TO 36 DO
+    FOR i := 0 TO 5 DO
+      CASE i OF
+        0: value := -9223372036854775807 - 1 | 1: value := 9223372036854775807
+      | 2: value := -1 | 3: value := 0 | 4: value := 1 | 5: value := 35
+      END;
+      ASSERT(F.Int(value, base, s, result) = F.Ok);
+      ASSERT(result = Text.FromIntBase(value, base));
+      ASSERT((Text.ParseIntBase(result, base, back, at) = P.Ok) & (back = value))
+    END
+  END
+END Hex;
+
+PROCEDURE Repair;   (* F32, last step: finite 42 and zero room *)
+VAR s: F.Style; b: B.Builder; result: STRING;
+BEGIN
+  F.Default(s);
+  ASSERT(B.Init(b, 0));
+  ASSERT(F.AppendFixed(b, 42.0, 2, s) = F.NoSpace);
+  ASSERT((B.Snapshot(b) = "") & (B.Available(b) = 0));
+  ASSERT(F.AppendInt(b, 42, 10, s) = F.NoSpace);
+  ASSERT((F.Fixed(42.0, 2, s, result) = F.Ok) & (result = "42.00"))
+END Repair;
+
+PROCEDURE Row(limit: INTEGER; VAR b: B.Builder): INTEGER;   (* F33 *)
+VAR label, amount: F.Style; status: INTEGER;
+BEGIN
+  F.Default(label); label.width := 8; label.align := F.Left;
+  F.Default(amount); amount.width := 7;
+  ASSERT(B.Init(b, limit));
+  status := F.AppendText(b, "café", label);
+  IF status = F.Ok THEN status := F.AppendFixed(b, 12.5, 2, amount) END;
+  RETURN status
+END Row;
+
+PROCEDURE Report;
+VAR b: B.Builder;
+BEGIN
+  ASSERT(Row(16, b) = F.Ok);
+  ASSERT(B.Snapshot(b) = "café    " + "  12.50");
+  ASSERT((B.Length(b) = 15) & (B.UTF8Length(b) = 16));
+  ASSERT(Row(15, b) = F.NoSpace);
+  ASSERT(B.Snapshot(b) = "café    ");
+  ASSERT((B.UTF8Length(b) = 9) & (B.Available(b) = 6))
+END Report;
+
+PROCEDURE Saved;   (* F34 *)
+VAR s: F.Style; saved, snap, source: STRING; b: B.Builder;
+BEGIN
+  H.Style(s, 6, F.Right, "0"); source := "abc";
+  ASSERT(F.TextField(source, s, saved) = F.Ok);
+  ASSERT(B.Init(b, 32));
+  ASSERT(F.AppendText(b, source, s) = F.Ok);
+  snap := B.Snapshot(b);
+  B.Reset(b); source := "zzz"; s.width := 1; s.fill := "x";
+  ASSERT(F.AppendText(b, source, s) = F.Ok);
+  ASSERT((saved = "000abc") & (snap = "000abc") & (B.Snapshot(b) = "zzz"))
+END Saved;
+
+PROCEDURE Bulk(n: INTEGER);   (* F36 *)
+VAR s: F.Style; b: B.Builder; i: INTEGER; text, field, want: STRING;
+BEGIN
+  H.Style(s, 8, F.Right, "0");
+  ASSERT(B.Init(b, 8 * n));
+  FOR i := 0 TO n - 1 DO ASSERT(F.AppendInt(b, i, 16, s) = F.Ok) END;
+  ASSERT((B.UTF8Length(b) = 8 * n) & (B.Available(b) = 0));
+  ASSERT(F.AppendInt(b, 0, 16, s) = F.NoSpace);
+  text := B.Snapshot(b);
+  ASSERT(Text.Substr(text, 8 * (n - 1), 8, field));
+  ASSERT(Text.Substr(Text.FromIntBase(n - 1 + 100000000H, 16), 1, 8, want));
+  ASSERT(field = want);
+  ASSERT(Text.Substr(text, 0, 8, field) & (field = "00000000"))
+END Bulk;
+
+PROCEDURE main*(): INTEGER;
+BEGIN
+  Styles; Widest; Hex; Repair; Report; Saved;
+  Cases.Run;
+  ASSERT(H.count > 250);
+  Bulk(1000); Bulk(10000); Bulk(100000);
+  RETURN 0
+END main;
+END Main.

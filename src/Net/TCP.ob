@@ -1,0 +1,70 @@
+MODULE Net.TCP;
+IMPORT IP := Net.IP, N := Host.Net, IO, Bytes, S := Net.Status;
+
+CONST Busy* = IO.Busy;
+
+TYPE Listener* = RECORD handle: N.Handle END;
+     Stream* = RECORD handle: N.Handle END;
+
+PROCEDURE Listen*(VAR listener: Listener; local: IP.Endpoint; backlog: INTEGER): INTEGER;
+BEGIN RETURN S.FromHost(N.Listen(listener.handle, IP.FormatEndpoint(local), backlog)) END Listen;
+
+(* Each process owns a separate listener and accept queue. *)
+PROCEDURE ListenShared*(VAR listener: Listener; local: IP.Endpoint; backlog: INTEGER): INTEGER;
+BEGIN RETURN S.FromHost(N.ListenShared(listener.handle, IP.FormatEndpoint(local), backlog)) END ListenShared;
+
+PROCEDURE Port*(VAR listener: Listener; VAR port: INTEGER): INTEGER;
+BEGIN RETURN S.FromHost(N.Port(listener.handle, port)) END Port;
+
+PROCEDURE Accept*(VAR listener: Listener; VAR stream: Stream): INTEGER;
+BEGIN RETURN S.FromHost(N.Accept(stream.handle, listener.handle)) END Accept;
+
+PROCEDURE CloseListener*(VAR listener: Listener): INTEGER;
+BEGIN RETURN S.FromHost(N.Close(listener.handle)) END CloseListener;
+
+(* WouldBlock owns a pending stream. Wait for writability before Finish. *)
+PROCEDURE Connect*(VAR stream: Stream; remote: IP.Endpoint): INTEGER;
+BEGIN RETURN S.FromHost(N.Connect(stream.handle, IP.FormatEndpoint(remote))) END Connect;
+
+PROCEDURE Finish*(VAR stream: Stream): INTEGER;
+BEGIN RETURN S.FromHost(N.Finish(stream.handle)) END Finish;
+
+PROCEDURE SetNoDelay*(VAR stream: Stream; enabled: BOOLEAN): INTEGER;
+BEGIN RETURN S.FromHost(N.SetNoDelay(stream.handle, enabled)) END SetNoDelay;
+
+PROCEDURE LocalPort*(VAR stream: Stream; VAR port: INTEGER): INTEGER;
+BEGIN RETURN S.FromHost(N.Port(stream.handle, port)) END LocalPort;
+
+PROCEDURE ReadSome*(VAR stream: Stream; VAR dst: ARRAY OF BYTE;
+                    start, count: INTEGER; VAR n: INTEGER): INTEGER;
+VAR code: INTEGER;
+BEGIN
+  n := 0;
+  IF Bytes.ValidRange(LEN(dst), start, count) THEN
+    code := N.ReadSome(stream.handle, dst, start, count, n);
+    code := S.Transfer(code, count, TRUE, n)
+  ELSE code := IO.InvalidRange
+  END;
+  RETURN code
+END ReadSome;
+
+PROCEDURE WriteSome*(VAR stream: Stream; src: ARRAY OF BYTE;
+                     start, count: INTEGER; VAR n: INTEGER): INTEGER;
+VAR code: INTEGER;
+BEGIN
+  n := 0;
+  IF Bytes.ValidRange(LEN(src), start, count) THEN
+    code := N.WriteSome(stream.handle, src, start, count, n);
+    code := S.Transfer(code, count, FALSE, n)
+  ELSE code := IO.InvalidRange
+  END;
+  RETURN code
+END WriteSome;
+
+PROCEDURE ShutdownWrite*(VAR stream: Stream): INTEGER;
+BEGIN RETURN S.FromHost(N.ShutdownWrite(stream.handle)) END ShutdownWrite;
+
+PROCEDURE Close*(VAR stream: Stream): INTEGER;
+BEGIN RETURN S.FromHost(N.Close(stream.handle)) END Close;
+
+END Net.TCP.

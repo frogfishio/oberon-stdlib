@@ -1,0 +1,481 @@
+;; The independent exact-integer oracle for Text.Parse, Text.Format and
+;; Text.Unsigned, and the vector-writing pieces the parse suites share: the
+;; Captain form of tests/parse/oracle.py and the shared half of
+;; tests/parse/vectors.py.
+;;
+;; Every value is a Decimal at scale 0, which holds every number the oracle
+;; meets (at most 36 * 2^64) exactly, so expected spellings, values and error
+;; positions are computed without the library and without fixed-width
+;; arithmetic. Data is a list of units: the bytes of a byte input, or the
+;; scalars of a STRING.
+module Oberon::ParseOracle.
+
+use Std::TextUtilities.
+
+export struct Parsed { status: Text, at: i32, value: Option[Decimal] }.
+
+;; The sums of an order-sensitive digest the native clients recompute.
+export struct Fold { h1: i64, h2: i64 }.
+
+problem why: Text -> Err [ ret Err { kind: #CheckFailed, message: why }. ].
+
+export require that: bool else: Text -> Result[i32] [
+  that ifFalse: [ ret Fail { err: (problem why: else) } ].
+  ret Ok { v: 0 }.
+].
+
+;; --- bounds ---------------------------------------------------------------------
+
+;; MIN, MAX and UMAX of oracle.py: "min", "max" and "umax".
+export bound name: Text -> Decimal [
+  (name = "max") ifTrue: [ ret 9223372036854775807 as: Decimal ].
+  (name = "umax") ifTrue: [ ret 18446744073709551615 as: Decimal ].
+  ret (0 as: Decimal) - (9223372036854775808 as: Decimal).
+].
+
+;; The STATUS numbers of oracle.py.
+export statusNumber name: Text -> i32 [
+  names := #( "Ok", "MissingDigits", "InvalidDigit", "Overflow", "InvalidRange", "InvalidBase",
+    "InvalidBoolean" ).
+  i := 0.
+  [ i < (names count) ] whileTrue: [
+    ((names at: i) = name) ifTrue: [ ret i ].
+    i := i + 1.
+  ].
+  ret 0 - 1.
+].
+
+;; --- the grammar ------------------------------------------------------------------
+
+;; Value of one ASCII unit in bases up to 36, or -1.
+export digit unit: i32 -> i32 [
+  ((unit >= 48) & (unit <= 57)) ifTrue: [ ret unit - 48 ].
+  ((unit >= 97) & (unit <= 122)) ifTrue: [ ret unit - 87 ].
+  ((unit >= 65) & (unit <= 90)) ifTrue: [ ret unit - 55 ].
+  ret 0 - 1.
+].
+
+export failed status: Text at: i32 -> Parsed [
+  ret Parsed { status: status, at: at, value: None }.
+].
+
+export ok value: Decimal -> Parsed [
+  ret Parsed { status: "Ok", at: 0 - 1, value: Some { v: value } }.
+].
+
+;; Any outcome with a value, as a client row states it.
+export outcome status: Text at: i32 value: Decimal -> Parsed [
+  ret Parsed { status: status, at: at, value: Some { v: value } }.
+].
+
+;; "status at value", value "None" on failure, for comparing and for messages.
+export describe parsed: Parsed -> Text [
+  value := (parsed value) ifSome: [ :v | Text from: v ] ifNone: [ "None" ].
+  ret (((parsed status) append: " ") append: (Text from: (parsed at))) append: (" " append: value).
+].
+
+validBase base: Decimal -> bool [
+  ret (base >= (2 as: Decimal)) & (base <= (36 as: Decimal)).
+].
+
+;; (status, errorAt, value) for the signed grammar.
+export parseSigned data: List[i32] base: Decimal -> Parsed [
+  (validBase base: base) ifFalse: [ ret failed status: "InvalidBase" at: 0 - 1 ].
+  i := 0.
+  negative := false.
+  ((data count) > 0) ifTrue: [
+    first := data at: 0.
+    ((first = 43) | (first = 45)) ifTrue: [
+      negative := first = 45.
+      i := 1.
+    ].
+  ].
+  (i = (data count)) ifTrue: [ ret failed status: "MissingDigits" at: i ].
+  limit := negative ifTrue: [ (0 as: Decimal) - (bound name: "min") ] ifFalse: [ bound name: "max" ].
+  value := 0 as: Decimal.
+  j := i.
+  [ j < (data count) ] whileTrue: [
+    d := digit unit: (data at: j).
+    ((d < 0) | ((d as: Decimal) >= base)) ifTrue: [ ret failed status: "InvalidDigit" at: j ].
+    value := (value * base) + (d as: Decimal).
+    (value > limit) ifTrue: [ ret failed status: "Overflow" at: j ].
+    j := j + 1.
+  ].
+  ret ok value: (negative ifTrue: [ (0 as: Decimal) - value ] ifFalse: [ value ]).
+].
+
+export parseUnsigned data: List[i32] base: Decimal -> Parsed [
+  (validBase base: base) ifFalse: [ ret failed status: "InvalidBase" at: 0 - 1 ].
+  (data isEmpty) ifTrue: [ ret failed status: "MissingDigits" at: 0 ].
+  limit := bound name: "umax".
+  value := 0 as: Decimal.
+  j := 0.
+  [ j < (data count) ] whileTrue: [
+    d := digit unit: (data at: j).
+    ((d < 0) | ((d as: Decimal) >= base)) ifTrue: [ ret failed status: "InvalidDigit" at: j ].
+    value := (value * base) + (d as: Decimal).
+    (value > limit) ifTrue: [ ret failed status: "Overflow" at: j ].
+    j := j + 1.
+  ].
+  ret ok value: value.
+].
+
+;; --- spellings ---------------------------------------------------------------------
+
+export digits of: i32 -> List[Text] [ ret ("0123456789abcdefghijklmnopqrstuvwxyz" characters). ].
+
+;; Canonical lowercase spelling, minus sign only for negatives.
+export spell value: Decimal base: i32 -> Result[Text] [
+  try require that: ((base >= 2) & (base <= 36)) else: "spell: base out of range".
+  table := digits of: 0.
+  b := base as: Decimal.
+  magnitude := (value < (0 as: Decimal)) ifTrue: [ (0 as: Decimal) - value ] ifFalse: [ value ].
+  out := "".
+  going := true.
+  [ going ] whileTrue: [
+    q := magnitude divide: b scale: 0 rounding: #Down.
+    d := try (magnitude - (q * b)) tryAs: i32.
+    out := (table at: d) append: out.
+    magnitude := q.
+    going := magnitude != (0 as: Decimal).
+  ].
+  ret Ok { v: ((value < (0 as: Decimal)) ifTrue: [ "-" append: out ] ifFalse: [ out ]) }.
+].
+
+;; --- data -----------------------------------------------------------------------------
+
+export bytes text: Text -> Octets [ ret Octets fromUtf8: text. ].
+
+;; The units of byte data, one per octet.
+export units data: Octets -> List[i32] [ ret ((data latin1) codePoints). ].
+
+export octets units: List[i32] -> Octets [
+  ret units inject: (Octets fromUtf8: "") into: [ :acc :u | acc append: (Octets fromU8: u) ].
+].
+
+;; bytes.upper(): ASCII letters only.
+export upper data: Octets -> Octets [
+  ret octets units: ((units data: data) collect: [ :u |
+    ((u >= 97) & (u <= 122)) ifTrue: [ u - 32 ] ifFalse: [ u ] ]).
+].
+
+export repeat text: Text count: i32 -> Text [
+  out := "".
+  i := 0.
+  [ i < count ] whileTrue: [
+    out := out append: text.
+    i := i + 1.
+  ].
+  ret out.
+].
+
+;; --- value sequences -------------------------------------------------------------------
+
+;; Extrema and every representable power of base, +/-1, both signs.
+export signedSequence base: i32 -> List[Decimal] [
+  one := 1 as: Decimal.
+  min := bound name: "min".
+  max := bound name: "max".
+  b := base as: Decimal.
+  seq := ((((((List empty: Decimal) push: min) push: min + one) push: (0 as: Decimal) - one)
+    push: (0 as: Decimal)) push: one) push: max - one.
+  seq := seq push: max.
+  top := max divide: b scale: 0 rounding: #Down.
+  p := one.
+  [ p <= top ] whileTrue: [
+    p := p * b.
+    ((((List empty: Decimal) push: p - one) push: p) push: p + one) forEach: [ :x |
+      seq := (seq push: x) push: (0 as: Decimal) - x.
+    ].
+  ].
+  ret seq.
+].
+
+export unsignedSequence base: i32 -> List[Decimal] [
+  one := 1 as: Decimal.
+  max := bound name: "max".
+  umax := bound name: "umax".
+  b := base as: Decimal.
+  seq := ((((((List empty: Decimal) push: (0 as: Decimal)) push: one) push: max) push: max + one)
+    push: max + (2 as: Decimal)) push: umax - one.
+  seq := seq push: umax.
+  p := one.
+  [ (p * b) <= umax ] whileTrue: [
+    p := p * b.
+    seq := ((seq push: p - one) push: p) push: p + one.
+  ].
+  ret seq.
+].
+
+export sequence base: i32 unsigned: bool -> List[Decimal] [
+  unsigned ifTrue: [ ret unsignedSequence base: base ].
+  ret signedSequence base: base.
+].
+
+;; --- digests and literals -----------------------------------------------------------------
+
+export digest texts: List[Text] -> Fold [
+  p1 := 2147483647 as: i64.
+  p2 := 1000000007 as: i64.
+  h1 := 0 as: i64.
+  h2 := 0 as: i64.
+  texts forEach: [ :text |
+    (((Octets fromUtf8: (text append: "\n")) latin1) codePoints) forEach: [ :unit |
+      u := unit as: i64.
+      h1 := (h1 * 257 + u + 1) - (((h1 * 257 + u + 1) / p1) * p1).
+      h2 := (h2 * 263 + u + 1) - (((h2 * 263 + u + 1) / p2) * p2).
+    ].
+  ].
+  ret Fold { h1: h1, h2: h2 }.
+].
+
+;; The spellings of a base's sequence, folded.
+export sweepDigest base: i32 unsigned: bool -> Result[Fold] [
+  texts := List empty: Text.
+  (sequence base: base unsigned: unsigned) forEach: [ :v |
+    t := try spell value: v base: base.
+    texts := texts push: t.
+  ].
+  ret Ok { v: (digest texts: texts) }.
+].
+
+;; Oberon INTEGER constant expression for a signed value.
+export literal value: Decimal -> Text [
+  (value = (bound name: "min")) ifTrue: [ ret "(-9223372036854775807 - 1)" ].
+  ret Text from: value.
+].
+
+;; Oberon UINT64 constant expression from the same 64-bit pattern.
+export word value: Decimal -> Result[Text] [
+  try require that: ((value >= (0 as: Decimal)) & (value <= (bound name: "umax"))) else: "word: out of range".
+  pattern := (value > (bound name: "max"))
+    ifTrue: [ value - ((bound name: "umax") + (1 as: Decimal)) ] ifFalse: [ value ].
+  ret Ok { v: ("SYSTEM.VAL(UINT64, " append: (literal value: pattern)) append: ")" }.
+].
+
+;; x & UMAX: the residue modulo 2^64, for any x.
+export pattern value: Decimal -> Decimal [
+  modulus := (bound name: "umax") + (1 as: Decimal).
+  q := value divide: modulus scale: 0 rounding: #Floor.
+  ret value - (q * modulus).
+].
+
+;; --- self test -------------------------------------------------------------------------------
+
+same got: Parsed want: Parsed what: Text -> Result[i32] [
+  ret require that: ((describe parsed: got) = (describe parsed: want))
+    else: (((what append: ": got ") append: (describe parsed: got)) append: (", want " append: (describe parsed: want))).
+].
+
+statusOf parsed: Parsed is: Text what: Text -> Result[i32] [
+  ret require that: ((parsed status) = is) else: (((what append: ": ") append: (describe parsed: parsed)) append: (", want " append: is)).
+].
+
+export selfTest of: i32 -> Result[Text] [
+  min := bound name: "min".
+  max := bound name: "max".
+  umax := bound name: "umax".
+  one := 1 as: Decimal.
+  minTwo := try spell value: min base: 2.
+  try require that: ((minTwo = ("-1" append: (repeat text: "0" count: 63))) & ((minTwo size) = 65)) else: "spell(MIN, 2)".
+  minTen := try spell value: min base: 10.
+  try require that: (minTen = "-9223372036854775808") else: "spell(MIN, 10)".
+  umaxTwo := try spell value: umax base: 2.
+  umax36 := try spell value: umax base: 36.
+  try require that: ((umaxTwo = (repeat text: "1" count: 64)) & (umax36 = "3w5e11264sgsf")) else: "spell(UMAX, 2 and 36)".
+  umaxTen := try spell value: umax base: 10.
+  try require that: (umaxTen = "18446744073709551615") else: "spell(UMAX, 10)".
+  longestSigned := 0.
+  longestUnsigned := 0.
+  base := 2.
+  [ base <= 36 ] whileTrue: [
+    b := base as: Decimal.
+    where := "base " append: (Text from: base).
+    (signedSequence base: base) forEach: [ :v |
+      try require that: ((v >= min) & (v <= max)) else: (where append: ": signed sequence range").
+      text := try spell value: v base: base.
+      data := bytes text: text.
+      try same got: (parseSigned data: (units data: data) base: b) want: (ok value: v) what: (where append: " signed").
+      try same got: (parseSigned data: (units data: (upper data: data)) base: b) want: (ok value: v)
+        what: (where append: " signed upper").
+    ].
+    (unsignedSequence base: base) forEach: [ :v |
+      try require that: ((v >= (0 as: Decimal)) & (v <= umax)) else: (where append: ": unsigned sequence range").
+      text := try spell value: v base: base.
+      try same got: (parseUnsigned data: (units data: (bytes text: text)) base: b) want: (ok value: v)
+        what: (where append: " unsigned").
+    ].
+    over := try spell value: max + one base: base.
+    try statusOf parsed: (parseSigned data: (units data: (bytes text: over)) base: b) is: "Overflow" what: (where append: " MAX+1").
+    under := try spell value: min - one base: base.
+    try statusOf parsed: (parseSigned data: (units data: (bytes text: under)) base: b) is: "Overflow" what: (where append: " MIN-1").
+    uover := try spell value: umax + one base: base.
+    try statusOf parsed: (parseUnsigned data: (units data: (bytes text: uover)) base: b) is: "Overflow" what: (where append: " UMAX+1").
+    (((List empty: Decimal) push: min) push: max) forEach: [ :v |
+      t := try spell value: v base: base.
+      ((t size) > longestSigned) ifTrue: [ longestSigned := (t size) ].
+    ].
+    u := try spell value: umax base: base.
+    ((u size) > longestUnsigned) ifTrue: [ longestUnsigned := (u size) ].
+    base := base + 1.
+  ].
+  try require that: (longestSigned = 65) else: "longest signed spelling".
+  try require that: (longestUnsigned = 64) else: "longest unsigned spelling".
+  ret Ok { v: "oracle self-test passed" }.
+].
+
+;; --- shared vector writing (vectors.py) ---------------------------------------------------
+
+;; Seven-byte little-endian words.
+export words data: List[i32] -> List[i64] [
+  out := List empty: i64.
+  i := 0.
+  [ i < (data count) ] whileTrue: [
+    w := 0 as: i64.
+    scale := 1 as: i64.
+    k := 0.
+    [ (k < 7) & ((i + k) < (data count)) ] whileTrue: [
+      w := w + (((data at: i + k) as: i64) * scale).
+      scale := scale * 256.
+      k := k + 1.
+    ].
+    out := out push: w.
+    i := i + 7.
+  ].
+  ret out.
+].
+
+sliceUnits data: List[i32] from: i32 to: i32 -> List[i32] [
+  out := List empty: i32.
+  i := from.
+  [ (i < to) & (i < (data count)) ] whileTrue: [
+    out := out push: (data at: i).
+    i := i + 1.
+  ].
+  ret out.
+].
+
+;; Calls that load data into the Check buffer named by first/more, at most
+;; 77 bytes a call.
+export textCalls target: Text data: Octets first: Text more: Text -> List[Text] [
+  all := units data: data.
+  chunks := List empty: List[i32].
+  i := 0.
+  [ i < (all count) ] whileTrue: [
+    chunks := chunks push: (sliceUnits data: all from: i to: i + 77).
+    i := i + 77.
+  ].
+  (chunks isEmpty) ifTrue: [ chunks := chunks push: (List empty: i32) ].
+  calls := List empty: Text.
+  n := 0.
+  chunks forEach: [ :chunk |
+    ws := words data: chunk.
+    [ (ws count) < 11 ] whileTrue: [ ws := ws push: (0 as: i64) ].
+    name := (n = 0) ifTrue: [ first ] ifFalse: [ more ].
+    args := (ws collect: [ :w | Text from: w ]) join: ", ".
+    calls := calls push: (((((((target append: ".") append: name) append: "(") append: (Text from: (chunk count)))
+      append: ", ") append: args) append: ");").
+    n := n + 1.
+  ].
+  ret calls.
+].
+
+export calls target: Text data: Octets -> List[Text] [
+  ret textCalls target: target data: data first: "T" more: "Append".
+].
+
+;; Split case lines into procedures of at most `per` lines.
+export struct Numbered { procs: List[Text], names: List[Text] }.
+
+export numbered prefix: Text cases: List[Text] per: i32 -> Numbered [
+  procs := List empty: Text.
+  names := List empty: Text.
+  i := 0.
+  [ i < (cases count) ] whileTrue: [
+    name := prefix append: (Text from: (i / per)).
+    names := names push: name.
+    body := List empty: Text.
+    j := i.
+    [ (j < (i + per)) & (j < (cases count)) ] whileTrue: [
+      body := body push: (cases at: j).
+      j := j + 1.
+    ].
+    procs := procs push: ((((("PROCEDURE " append: name) append: ";\nBEGIN\n  ") append: (body join: "\n  "))
+      append: "\nEND ") append: (name append: ";\n")).
+    i := i + per.
+  ].
+  ret Numbered { procs: procs, names: names }.
+].
+
+export runModule name: Text imports: Text numbered: Numbered extra: Text -> Text [
+  head := ((("MODULE " append: name) append: ";\nIMPORT ") append: imports) append: ";\n\n".
+  tail := (("\nPROCEDURE Run*;\nBEGIN\n  " append: ((numbered names) join: "; ")) append: "\nEND Run;\nEND ")
+    append: (name append: ".\n").
+  ret ((head append: extra) append: ((numbered procs) join: "\n")) append: tail.
+].
+
+;; The first ASCII unit that is not a digit of base: the next letter, or '!'.
+export invalidUnit base: i32 -> Octets [
+  (base < 36) ifTrue: [ ret bytes text: ((digits of: 0) at: base) ].
+  ret bytes text: "!".
+].
+
+;; PROCEDURE name*(base; VAR count, h1, h2) giving each base's sequence count
+;; and digest, ending at "END name;\n".
+export expectProc name: Text unsigned: bool -> Result[Text] [
+  rows := List empty: Text.
+  base := 2.
+  [ base <= 36 ] whileTrue: [
+    values := sequence base: base unsigned: unsigned.
+    fold := try sweepDigest base: base unsigned: unsigned.
+    rows := rows push: ((((((((("  " append: ((base = 2) ifTrue: [ "IF" ] ifFalse: [ "ELSIF" ]))
+      append: " base = ") append: (Text from: base)) append: " THEN count := ") append: (Text from: (values count)))
+      append: "; h1 := ") append: (Text from: (fold h1))) append: "; h2 := ") append: (Text from: (fold h2))).
+    base := base + 1.
+  ].
+  ret Ok { v: ((((("PROCEDURE " append: name) append: "*(base: INTEGER; VAR count, h1, h2: INTEGER);\nBEGIN\n")
+    append: (rows join: "\n")) append: "\n  ELSE ASSERT(FALSE)\n  END\nEND ") append: (name append: ";\n")) }.
+].
+
+;; --- constant expressions in client sources ---------------------------------------------
+
+;; An Oberon constant expression of whole numbers and the named constants,
+;; joined by + and -, as Python's eval reads it.
+export constant expression: Text names: List[Text] values: List[Decimal] -> Result[Decimal] [
+  ("^-?(?:\d+|[A-Za-z]\w*)(?: [-+] (?:\d+|[A-Za-z]\w*))*$"#regex matches: expression)
+    ifFalse: [ ret Fail { err: (problem why: ("not a constant expression: " append: expression)) } ].
+  total := 0 as: Decimal.
+  sign := 1 as: Decimal.
+  ("( [-+] )|(-?)(\d+|[A-Za-z]\w*)"#regex findAll: expression) forEach: [ :m |
+    ((m present) at: 1)
+      ifTrue: [ sign := (((m groups) at: 1) = " - ") ifTrue: [ (0 - 1) as: Decimal ] ifFalse: [ 1 as: Decimal ] ]
+      ifFalse: [
+        term := (m groups) at: 3.
+        magnitude := 0 as: Decimal.
+        ("^\d+$"#regex matches: term)
+          ifTrue: [ magnitude := try decimal text: term ]
+          ifFalse: [
+            i := 0.
+            found := false.
+            [ i < (names count) ] whileTrue: [
+              ((names at: i) = term) ifTrue: [ magnitude := values at: i. found := true ].
+              i := i + 1.
+            ].
+            found ifFalse: [ ret Fail { err: (problem why: ("unknown name " append: term)) } ].
+          ].
+        (((m groups) at: 2) = "-") ifTrue: [ magnitude := (0 as: Decimal) - magnitude ].
+        total := total + (sign * magnitude).
+      ].
+  ].
+  ret Ok { v: total }.
+].
+
+;; Decimal digits, exactly, whatever their size.
+export decimal text: Text -> Result[Decimal] [
+  value := 0 as: Decimal.
+  (text codePoints) forEach: [ :c |
+    try require that: ((c >= 48) & (c <= 57)) else: ("not a digit in " append: text).
+    value := (value * (10 as: Decimal)) + ((c - 48) as: Decimal).
+  ].
+  ret Ok { v: value }.
+].

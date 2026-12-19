@@ -1,0 +1,5 @@
+MODULE Text.Parse;
+
+CONST Ok* = 0; MissingDigits* = 1; InvalidDigit* = 2; Overflow* = 3;
+      InvalidRange* = 4; InvalidBase* = 5; InvalidBoolean* = 6;
+END Text.Parse.

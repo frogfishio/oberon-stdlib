@@ -1,0 +1,66 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+MODULE IO.Buffered;
+IMPORT IO, Bytes, T := IO.Transfer;
+
+(* Exact transfers through the ring: the shared IO.Transfer algorithm driven
+   by ReadSome and WriteSome. One span per call, so a wrapped extent takes two
+   calls. An empty ring (read) or a full ring (write) suspends with
+   WouldBlock. The suffix stays in t for the next round. *)
+PROCEDURE ReadTransfer*(VAR b: Buffer; storage: ARRAY OF BYTE; VAR dst: ARRAY OF BYTE;
+                        VAR t: T.State; VAR n: INTEGER): INTEGER;
+VAR start, count, got, status: INTEGER;
+BEGIN
+  T.Resume(t, T.Read, LEN(dst));
+  WHILE T.Next(t, start, count) DO
+    status := ReadSome(b, storage, dst, start, count, got);
+    T.Step(t, status, got)
+  END;
+  RETURN T.Finish(t, n)
+END ReadTransfer;
+
+PROCEDURE ReadExactRange*(VAR b: Buffer; storage: ARRAY OF BYTE; VAR dst: ARRAY OF BYTE;
+                          part: Bytes.Range; VAR n: INTEGER): INTEGER;
+VAR t: T.State; status: INTEGER;
+BEGIN
+  status := T.Begin(t, T.Read, LEN(dst), part);
+  RETURN ReadTransfer(b, storage, dst, t, n)
+END ReadExactRange;
+
+PROCEDURE ReadExact*(VAR b: Buffer; storage: ARRAY OF BYTE; VAR dst: ARRAY OF BYTE;
+                     VAR n: INTEGER): INTEGER;
+VAR part: Bytes.Range;
+BEGIN
+  part.start := 0; part.count := LEN(dst);
+  RETURN ReadExactRange(b, storage, dst, part, n)
+END ReadExact;
+
+PROCEDURE WriteTransfer*(VAR b: Buffer; VAR storage: ARRAY OF BYTE; src: ARRAY OF BYTE;
+                         VAR t: T.State; VAR n: INTEGER): INTEGER;
+VAR start, count, got, status: INTEGER;
+BEGIN
+  T.Resume(t, T.Write, LEN(src));
+  WHILE T.Next(t, start, count) DO
+    status := WriteSome(b, storage, src, start, count, got);
+    T.Step(t, status, got)
+  END;
+  RETURN T.Finish(t, n)
+END WriteTransfer;
+
+PROCEDURE WriteAllRange*(VAR b: Buffer; VAR storage: ARRAY OF BYTE; src: ARRAY OF BYTE;
+                         part: Bytes.Range; VAR n: INTEGER): INTEGER;
+VAR t: T.State; status: INTEGER;
+BEGIN
+  status := T.Begin(t, T.Write, LEN(src), part);
+  RETURN WriteTransfer(b, storage, src, t, n)
+END WriteAllRange;
+
+PROCEDURE WriteAll*(VAR b: Buffer; VAR storage: ARRAY OF BYTE; src: ARRAY OF BYTE;
+                    VAR n: INTEGER): INTEGER;
+VAR part: Bytes.Range;
+BEGIN
+  part.start := 0; part.count := LEN(src);
+  RETURN WriteAllRange(b, storage, src, part, n)
+END WriteAll;
+END IO.Buffered.

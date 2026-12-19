@@ -1,0 +1,113 @@
+MODULE Main;
+IMPORT D := IO.Directories, IO;
+
+PROCEDURE Metadata(path: STRING; kind, size: INTEGER);
+VAR info: D.Info; why: INTEGER;
+BEGIN
+  info.size := -1; info.kind := -1; info.hasSize := kind # D.Regular;
+  ASSERT((D.Inspect(path,info,why) = IO.Ok) & (why = D.None));
+  ASSERT((info.kind = kind) & (info.hasSize = (kind = D.Regular)) & (info.size = size))
+END Metadata;
+
+PROCEDURE Setup;
+VAR why: INTEGER; present: BOOLEAN; info: D.Info;
+BEGIN
+  ASSERT((D.CheckExists("new",present,why) = IO.Ok) & ~present);
+  ASSERT((D.Ensure("ensured",why) = IO.Ok) & (why = D.None));
+  Metadata("ensured",D.Directory,0);
+  ASSERT((D.Create("new",why) = IO.Ok) & (why = D.None));
+  ASSERT((D.Create("new",why) = IO.Failed) & (why = D.Exists));
+  ASSERT((D.Ensure("new",why) = IO.Ok) & (why = D.None));
+  ASSERT((D.CheckExists("new",present,why) = IO.Ok) & present);
+  ASSERT((D.CheckExists("tree/broken",present,why) = IO.Ok) & present);
+  ASSERT((D.CheckExists("",present,why) = IO.Failed) & present & (why = D.InvalidPath));
+  ASSERT((D.Ensure("tree/README",why) = IO.Failed) & (why = D.NotDirectory));
+  ASSERT((D.Ensure("tree/src/back",why) = IO.Failed) & (why = D.LinkRefused));
+  ASSERT((D.Ensure("tree/broken",why) = IO.Failed) & (why = D.LinkRefused));
+  ASSERT((D.Create("missing/x",why) = IO.Failed) & (why = D.Missing));
+  ASSERT((D.Create("",why) = IO.Failed) & (why = D.InvalidPath));
+  ASSERT((D.Create("oops\0more",why) = IO.Failed) & (why = D.InvalidPath));
+  ASSERT((D.Ensure("new/.",why) = IO.Failed) & (why = D.InvalidPath));
+  ASSERT((D.Create("new/..",why) = IO.Failed) & (why = D.InvalidPath));
+  ASSERT((D.Ensure("tree/src/back/",why) = IO.Failed) & (why = D.InvalidPath));
+  Metadata("tree/src/a.ob",D.Regular,2); Metadata("tree/src/lib/b.ob",D.Regular,0);
+  Metadata("tree/README",D.Regular,7); Metadata("tree/src",D.Directory,0);
+  Metadata("tree/src/back",D.Link,0); Metadata("tree/broken",D.Link,0); Metadata("pipe",D.Other,0);
+  info.kind := -2; info.size := 123; info.hasSize := TRUE;
+  ASSERT((D.Inspect("missing",info,why) = IO.Failed) & (why = D.Missing));
+  ASSERT((info.kind = -2) & (info.size = 123) & info.hasSize)
+END Setup;
+
+PROCEDURE Ownership;
+VAR c, alias, other: D.Cursor; e: D.Entry; n: INTEGER;
+BEGIN
+  Stop(c,e,IO.Closed,D.Inactive); ASSERT(D.Close(c) = IO.Closed);
+  ASSERT((D.Open(c,"tree/README") = IO.Failed) & (D.Reason(c) = D.NotDirectory));
+  ASSERT((D.Open(c,"missing") = IO.Failed) & (D.Reason(c) = D.Missing));
+  ASSERT(D.Open(c,"tree/src/back") = IO.Failed);
+  ASSERT((D.Reason(c) = D.NotDirectory) OR (D.Reason(c) = D.LinkRefused));
+  ASSERT(D.Open(c,"tree/src/back/") = IO.Failed);
+  ASSERT(D.Open(c,"tree") = IO.Ok); ASSERT(D.Open(other,"tree") = IO.Ok);
+  ASSERT(D.Open(c,"missing") = IO.Failed); ASSERT(D.Reason(c) = D.Busy);
+  ASSERT(D.Next(c,e)); ASSERT(D.Close(other) = IO.Ok); n := 1;
+  WHILE D.Next(c,e) DO INC(n); ASSERT((e.name = e.relative) & (e.depth = 1)) END;
+  ASSERT((n = 5) & (D.Status(c) = IO.End)); alias := c;
+  ASSERT(D.Close(c) = IO.Ok); ASSERT(D.Close(c) = IO.Closed);
+  ASSERT(D.Open(c,"empty") = IO.Ok); Stop(alias,e,IO.Closed,D.Inactive);
+  ASSERT(D.Close(alias) = IO.Closed);
+  Stop(c,e,IO.End,D.None); ASSERT(D.Close(c) = IO.Ok)
+END Ownership;
+
+(* Copy a live cursor before EOF. Reopen the same variable and verify that
+   stale operations cannot consume an entry or close the new traversal. *)
+PROCEDURE Reuse;
+VAR live, stale: D.Cursor; e: D.Entry; i: INTEGER;
+BEGIN
+  FOR i := 1 TO 32 DO
+    ASSERT(D.Open(live,"empty") = IO.Ok); stale := live;
+    ASSERT(D.Close(live) = IO.Ok);
+    ASSERT(D.Open(live,"unicode") = IO.Ok);
+    e.name := "untouched"; e.relative := "saved"; e.depth := -1; e.kind := -2;
+    D.SkipChildren(stale); Stop(stale,e,IO.Closed,D.Inactive);
+    ASSERT(D.Close(stale) = IO.Closed);
+    ASSERT(D.Next(live,e)); ASSERT((e.name = "é") & (e.kind = D.Directory));
+    Stop(live,e,IO.End,D.None); ASSERT(D.Close(live) = IO.Ok)
+  END
+END Reuse;
+
+PROCEDURE Tree;
+VAR l: D.Limits; c: D.Cursor; e, saved: D.Entry; seen, bit, kind, depth: INTEGER; parent: STRING;
+BEGIN
+  seen := 0; Limits(l,8,100,256); ASSERT(D.Walk(c,"tree",l) = IO.Ok);
+  WHILE D.Next(c,e) DO
+    kind := D.Regular; depth := 1;
+    IF e.relative = "src" THEN bit := 1; kind := D.Directory
+    ELSIF e.relative = "src/a.ob" THEN bit := 2; depth := 2
+    ELSIF e.relative = "src/lib" THEN bit := 4; kind := D.Directory; depth := 2
+    ELSIF e.relative = "src/lib/b.ob" THEN
+      bit := 8; depth := 3; saved := e; ASSERT(seen DIV 4 MOD 2 = 1)
+    ELSIF e.relative = "src/back" THEN bit := 16; depth := 2; kind := D.Link
+    ELSIF e.relative = "build" THEN bit := 32; kind := D.Directory
+    ELSIF e.relative = "build/generated.ob" THEN bit := 64; depth := 2; ASSERT(seen DIV 32 MOD 2 = 1)
+    ELSIF e.relative = "README" THEN bit := 128
+    ELSIF e.relative = ".env" THEN bit := 256
+    ELSE ASSERT(e.relative = "broken"); bit := 512; kind := D.Link
+    END;
+    IF depth = 1 THEN parent := e.name; ASSERT(e.relative = e.name)
+    ELSIF bit = 64 THEN ASSERT((parent = "build") & (e.name = "generated.ob"))
+    ELSE ASSERT(parent = "src")
+    END;
+    ASSERT((e.kind = kind) & (e.depth = depth) & (seen DIV bit MOD 2 = 0));
+    seen := seen + bit
+  END;
+  ASSERT((seen = 1023) & (D.Status(c) = IO.End));
+  ASSERT(D.Close(c) = IO.Ok); ASSERT(D.Open(c,"empty") = IO.Ok);
+  ASSERT((saved.name = "b.ob") & (saved.relative = "src/lib/b.ob"));
+  ASSERT((saved.kind = D.Regular) & (saved.depth = 3)); ASSERT(D.Close(c) = IO.Ok)
+END Tree;
+
+PROCEDURE Native;
+BEGIN
+  Setup; Ownership; Reuse; Tree; Boundaries
+END Native;
+END Main.

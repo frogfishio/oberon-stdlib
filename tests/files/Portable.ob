@@ -1,0 +1,70 @@
+MODULE Main;
+IMPORT IO, Replay, F := IO.Files, L := IO.Files.Lines, Text;
+
+PROCEDURE Document(path: STRING; fixture: INTEGER);
+VAR r: L.Reader;
+BEGIN
+  ASSERT(L.Open(r, path) = IO.Ok);
+  Replay.Check(r, fixture);
+  ASSERT(L.Close(r) = IO.Ok)
+END Document;
+
+PROCEDURE Registry;
+VAR files: ARRAY 63 OF F.File; readers: ARRAY 63 OF L.Reader;
+    f: F.File; r: L.Reader; i, k: INTEGER;
+BEGIN
+  FOR i := 0 TO 62 DO
+    ASSERT(F.OpenRead(files[i], "empty") = IO.Ok);
+    ASSERT(L.Open(readers[i], "empty") = IO.Ok)
+  END;
+  FOR i := 0 TO 62 DO
+    k := (i * 31) MOD 63;
+    f := files[k]; r := readers[k];
+    ASSERT(F.Close(files[k]) = IO.Ok); ASSERT(L.Close(readers[k]) = IO.Ok);
+    ASSERT(F.OpenRead(files[k], "empty") = IO.Ok); ASSERT(L.Open(readers[k], "empty") = IO.Ok);
+    ASSERT(F.Close(f) = IO.Closed); ASSERT(L.Close(r) = IO.Closed)
+  END;
+  FOR i := 62 TO 0 BY -1 DO
+    ASSERT(F.Reason(files[i]) = F.None); ASSERT(L.Status(readers[i]) = L.Start);
+    ASSERT(F.Close(files[i]) = IO.Ok); ASSERT(L.Close(readers[i]) = IO.Ok)
+  END
+END Registry;
+
+PROCEDURE CopyCases;
+VAR r: F.CopyReport;
+BEGIN
+  ASSERT(F.Copy("missing", "copied", -1, r) = IO.Failed);
+  ASSERT((r.source.reason = F.InvalidLimit) & (r.bytes = 0));
+  ASSERT(F.Copy("missing", "copied", 1, r) = IO.Failed);
+  ASSERT((r.source.reason = F.Missing) & (r.destination.publication = F.NotPublished));
+  ASSERT(F.Copy("abc", "", 3, r) = IO.Failed);
+  ASSERT((r.destination.reason = F.InvalidPath) & (r.source.closeReason = F.None));
+  ASSERT(F.Copy("empty", "copied", 0, r) = IO.Ok);
+  ASSERT((r.bytes = 0) & (r.destination.publication = F.Published));
+  ASSERT(F.Copy("abc", "copied", 2, r) = IO.Failed);
+  ASSERT((r.source.reason = F.TooLarge) & (r.destination.publication = F.NotPublished));
+  Contents("copied", Text.Encode(""));
+  ASSERT(F.Copy("binary", "copied", 4, r) = IO.Ok);
+  ASSERT((r.bytes = 4) & (r.destination.publication = F.Published));
+  ASSERT(F.Copy("copied", "copied", 4, r) = IO.Ok);
+  ASSERT(F.Copy("pattern-4097", "copy-link", 4097, r) = IO.Ok);
+  ASSERT((r.bytes = 4097) & (r.source.reason = F.None))
+END CopyCases;
+
+PROCEDURE main*(): INTEGER;
+VAR report: F.Report; value: BYTES; f: F.File; log: STRING;
+BEGIN
+  Registry; CopyCases;
+  Modes;
+  Sizes(log); StaleFiles; StaleLines; Positions; Staged; Busy;
+  ASSERT(F.WriteText("observations", log, report) = IO.Ok);
+  TextFiles;
+  ASSERT(F.OpenRead(f, "missing") = IO.Failed); ASSERT(F.Reason(f) = F.Missing);
+  value := Text.Encode("a\0b");
+  ASSERT(F.Replace("target", value, report) = IO.Ok);
+  ASSERT(report.publication = F.Published); Contents("target", value);
+  Document("café config", 2); Document("limits", 12);
+  Document("invalid", 15); Document("huge", 18);
+  RETURN 0
+END main;
+END Main.

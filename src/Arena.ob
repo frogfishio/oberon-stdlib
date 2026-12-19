@@ -1,0 +1,285 @@
+MODULE Arena;
+IMPORT Bytes;
+
+(* A handle denotes a live owner, a block denotes a single allocation
+   within that owner's current epoch. No client value holds a pointer. *)
+CONST Ok* = 0; Closed* = 1; Busy* = 2; InvalidCapacity* = 3;
+      NoSlots* = 4; IdentityExhausted* = 5; InvalidRange* = 6;
+      Full* = 7; InvalidBlock* = 8; NoMemory* = 12;
+      MaxOpen* = 128; MaxMarks* = 16; PageBytes = 4096; MaxPages = 256;
+      MaxBytes* = PageBytes * MaxPages;
+      MaxIdentity = 9223372036854775807;
+
+TYPE Handle* = RECORD slot, id: INTEGER END;
+     (* level is the mark depth at issue, epoch the generation of that level. *)
+     Block* = RECORD id, level, epoch, start, count: INTEGER END;
+     Page = POINTER TO RECORD data: ARRAY PageBytes OF BYTE END;
+     (* Every byte at or beyond clean is zero: pages start zeroed and
+        all writes stay below the highest extent ever issued. *)
+     State = POINTER TO RECORD
+       id, used, clean, capacity: INTEGER;
+       (* serial issues every generation and mark stamp. It only grows. *)
+       serial, depth: INTEGER;
+       gen: ARRAY MaxMarks + 1 OF INTEGER;
+       stamp, base: ARRAY MaxMarks OF INTEGER;
+       pages: ARRAY MaxPages OF Page
+     END;
+
+VAR slots: ARRAY MaxOpen OF State; last: INTEGER;
+
+PROCEDURE Lookup(h: Handle): State;
+VAR p: State;
+BEGIN
+  IF (h.id > 0) & (h.slot >= 0) & (h.slot < MaxOpen) THEN
+    p := slots[h.slot];
+    IF (p # NIL) & (p.id # h.id) THEN p := NIL END
+  END
+RETURN p END Lookup;
+
+PROCEDURE Open*(VAR h: Handle; capacity: INTEGER): INTEGER;
+VAR p: State; slot, i, status: INTEGER;
+BEGIN
+  IF Lookup(h) # NIL THEN status := Busy
+  ELSIF (capacity < 0) OR (capacity > MaxBytes) THEN status := InvalidCapacity
+  ELSIF last = MaxIdentity THEN status := IdentityExhausted
+  ELSE
+    WHILE (slot < MaxOpen) & (slots[slot] # NIL) DO INC(slot) END;
+    IF slot = MaxOpen THEN status := NoSlots
+    ELSE
+      NEW(p);
+      IF p = NIL THEN status := NoMemory
+      ELSE
+        status := Ok; i := 0;
+        WHILE (status = Ok) & (i < (capacity + PageBytes - 1) DIV PageBytes) DO
+          NEW(p.pages[i]);
+          IF p.pages[i] = NIL THEN status := NoMemory ELSE INC(i) END
+        END;
+        IF status # Ok THEN
+          WHILE i > 0 DO DEC(i); FREE(p.pages[i]) END;
+          FREE(p)
+        ELSE
+          p.capacity := capacity; p.serial := 1; p.gen[0] := 1;
+          INC(last); p.id := last; slots[slot] := p;
+          h.slot := slot; h.id := last
+        END
+      END
+    END
+  END
+RETURN status END Open;
+
+PROCEDURE Capacity*(h: Handle): INTEGER;
+VAR p: State; n: INTEGER;
+BEGIN
+  p := Lookup(h); n := -1;
+  IF p # NIL THEN n := p.capacity END
+RETURN n END Capacity;
+
+PROCEDURE Used*(h: Handle): INTEGER;
+VAR p: State; n: INTEGER;
+BEGIN
+  p := Lookup(h); n := -1;
+  IF p # NIL THEN n := p.used END
+RETURN n END Used;
+
+PROCEDURE Available*(h: Handle): INTEGER;
+VAR p: State; n: INTEGER;
+BEGIN
+  p := Lookup(h); n := -1;
+  IF p # NIL THEN n := p.capacity - p.used END
+RETURN n END Available;
+
+PROCEDURE Reset*(VAR h: Handle): INTEGER;
+VAR p: State; status: INTEGER;
+BEGIN
+  p := Lookup(h);
+  IF p = NIL THEN status := Closed
+  ELSIF p.serial = MaxIdentity THEN status := IdentityExhausted
+  ELSE INC(p.serial); p.gen[0] := p.serial; p.depth := 0; p.used := 0; status := Ok
+  END
+RETURN status END Reset;
+
+PROCEDURE Release*(VAR h: Handle): INTEGER;
+VAR p: State; i, status: INTEGER;
+BEGIN
+  p := Lookup(h);
+  IF p = NIL THEN status := Closed
+  ELSE
+    slots[h.slot] := NIL; h.id := 0;
+    FOR i := 0 TO (p.capacity + PageBytes - 1) DIV PageBytes - 1 DO
+      FREE(p.pages[i])
+    END;
+    FREE(p); status := Ok
+  END
+RETURN status END Release;
+
+PROCEDURE Valid(p: State; b: Block): BOOLEAN;
+RETURN (p # NIL) & (p.id = b.id) & (b.level <= p.depth) & (p.gen[b.level] = b.epoch)
+       & Bytes.ValidRange(p.used, b.start, b.count)
+END Valid;
+
+PROCEDURE Length*(h: Handle; b: Block): INTEGER;
+VAR p: State; n: INTEGER;
+BEGIN
+  p := Lookup(h); n := -1;
+  IF Valid(p, b) THEN n := b.count END
+RETURN n END Length;
+
+(* Page helpers. Every interval has been checked before the first byte
+   moves, so each helper runs to completion. *)
+PROCEDURE Chunk(pos, count: INTEGER): INTEGER;
+VAR n: INTEGER;
+BEGIN
+  n := PageBytes - pos MOD PageBytes;
+  IF n > count THEN n := count END
+RETURN n END Chunk;
+
+PROCEDURE Store(p: State; pos: INTEGER; src: ARRAY OF BYTE; start, count: INTEGER);
+VAR n: INTEGER;
+BEGIN
+  WHILE count > 0 DO
+    n := Chunk(pos, count);
+    ASSERT(Bytes.Copy(src, start, n, p.pages[pos DIV PageBytes].data, pos MOD PageBytes));
+    INC(start, n); INC(pos, n); DEC(count, n)
+  END
+END Store;
+
+PROCEDURE Set(p: State; pos, count: INTEGER; value: BYTE);
+VAR n, i, at: INTEGER; page: Page;
+BEGIN
+  WHILE count > 0 DO
+    n := Chunk(pos, count); page := p.pages[pos DIV PageBytes]; at := pos MOD PageBytes;
+    FOR i := at TO at + n - 1 DO page.data[i] := value END;
+    INC(pos, n); DEC(count, n)
+  END
+END Set;
+
+(* memmove across pages. Chunks never cross a page boundary of either
+   interval. When the destination follows an overlapping source, walk
+   backwards so every source byte is read before it is overwritten. *)
+PROCEDURE Shift(p: State; from, count, to: INTEGER);
+VAR n, back: INTEGER; a, b: Page;
+BEGIN
+  IF to < from THEN
+    WHILE count > 0 DO
+      n := Chunk(to, Chunk(from, count));
+      a := p.pages[from DIV PageBytes]; b := p.pages[to DIV PageBytes];
+      IF a = b THEN ASSERT(Bytes.Move(a.data, from MOD PageBytes, n, to MOD PageBytes))
+      ELSE ASSERT(Bytes.Copy(a.data, from MOD PageBytes, n, b.data, to MOD PageBytes))
+      END;
+      INC(from, n); INC(to, n); DEC(count, n)
+    END
+  ELSIF to > from THEN
+    INC(from, count); INC(to, count);
+    WHILE count > 0 DO
+      (* Largest tail that ends inside the pages of from - 1 and to - 1. *)
+      n := (from - 1) MOD PageBytes + 1; back := (to - 1) MOD PageBytes + 1;
+      IF back < n THEN n := back END;
+      IF count < n THEN n := count END;
+      DEC(from, n); DEC(to, n); DEC(count, n);
+      a := p.pages[from DIV PageBytes]; b := p.pages[to DIV PageBytes];
+      IF a = b THEN ASSERT(Bytes.Move(a.data, from MOD PageBytes, n, to MOD PageBytes))
+      ELSE ASSERT(Bytes.Copy(a.data, from MOD PageBytes, n, b.data, to MOD PageBytes))
+      END
+    END
+  END
+END Shift;
+
+(* Publish a block over [used, used + count) after its bytes are in place. *)
+PROCEDURE Issue(p: State; count: INTEGER; VAR b: Block);
+BEGIN
+  b.id := p.id; b.level := p.depth; b.epoch := p.gen[p.depth];
+  b.start := p.used; b.count := count;
+  INC(p.used, count);
+  IF p.used > p.clean THEN p.clean := p.used END
+END Issue;
+
+PROCEDURE Keep*(VAR h: Handle; src: ARRAY OF BYTE; start, count: INTEGER;
+                VAR b: Block): INTEGER;
+VAR p: State; status: INTEGER;
+BEGIN
+  p := Lookup(h);
+  IF p = NIL THEN status := Closed
+  ELSIF ~Bytes.ValidRange(LEN(src), start, count) THEN status := InvalidRange
+  ELSIF count > p.capacity - p.used THEN status := Full
+  ELSE
+    Store(p, p.used, src, start, count); Issue(p, count, b); status := Ok
+  END
+RETURN status END Keep;
+
+PROCEDURE Write*(VAR h: Handle; b: Block; offset: INTEGER;
+                 src: ARRAY OF BYTE; start, count: INTEGER): INTEGER;
+VAR p: State; status: INTEGER;
+BEGIN
+  p := Lookup(h);
+  IF p = NIL THEN status := Closed
+  ELSIF ~Valid(p, b) THEN status := InvalidBlock
+  ELSIF ~Bytes.ValidRange(b.count, offset, count)
+        OR ~Bytes.ValidRange(LEN(src), start, count) THEN status := InvalidRange
+  ELSE Store(p, b.start + offset, src, start, count); status := Ok
+  END
+RETURN status END Write;
+
+(* Fresh bytes read as zero. Only the part below clean can hold bytes
+   from an earlier epoch, so only that part is cleared. *)
+PROCEDURE Alloc*(VAR h: Handle; count: INTEGER; VAR b: Block): INTEGER;
+VAR p: State; dirty, status: INTEGER;
+BEGIN
+  p := Lookup(h);
+  IF p = NIL THEN status := Closed
+  ELSIF count < 0 THEN status := InvalidRange
+  ELSIF count > p.capacity - p.used THEN status := Full
+  ELSE
+    dirty := p.clean - p.used;
+    IF dirty > count THEN dirty := count END;
+    IF dirty > 0 THEN Set(p, p.used, dirty, 0) END;
+    Issue(p, count, b); status := Ok
+  END
+RETURN status END Alloc;
+
+PROCEDURE Fill*(VAR h: Handle; b: Block; offset, count: INTEGER; value: BYTE): INTEGER;
+VAR p: State; status: INTEGER;
+BEGIN
+  p := Lookup(h);
+  IF p = NIL THEN status := Closed
+  ELSIF ~Valid(p, b) THEN status := InvalidBlock
+  ELSIF ~Bytes.ValidRange(b.count, offset, count) THEN status := InvalidRange
+  ELSE Set(p, b.start + offset, count, value); status := Ok
+  END
+RETURN status END Fill;
+
+(* Both blocks belong to h. They may be the same block with overlapping
+   intervals: the result equals copying through a temporary. *)
+PROCEDURE Copy*(VAR h: Handle; src: Block; offset, count: INTEGER;
+                dst: Block; dstOffset: INTEGER): INTEGER;
+VAR p: State; status: INTEGER;
+BEGIN
+  p := Lookup(h);
+  IF p = NIL THEN status := Closed
+  ELSIF ~Valid(p, src) OR ~Valid(p, dst) THEN status := InvalidBlock
+  ELSIF ~Bytes.ValidRange(src.count, offset, count)
+        OR ~Bytes.ValidRange(dst.count, dstOffset, count) THEN status := InvalidRange
+  ELSE Shift(p, src.start + offset, count, dst.start + dstOffset); status := Ok
+  END
+RETURN status END Copy;
+
+PROCEDURE CopyOut*(h: Handle; b: Block; offset, count: INTEGER;
+                   VAR dst: ARRAY OF BYTE; dstStart: INTEGER): INTEGER;
+VAR p: State; pos, within, chunk, status: INTEGER;
+BEGIN
+  p := Lookup(h);
+  IF p = NIL THEN status := Closed
+  ELSIF ~Valid(p, b) THEN status := InvalidBlock
+  ELSIF ~Bytes.ValidRange(b.count, offset, count)
+        OR ~Bytes.ValidRange(LEN(dst), dstStart, count) THEN status := InvalidRange
+  ELSE
+    pos := b.start + offset;
+    WHILE count > 0 DO
+      within := pos MOD PageBytes; chunk := PageBytes - within;
+      IF chunk > count THEN chunk := count END;
+      ASSERT(Bytes.Copy(p.pages[pos DIV PageBytes].data, within, chunk, dst, dstStart));
+      INC(dstStart, chunk); INC(pos, chunk); DEC(count, chunk)
+    END;
+    status := Ok
+  END
+RETURN status END CopyOut;
+END Arena.

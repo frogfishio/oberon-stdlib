@@ -1,0 +1,63 @@
+MODULE Buf;
+IMPORT Bytes;
+
+(* Copy checks both intervals before writing, including for a zero count. *)
+PROCEDURE AppendRange*(VAR dst: ARRAY OF BYTE; VAR used: INTEGER;
+                       src: ARRAY OF BYTE; part: Bytes.Range): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := Bytes.Copy(src, part.start, part.count, dst, used);
+  IF ok THEN used := used + part.count END;
+  RETURN ok
+END AppendRange;
+
+PROCEDURE Append*(VAR dst: ARRAY OF BYTE; VAR used: INTEGER;
+                  src: ARRAY OF BYTE): BOOLEAN;
+VAR part: Bytes.Range;
+BEGIN
+  part.start := 0; part.count := LEN(src);
+  RETURN AppendRange(dst, used, src, part)
+END Append;
+
+(* Sources may overlap each other. Keep both disjoint from dst. *)
+PROCEDURE AppendParts*(VAR dst: ARRAY OF BYTE; VAR used: INTEGER;
+                       first: ARRAY OF BYTE; a: Bytes.Range;
+                       second: ARRAY OF BYTE; b: Bytes.Range): BOOLEAN;
+VAR ok: BOOLEAN; room, pos, i: INTEGER;
+BEGIN
+  room := Available(dst, used);
+  ok := (room >= 0)
+        & Bytes.ValidRange(LEN(first), a.start, a.count)
+        & Bytes.ValidRange(LEN(second), b.start, b.count);
+  IF ok THEN
+    ok := (a.count <= room) & (b.count <= room - a.count)
+  END;
+  IF ok THEN
+    pos := used;
+    FOR i := 0 TO a.count - 1 DO dst[pos + i] := first[a.start + i] END;
+    pos := pos + a.count;
+    FOR i := 0 TO b.count - 1 DO dst[pos + i] := second[b.start + i] END;
+    used := pos + b.count
+  END;
+  RETURN ok
+END AppendParts;
+
+(* Whole inputs share the checked two-part commit path. *)
+PROCEDURE AppendPair*(VAR dst: ARRAY OF BYTE; VAR used: INTEGER;
+                      first, second: ARRAY OF BYTE): BOOLEAN;
+VAR a, b: Bytes.Range;
+BEGIN
+  a.start := 0; a.count := LEN(first);
+  b.start := 0; b.count := LEN(second);
+  RETURN AppendParts(dst, used, first, a, second, b)
+END AppendPair;
+
+(* A snapshot owns exactly the live prefix. The caller supplies separate storage. *)
+PROCEDURE CopyOut*(src: ARRAY OF BYTE; used: INTEGER; VAR dst: ARRAY OF BYTE): INTEGER;
+VAR count: INTEGER;
+BEGIN
+  count := -1;
+  IF Bytes.Copy(src, 0, used, dst, 0) THEN count := used END;
+  RETURN count
+END CopyOut;
+END Buf.

@@ -1,0 +1,1680 @@
+;; Text.Real acceptance (CONVERSIONS-REAL.md), as tests/real/check.py runs it.
+;;
+;; The oracle (oracle.py), its self-test and the named specification cases
+;; (vectors.py) are ported here: exact rationals and doubles held as their
+;; bits come from Std::Maths (DR-0041), and nothing is taken from the Oberon
+;; implementation. The self-test's sampled checks compare the oracle with
+;; the host's correctly rounded conversions (strtod, the shortest spelling,
+;; '%.*f') and with exact decimal rounding. Then the generated corpus
+;; (vectors.corpus), written as the driver's packed little-endian record file
+;; (DR-0046 §3), and the native clients: the heap-free client (--heap none,
+;; unoptimized and -O), the corpus driver (both modes; every reply record must
+;; match the oracle's and the two outputs must agree), the managed STRING
+;; client (both modes) and the FromReal trap.
+;;
+;; The self-test and the corpus draw from Std::Samples (DR-0046 §4) with
+;; seed 20261218, as the Python drew from random.Random(20261218); they repeat
+;; its kind and number of samples, not its values (DR-0046 decision 2).
+;;
+;;   models stdlib: P     the oracle self-test and the named cases; reads only
+;;   native stdlib: P scratch: S gritpack: G [compiler: C]
+;;                        the models, the three client graphs, the corpus,
+;;                        and, given C, the clients built and run
+;;   mutate stdlib: P scratch: S gritpack: G compiler: C
+;;                        mutate.py: each mutant of src/Text/Real.ob built
+;;                        into the driver must fail the corpus (manual)
+module Oberon::RealCheck.
+
+use Oberon::Suite.
+use Std::Maths.
+use Std::TextUtilities.
+use Std::Samples.
+use Std::Words.
+use Std::Programs.
+
+;; --- constants (oracle.py) -------------------------------------------------------
+
+;; The sign bit alone, 1 << 63, as the INTEGER with the same 64 bits.
+signBit unit: i32 -> i64 [ ret ((0 as: i64) - 9223372036854775807) - 1. ].
+maxFinite unit: i32 -> i64 [ ret 9218868437227405311. ].         ;; 0x7FEFFFFFFFFFFFFF
+maxSubnormal unit: i32 -> i64 [ ret 4503599627370495. ].         ;; 0x000FFFFFFFFFFFFF
+minNormal unit: i32 -> i64 [ ret 4503599627370496. ].            ;; 0x0010000000000000
+keptDigits unit: i32 -> i32 [ ret 768. ].
+maxBytes unit: i32 -> i32 [ ret 24. ].
+fixedMaxBytes unit: i32 -> i32 [ ret 329. ].
+maxPlaces unit: i32 -> i32 [ ret 18. ].
+
+;; --- exact helpers ---------------------------------------------------------------
+
+int n: i64 -> Exact [ ret Exact integer: n. ].
+two power: i32 -> Exact [ ret (Exact integer: 2) power: power. ].
+ten power: i32 -> Exact [ ret (Exact integer: 10) power: power. ].
+half unit: i32 -> Exact [ ret (Exact integer: 1) / (Exact integer: 2). ].
+
+isOdd n: Exact -> bool [ ret (((n / (Exact integer: 2)) isInteger) not). ].
+
+small x: Exact -> Result[i32] [
+  wide := try (x asI64).
+  ret wide tryAs: i32.
+].
+
+;; An encoding as 16 hexadecimal digits, as Python writes f"{b:016x}".
+hex b: i64 -> Text [
+  digits := Words text: b radix: 16.
+  ret (repeat text: "0" count: 16 - (digits size)) append: digits.
+].
+
+;; A binary64 encoding as a double.
+double b: i64 -> Binary64 [ ret Binary64 fromBits: b. ].
+
+finite b: i64 -> bool [
+  x := Binary64 fromBits: b.
+  ret (((x isNaN) | (x isInfinite)) not).
+].
+
+;; b | SIGN: the same encoding with the sign bit set.
+negative b: i64 -> i64 [
+  ret (((Binary64 fromBits: b) copySign: (Binary64 fromBits: (signBit unit: 0))) bits).
+].
+
+;; b & ~SIGN: the same encoding with the sign bit clear.
+magnitude b: i64 -> i64 [ ret (((Binary64 fromBits: b) abs) bits). ].
+
+;; Exact rational value of a finite encoding (sign of zero is lost).
+exact b: i64 -> Result[Exact] [ ret ((Binary64 fromBits: b) exact). ].
+
+;; A double literal as Python reads it (correctly rounded), as its bits.
+bits literal: Text -> Result[i64] [
+  x := try Binary64 parse: literal.
+  ret Ok { v: (x bits) }.
+].
+
+;; --- text helpers ------------------------------------------------------------------
+
+repeat text: Text count: i32 -> Text [
+  out := "".
+  i := 0.
+  [ i < count ] whileTrue: [
+    out := out append: text.
+    i := i + 1.
+  ].
+  ret out.
+].
+
+lstripZeros text: Text -> Text [ ret "^0+"#regex replace: text with: "". ].
+rstripZeros text: Text -> Text [ ret "0+$"#regex replace: text with: "". ].
+
+rjustZeros text: Text width: i32 -> Text [
+  ((text size) >= width) ifTrue: [ ret text ].
+  ret (repeat text: "0" count: width - (text size)) append: text.
+].
+
+ljustZeros text: Text width: i32 -> Text [
+  ((text size) >= width) ifTrue: [ ret text ].
+  ret text append: (repeat text: "0" count: width - (text size)).
+].
+
+slice text: Text from: i32 to: i32 -> Text [ ret TextUtilities::slice text: text from: from to: to. ].
+
+from text: Text at: i32 -> Text [ ret TextUtilities::slice text: text from: at to: (text size). ].
+
+;; The first `n` scalars, for a failure message.
+head text: Text n: i32 -> Text [
+  ((text size) <= n) ifTrue: [ ret text ].
+  ret slice text: text from: 0 to: n.
+].
+
+optional value: Option[i64] -> Text [
+  ret value ifSome: [ :v | Text from: v ] ifNone: [ "None" ].
+].
+
+absent unit: i32 -> Option[Text] [ ret None. ].
+
+optionalText value: Option[Text] -> Text [
+  ret value ifSome: [ :v | v ] ifNone: [ "None" ].
+].
+
+;; --- grammar -----------------------------------------------------------------------
+
+struct Scanned { status: Text, at: i32 }.
+
+token text: Text -> bool [ ret "[+-]?[0-9]+(\.[0-9]+)?([eE][+-]?[0-9]+)?"#regex matches: text. ].
+
+;; True when prefix can still be completed to a valid token. Every incomplete
+;; prefix (after a sign, '.', 'e' or an exponent sign) is completed by one
+;; digit, so two probes decide it.
+viable prefix: Text -> bool [ ret (token text: prefix) | (token text: (prefix append: "0")). ].
+
+;; (status, errorAt) for a syntactically invalid input, or None. The input is
+;; octets; each octet is one scalar of its Latin-1 reading, so positions are
+;; octet positions.
+scan data: Octets -> Option[Scanned] [
+  text := (data latin1).
+  (token text: text) ifTrue: [ ret None ].
+  i := 0.
+  [ (i < (text size)) & (viable prefix: (slice text: text from: 0 to: i + 1)) ] whileTrue: [ i := i + 1 ].
+  (i = (text size)) ifTrue: [ ret Some { v: Scanned { status: "MissingDigits", at: (text size) } } ].
+  ret Some { v: Scanned { status: "InvalidDigit", at: i } }.
+].
+
+;; --- rounding ----------------------------------------------------------------------
+
+;; floor(log2 q) for a positive rational, estimated from the digit counts of
+;; its numerator and denominator and then corrected.
+floorLog2 q: Exact -> i32 [
+  digits := (((q numerator) text) size) - (((q denominator) text) size).
+  e := (digits * 3321) / 1000.
+  [ (two power: e) > q ] whileTrue: [ e := e - 1 ].
+  [ (two power: e + 1) <= q ] whileTrue: [ e := e + 1 ].
+  ret e.
+].
+
+;; Encoding of the nonnegative rational q rounded to nearest, ties to even,
+;; with gradual underflow; None ('Overflow') when the result is not finite.
+roundBinary64 q: Exact -> Result[Option[i64]] [
+  (q = (int n: 0)) ifTrue: [ ret Ok { v: Some { v: (0 as: i64) } } ].
+  e := floorLog2 q: q.
+  t := ((e - 52) > (0 - 1074)) ifTrue: [ e - 52 ] ifFalse: [ 0 - 1074 ].
+  scaled := q / (two power: t).
+  n := (scaled floor).
+  rem := scaled - n.
+  ((rem > (half unit: 0)) | ((rem = (half unit: 0)) & (isOdd n: n))) ifTrue: [ n := n + (int n: 1) ].
+  (n = (two power: 53)) ifTrue: [
+    n := n / (int n: 2).
+    t := t + 1.
+  ].
+  (t > 971) ifTrue: [ ret Ok { v: None } ].
+  (n < (two power: 52)) ifTrue: [
+    try Suite::require that: (t = (0 - 1074)) else: "a subnormal rounded above the lowest exponent".
+    small := try (n asI64).
+    ret Ok { v: Some { v: small } }.
+  ].
+  encoded := try ((((int n: ((t + 1075) as: i64)) * (two power: 52)) + (n - (two power: 52))) asI64).
+  ret Ok { v: Some { v: encoded } }.
+].
+
+;; --- parse -------------------------------------------------------------------------
+
+struct Parsed { status: Text, at: i32, value: Option[i64] }.
+
+describe parsed: Parsed -> Text [
+  ret (((((parsed status) append: " ") append: (Text from: (parsed at))) append: " ")
+    append: (optional value: (parsed value))).
+].
+
+;; (status, errorAt, encoding or None) for ParseField with origin 0.
+parse data: Octets -> Result[Parsed] [
+  (scan data: data) ifSome: [ :error | ret Ok { v: Parsed { status: (error status), at: (error at), value: None } } ]
+    ifNone: [ ].
+  text := (data latin1).
+  m := "^([+-]?)([0-9]+)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?$"#regex find: text.
+  groups := m ifSome: [ :g | (g groups) ] ifNone: [ ret Fail { err: (Suite::problem why: "a token does not parse") } ].
+  negative := (groups at: 1) = "-".
+  fraction := groups at: 3.
+  digits := lstripZeros text: ((groups at: 2) append: fraction).
+  written := ((groups at: 4) isEmpty) ifTrue: [ int n: 0 ] ifFalse: [ try Exact parse: (groups at: 4) ].
+  exponent := written - (int n: ((fraction size) as: i64)).
+  signed := negative ifTrue: [ signBit unit: 0 ] ifFalse: [ 0 as: i64 ].
+  (digits isEmpty) ifTrue: [ ret Ok { v: Parsed { status: "Ok", at: 0 - 1, value: Some { v: signed } } } ].
+  trimmed := rstripZeros text: digits.
+  exponent := exponent + (int n: (((digits size) - (trimmed size)) as: i64)).   ;; value = int(digits) * 10^exponent
+  lead := exponent + (int n: ((trimmed size) as: i64)).                         ;; value = 0.digits * 10^lead
+  (lead > (int n: 400)) ifTrue: [ ret Ok { v: Parsed { status: "Overflow", at: 0, value: None } } ].   ;; value >= 10^399
+  (lead < (int n: (0 as: i64) - 400)) ifTrue: [ ret Ok { v: Parsed { status: "Ok", at: 0 - 1, value: Some { v: signed } } } ].
+  power := try small x: exponent.
+  whole := try Exact parse: trimmed.
+  rounded := try roundBinary64 q: (whole * (ten power: power)).
+  ret rounded
+    ifSome: [ :r |
+      Ok { v: Parsed { status: "Ok", at: 0 - 1, value: Some { v: (negative ifTrue: [ negative b: r ] ifFalse: [ r ]) } } } ]
+    ifNone: [ Ok { v: Parsed { status: "Overflow", at: 0, value: None } } ].
+].
+
+;; --- shortest round trip --------------------------------------------------------------
+
+struct Digits { digits: Text, x: i32 }.
+
+;; (digits, x) from the shortest round-trip text of |b| (Python's repr, here
+;; Std::Maths' `shortest`): value = d1.d2...dn * 10^x, no trailing zeros.
+digitsOf b: i64 -> Result[Digits] [
+  text := (((Binary64 fromBits: b) abs) shortest).
+  m := "^(\d+)(?:\.(\d+))?(?:e([+-]?)(\d+))?$"#regex find: text.
+  groups := m ifSome: [ :g | (g groups) ] ifNone: [ ret Fail { err: (Suite::problem why: ("unexpected shortest text " append: text)) } ].
+  whole := groups at: 1.
+  magnitudeText := groups at: 4.
+  power := (magnitudeText isEmpty) ifTrue: [ 0 ] ifFalse: [ try Int parse: magnitudeText ].
+  ex := ((groups at: 3) = "-") ifTrue: [ 0 - power ] ifFalse: [ power ].
+  raw := whole append: (groups at: 2).
+  stripped := lstripZeros text: raw.
+  (stripped isEmpty) ifTrue: [ ret Ok { v: Digits { digits: "0", x: 0 } } ].
+  leadZeros := (raw size) - (stripped size).
+  x := ((ex + (whole size)) - 1) - leadZeros.
+  ret Ok { v: Digits { digits: (rstripZeros text: stripped), x: x } }.
+].
+
+;; Canonical spelling (CONVERSIONS-REAL.md, Format): fixed notation when
+;; -4 <= x < 16, otherwise d[.ddd]e[-]x.
+layout digits: Text x: i32 negative: bool -> Text [
+  out := negative ifTrue: [ "-" ] ifFalse: [ "" ].
+  (digits = "0") ifTrue: [ ret out append: "0.0" ].
+  ((x >= (0 - 4)) & (x < 16)) ifTrue: [
+    (x >= 0) ifTrue: [
+      cut := ((x + 1) < (digits size)) ifTrue: [ x + 1 ] ifFalse: [ (digits size) ].
+      whole := ljustZeros text: (slice text: digits from: 0 to: cut) width: x + 1.
+      rest := from text: digits at: cut.
+      frac := (rest isEmpty) ifTrue: [ "0" ] ifFalse: [ rest ].
+      ret ((out append: whole) append: ".") append: frac.
+    ].
+    ret ((out append: "0.") append: (repeat text: "0" count: (0 - x) - 1)) append: digits.
+  ].
+  mant := ((digits size) > 1)
+    ifTrue: [ ((slice text: digits from: 0 to: 1) append: ".") append: (from text: digits at: 1) ]
+    ifFalse: [ digits ].
+  ret ((out append: mant) append: "e") append: (Text from: x).
+].
+
+;; Canonical spelling of a finite encoding.
+shortest b: i64 -> Result[Text] [
+  d := try digitsOf b: b.
+  ret Ok { v: (layout digits: (d digits) x: (d x) negative: (b < 0)) }.
+].
+
+;; --- fixed places ------------------------------------------------------------------------
+
+;; Exact value rounded once to places decimals, ties to even; the sign of
+;; the input is kept even when the result is zero.
+fixed b: i64 places: i32 -> Result[Text] [
+  value := try exact b: b.
+  scaled := (value abs) * (ten power: places).
+  q := (scaled floor).
+  rem := scaled - q.
+  ((rem > (half unit: 0)) | ((rem = (half unit: 0)) & (isOdd n: q))) ifTrue: [ q := q + (int n: 1) ].
+  text := rjustZeros text: (q text) width: places + 1.
+  whole := slice text: text from: 0 to: (text size) - places.
+  frac := from text: text at: (text size) - places.
+  out := ((b < 0) ifTrue: [ "-" ] ifFalse: [ "" ]) append: whole.
+  ret Ok { v: ((places > 0) ifTrue: [ (out append: ".") append: frac ] ifFalse: [ out ]) }.
+].
+
+;; --- self-test ------------------------------------------------------------------------
+
+;; Most significant digits of any midpoint between adjacent binary64 values
+;; (including the subnormal range). Midpoints are (2m+1) * 2^(t-1) for ulp
+;; exponent t >= -1074; for t <= 0 the digit count is that of
+;; (2m+1) * 5^(1-t), largest for the largest odd 2m+1 < 2^54.
+midpointDigitsBound unit: i32 -> i32 [
+  odd := (two power: 54) - (int n: 1).
+  best := 0.
+  t := 0 - 1074.
+  [ t <= 0 ] whileTrue: [
+    n := odd * ((Exact integer: 5) power: 1 - t).
+    count := ((rstripZeros text: (n text)) size).
+    (count > best) ifTrue: [ best := count ].
+    t := t + 1.
+  ].
+  t := 1.
+  [ t < 972 ] whileTrue: [
+    count := ((rstripZeros text: ((odd * (two power: t - 1)) text)) size).
+    (count > best) ifTrue: [ best := count ].
+    t := t + 1.
+  ].
+  ret best.
+].
+
+scanIs text: Text status: Text at: i32 -> Result[i32] [
+  got := scan data: (Octets fromUtf8: text).
+  ok := got ifSome: [ :s | ((s status) = status) & ((s at) = at) ] ifNone: [ false ].
+  ret Suite::require that: ok else: ("grammar spot check " append: text).
+].
+
+scanValid text: Text -> Result[i32] [
+  got := scan data: (Octets fromUtf8: text).
+  ok := got ifSome: [ :s | false ] ifNone: [ true ].
+  ret Suite::require that: ok else: ("grammar spot check " append: text).
+].
+
+;; The self-test's checks that use no samples, in its order. The sampled
+;; checks are in `sampledSelfTest`.
+selfTest unit: i32 -> Result[i32] [
+  try Suite::require that: ((midpointDigitsBound unit: 0) = (keptDigits unit: 0)) else: "midpoint digits bound".
+  ;; Grammar spot checks.
+  try scanIs text: "" status: "MissingDigits" at: 0.
+  try scanIs text: "-" status: "MissingDigits" at: 1.
+  try scanIs text: "1." status: "MissingDigits" at: 2.
+  try scanIs text: "1e+" status: "MissingDigits" at: 3.
+  try scanIs text: ".5" status: "InvalidDigit" at: 0.
+  try scanIs text: "1.e5" status: "InvalidDigit" at: 2.
+  try scanIs text: "1e5.0" status: "InvalidDigit" at: 3.
+  try scanIs text: "+-1" status: "InvalidDigit" at: 1.
+  try scanIs text: "0x1p3" status: "InvalidDigit" at: 1.
+  try scanValid text: "1.5".
+  try scanValid text: "1E-5".
+  try scanValid text: "-007".
+  ;; Lengths at the extremes.
+  widest := try fixed b: (negative b: (maxFinite unit: 0)) places: (maxPlaces unit: 0).
+  try Suite::require that: ((widest size) = (fixedMaxBytes unit: 0)) else: "fixed length of -MAX_FINITE at 18 places".
+  below := try shortest b: (negative b: ((minNormal unit: 0) - 1)).
+  try Suite::require that: ((below size) <= (maxBytes unit: 0)) else: "shortest length below MIN_NORMAL".
+  longest := 0.
+  extremes := ((List empty: i64) push: (negative b: (minNormal unit: 0))) push: (negative b: (maxFinite unit: 0)).
+  extremes := extremes push: ((0 as: i64) - 9218868437227405311).                    ;; 0x8010000000000001
+  extremes forEach: [ :b |
+    s := try shortest b: b.
+    ((s size) > longest) ifTrue: [ longest := (s size) ].
+  ].
+  try Suite::require that: (longest = (maxBytes unit: 0)) else: "the longest shortest spelling".
+  ret Ok { v: 0 }.
+].
+
+;; --- seeded samples (Std::Samples, DR-0046 §4) --------------------------------------
+;;
+;; oracle.py and vectors.py draw from random.Random(20261218). Captain's
+;; sampler is not MT19937, so these draws repeat the Python's kind and number
+;; of samples, not its values (DR-0046 decision 2). Every sample is a pure
+;; function of (index, seed); each independent stream of draws has its own
+;; seed, `stream k: seed:`, so a failing case is made again from its index.
+
+theSeed unit: i32 -> i64 [ ret 20261218. ].
+
+;; The seed of stream `k` of `seed`.
+stream k: i32 seed: i64 -> i64 [ ret Samples word: k seed: seed. ].
+
+;; getrandbits(64), as the INTEGER with the same 64 bits.
+word at: i32 seed: i64 -> i64 [ ret Samples word: at seed: seed. ].
+
+;; randint(low, high), both included.
+randint low: i64 high: i64 at: i32 seed: i64 -> i64 [
+  ret low + (Samples below: (high - low) + 1 at: at seed: seed).
+].
+
+;; random() < p / 100: true with probability p percent.
+chance percent: i32 at: i32 seed: i64 -> bool [
+  ret (Samples below: 100 at: at seed: seed) < (percent as: i64).
+].
+
+;; random(): 53 evenly spread bits as a double in [0, 1).
+unitDouble at: i32 seed: i64 -> Binary64 [
+  top := Words shiftRight: (Samples word: at seed: seed) by: 11.
+  ret Binary64 nearest: ((Exact integer: top) / (two power: 53)).
+].
+
+;; uniform(low, high), computed as Python does: low + (high - low) * random().
+uniform low: Binary64 high: Binary64 at: i32 seed: i64 -> Binary64 [
+  ret low + ((high - low) * (unitDouble at: at seed: seed)).
+].
+
+;; --- the sampled self-test ------------------------------------------------------------------
+
+;; One sampled encoding: the rational rounding gives it back, and its shortest
+;; spelling (the host's correctly rounded `shortest`, repr in Python) parses
+;; back to it both through the oracle and through the host's strtod
+;; (`Binary64 parse:`, float() in Python).
+roundingAgrees b: i64 -> Result[i32] [
+  value := try exact b: b.
+  rounded := try roundBinary64 q: (value abs).
+  try Suite::require that: (rounded = Some { v: (magnitude b: b) })
+    else: ("round_binary64 does not give back " append: (hex b: b)).
+  text := ((Binary64 fromBits: b) shortest).
+  got := try parse data: (Octets fromUtf8: text).
+  try Suite::require that: ((got value) = Some { v: b }) else: ((("parse of " append: text) append: " gives ") append: (describe parsed: got)).
+  host := try Binary64 parse: text.
+  try Suite::require that: ((host bits) = b) else: ("strtod does not read back " append: text).
+  ret Ok { v: 0 }.
+].
+
+;; One sampled digit string: the oracle agrees with the host's strtod, and
+;; calls Overflow exactly what strtod makes infinite.
+digitsAgree text: Text -> Result[i32] [
+  got := try parse data: (Octets fromUtf8: text).
+  host := try Binary64 parse: text.
+  (host isInfinite) ifTrue: [
+    try Suite::require that: ((got status) = "Overflow") else: ((text append: ": strtod overflows, the oracle gives ") append: (describe parsed: got)).
+    ret Ok { v: 0 }.
+  ].
+  try Suite::require that: ((got value) = Some { v: (host bits) })
+    else: ((text append: ": the oracle gives ") append: (describe parsed: got)).
+  ret Ok { v: 0 }.
+].
+
+;; floor(log10 v) for a positive rational.
+floorLog10 v: Exact -> i32 [
+  x := ((floorLog2 q: v) * 30103) / 100000.
+  [ (ten power: x) > v ] whileTrue: [ x := x - 1 ].
+  [ (ten power: x + 1) <= v ] whileTrue: [ x := x + 1 ].
+  ret x.
+].
+
+;; (digits, x) by definition, without the host's shortest: the fewest
+;; significant digits whose value rounds back to b; among those the nearest,
+;; ties to even (shortest_bruteforce).
+shortestBruteforce b: i64 -> Result[Digits] [
+  value := try exact b: b.
+  v := (value abs).
+  target := Some { v: (magnitude b: b) }.
+  (v = (int n: 0)) ifTrue: [ ret Ok { v: Digits { digits: "0", x: 0 } } ].
+  x := floorLog10 v: v.
+  n := 1.
+  [ n < 18 ] whileTrue: [
+    scale := ten power: (x - n) + 1.
+    lo := ((v / scale) floor).
+    high := lo + (int n: 1).
+    lowRounded := try roundBinary64 q: (lo * scale).
+    highRounded := try roundBinary64 q: (high * scale).
+    lowGood := lowRounded = target.
+    highGood := highRounded = target.
+    (lowGood | highGood) ifTrue: [
+      c := lowGood ifTrue: [ lo ] ifFalse: [ high ].
+      (lowGood & highGood) ifTrue: [
+        d0 := v - (lo * scale).
+        d1 := (high * scale) - v.
+        c := ((d0 < d1) | ((d0 = d1) & ((isOdd n: lo) not))) ifTrue: [ lo ] ifFalse: [ high ].
+      ].
+      text := (c text).
+      ret Ok { v: Digits { digits: (rstripZeros text: text), x: (x + (text size)) - n } }.   ;; carry from 99..9 to 100..0
+    ].
+    n := n + 1.
+  ].
+  ret Fail { err: (Suite::problem why: ("no shortest digits for " append: (hex b: b))) }.
+].
+
+;; The canonical spelling `s` of a finite encoding against the host's shortest
+;; spelling `host` (repr in Python): the same decimal value and sign, and the
+;; layout CONVERSIONS-REAL.md gives that value: fixed notation, with no
+;; superfluous zero, when -4 <= floor(log10 |v|) < 16, otherwise d[.ddd]e[-]x
+;; with no exponent sign or leading zero. Python's repr has this layout up
+;; to its exponent spelling; JavaScript's (the host's) does not, so the value
+;; is compared exactly and the layout is checked from the value.
+spellingAgrees s: Text host: Text b: i64 -> Result[i32] [
+  mine := try Exact parse: s.
+  theirs := try Exact parse: host.
+  try Suite::require that: ((mine = theirs) & ((s startsWith: "-") = (host startsWith: "-")))
+    else: ((((hex b: b) append: ": ") append: s) append: (" is not the host's " append: host)).
+  v := (mine abs).
+  (v = (int n: 0)) ifTrue: [
+    try Suite::require that: ("^-?0\.0$"#regex matches: s) else: ("zero spelled " append: s).
+    ret Ok { v: 0 }.
+  ].
+  x := floorLog10 v: v.
+  fixedForm := "^-?(0|[1-9][0-9]*)\.([0-9]*[1-9]|0)$"#regex matches: s.
+  exponentForm := "^-?[1-9](\.[0-9]*[1-9])?e-?[1-9][0-9]*$"#regex matches: s.
+  wantFixed := (x >= (0 - 4)) & (x < 16).
+  try Suite::require that: (wantFixed ifTrue: [ fixedForm ] ifFalse: [ exponentForm ])
+    else: ((((hex b: b) append: ": ") append: s) append: (" does not have the layout for exponent " append: (Text from: x))).
+  ret Ok { v: 0 }.
+].
+
+;; One sampled encoding's shortest spelling: the host's digits are the
+;; definition's, and the canonical spelling is at most MAX_BYTES, parses back
+;; exactly and matches the host's spelling.
+shortestAgrees b: i64 -> Result[i32] [
+  mine := try digitsOf b: b.
+  defined := try shortestBruteforce b: b.
+  try Suite::require that: (((mine digits) = (defined digits)) & ((mine x) = (defined x)))
+    else: ((((((hex b: b) append: ": shortest digits ") append: (mine digits)) append: " but by definition ")
+      append: (defined digits)) append: (" e" append: (Text from: (defined x)))).
+  s := try shortest b: b.
+  got := try parse data: (Octets fromUtf8: s).
+  try Suite::require that: (((s size) <= (maxBytes unit: 0)) & ((got status) = "Ok") & ((got at) = (0 - 1))
+      & ((got value) = Some { v: b }))
+    else: ((((hex b: b) append: ": ") append: s) append: (" parses as " append: (describe parsed: got))).
+  ret spellingAgrees s: s host: ((Binary64 fromBits: b) shortest) b: b.
+].
+
+;; One sampled encoding at `places`: three independent computations agree,
+;; the oracle, the host's '%.*f' (`Binary64 fixed:`) and the exact decimal
+;; rounding (Decimal's quantize, here `Exact fixed:rounding:`), whose
+;; negative zero gets its sign as in oracle.py.
+fixedAgrees b: i64 places: i32 -> Result[i32] [
+  want := try fixed b: b places: places.
+  host := try (Binary64 fromBits: b) fixed: places.
+  try Suite::require that: (want = host)
+    else: ((((((hex b: b) append: " ") append: (Text from: places)) append: ": ") append: want) append: (" but %.*f gives " append: host)).
+  value := try exact b: b.
+  decimal := value fixed: places rounding: #HalfEven.
+  signed := ((b < 0) & ((decimal startsWith: "-") not)) ifTrue: [ "-" append: decimal ] ifFalse: [ decimal ].
+  try Suite::require that: (want = signed)
+    else: ((((((hex b: b) append: " ") append: (Text from: places)) append: ": ") append: want) append: (" but Decimal gives " append: signed)).
+  ret Ok { v: 0 }.
+].
+
+;; The self-test's sampled checks, in its order and numbers: 4000 sampled
+;; encodings rounded and read back through strtod, 39 x 60 sampled digit
+;; strings against strtod, 4000 shortest spellings against the host's and the
+;; definition, and 4000 fixed spellings against '%.*f' and Decimal.
+sampledSelfTest seed: i64 -> Result[Text] [
+  samples := 4000.
+  rounding := stream k: 1 seed: seed.
+  roundingTested := 0.
+  i := 0.
+  [ i < samples ] whileTrue: [
+    b := word at: i seed: rounding.
+    (finite b: b) ifTrue: [
+      try roundingAgrees b: b.
+      roundingTested := roundingTested + 1.
+    ].
+    i := i + 1.
+  ].
+  strings := stream k: 2 seed: seed.
+  stringsTested := 0.
+  at := 0.
+  n := 1.
+  [ n < 40 ] whileTrue: [
+    k := 0.
+    [ k < 60 ] whileTrue: [
+      digits := "".
+      d := 0.
+      [ d < n ] whileTrue: [
+        digits := digits append: (Text from: (Samples below: 10 at: at seed: strings)).
+        at := at + 1.
+        d := d + 1.
+      ].
+      power := randint low: (0 as: i64) - 360 high: 330 at: at seed: strings.
+      at := at + 1.
+      try digitsAgree text: ((digits append: "e") append: (Text from: power)).
+      stringsTested := stringsTested + 1.
+      k := k + 1.
+    ].
+    n := n + 1.
+  ].
+  spellings := stream k: 3 seed: seed.
+  shortestTested := 0.
+  i := 0.
+  [ i < samples ] whileTrue: [
+    b := word at: i seed: spellings.
+    (finite b: b) ifTrue: [
+      try shortestAgrees b: b.
+      shortestTested := shortestTested + 1.
+    ].
+    i := i + 1.
+  ].
+  places := stream k: 4 seed: seed.
+  fixedTested := 0.
+  i := 0.
+  [ i < samples ] whileTrue: [
+    b := word at: (2 * i) seed: places.
+    (finite b: b) ifTrue: [
+      p := randint low: 0 high: ((maxPlaces unit: 0) as: i64) at: (2 * i) + 1 seed: places.
+      narrow := try p tryAs: i32.
+      try fixedAgrees b: b places: narrow.
+      fixedTested := fixedTested + 1.
+    ].
+    i := i + 1.
+  ].
+  said := ((("Oracle self-test sampled checks passed (seed " append: (Text from: seed)) append: "): ")
+    append: (Text from: roundingTested)) append: " encodings rounded and read back through strtod, ".
+  said := ((said append: (Text from: stringsTested)) append: " digit strings against strtod, ")
+    append: (Text from: shortestTested).
+  ret Ok { v: ((((said append: " shortest spellings against the host's and the definition, ")
+    append: (Text from: fixedTested)) append: " fixed spellings against '%.*f' and Decimal")) }.
+].
+
+;; --- named specification cases (vectors.py) ---------------------------------------------
+
+struct ParseCase { key: Text, text: Octets, status: Text, at: i32, value: Option[i64] }.
+struct FormatCase { key: Text, bits: i64, want: Option[Text] }.
+struct FixedCase { key: Text, bits: i64, places: i64, want: Option[Text] }.
+
+;; Exact decimal digits of a nonnegative dyadic rational as d.ddde-x.
+decimalText q: Exact -> Result[Text] [
+  (q = (int n: 0)) ifTrue: [ ret Ok { v: "0" } ].
+  k := 0.
+  v := q.
+  [ (((v denominator) / (int n: 2)) isInteger) & ((v denominator) > (int n: 1)) ] whileTrue: [
+    v := v * (int n: 10).
+    k := k + 1.
+  ].
+  try Suite::require that: ((v denominator) = (int n: 1)) else: "not a dyadic rational".
+  digits := ((v numerator) text).
+  x := ((digits size) - 1) - k.
+  mant := ((digits size) > 1)
+    ifTrue: [ ((slice text: digits from: 0 to: 1) append: ".") append: (from text: digits at: 1) ]
+    ifFalse: [ digits ].
+  ret Ok { v: ((mant append: "e") append: (Text from: x)) }.
+].
+
+;; Exact midpoint between positive finite b and its successor.
+halfUlpAbove b: i64 -> Result[Exact] [
+  low := try exact b: b.
+  high := try exact b: b + 1.
+  ret Ok { v: ((low + high) / (int n: 2)) }.
+].
+
+;; Text just above (append a nonzero digit far right).
+bump text: Text -> Text [
+  parts := text splitOn: "e".
+  mant := parts at: 0.
+  dotted := (mant contains: ".") ifTrue: [ mant ] ifFalse: [ mant append: "." ].
+  ret (((ljustZeros text: dotted width: 800) append: "1") append: "e") append: (parts at: 1).
+].
+
+;; Text just below an exact decimal: decrement the last digit and append 9s.
+below text: Text -> Result[Text] [
+  parts := text splitOn: "e".
+  digits := (parts at: 0) replace: "." with: "".
+  n := try Exact parse: digits.
+  s := rjustZeros text: ((n - (int n: 1)) text) width: (digits size).
+  ;; 0 unless borrowing changed the length (never for d >= 1)
+  try Suite::require that: ((s size) = (digits size)) else: "below: borrowing changed the length".
+  ret Ok { v: ((((((slice text: s from: 0 to: 1) append: ".") append: (from text: s at: 1))
+    append: (repeat text: "9" count: 40)) append: "e") append: (parts at: 1)) }.
+].
+
+ok key: Text text: Text value: i64 -> ParseCase [
+  ret ParseCase { key: key, text: (Octets fromUtf8: text), status: "Ok", at: 0 - 1, value: Some { v: value } }.
+].
+
+refused key: Text text: Text status: Text at: i32 -> ParseCase [
+  ret ParseCase { key: key, text: (Octets fromUtf8: text), status: status, at: at, value: None }.
+].
+
+namedParse unit: i32 -> Result[List[ParseCase]] [
+  s := signBit unit: 0.
+  v1 := try halfUlpAbove b: (maxSubnormal unit: 0).
+  midSubNormal := try decimalText q: v1.
+  top := try decimalText q: ((two power: 1024) - (two power: 970)).
+  halfMin := try decimalText q: ((int n: 1) / (two power: 1075)).
+  one := try bits literal: "1.0".
+  midOne := try halfUlpAbove b: one.
+  midPadded := try decimalText q: midOne.   ;; 1 + 2^-53: a tie, rounds to even 1.0
+  belowTop := try below text: top.
+  rows := List empty: ParseCase.
+  rows := rows push: (ok key: "P01" text: "0" value: 0).
+  rows := rows push: (ok key: "P01" text: "+0.0" value: 0).
+  rows := rows push: (ok key: "P02" text: "-0" value: s).
+  rows := rows push: (ok key: "P02" text: "-0.0e-5" value: s).
+  rows := rows push: (ok key: "P03" text: "1.5" value: 4609434218613702656).            ;; 0x3FF8000000000000
+  rows := rows push: (ok key: "P03" text: "-2.5E3" value: ((0 as: i64) - 4565656063642173440)).     ;; 0xC0A3880000000000
+  rows := rows push: (ok key: "P03" text: "007.50" value: 4620130267728707584).         ;; 0x401E000000000000
+  rows := rows push: (ok key: "P04" text: "0.1" value: 4591870180066957722).            ;; 0x3FB999999999999A
+  rows := rows push: (ok key: "P05" text: "1e16" value: 4846369599423283200).           ;; 0x4341C37937E08000
+  rows := rows push: (ok key: "P05" text: "1E-5" value: 4532020583610935537).           ;; 0x3EE4F8B588E368F1
+  rows := rows push: (ok key: "P06" text: "5e-324" value: 1).
+  rows := rows push: (ok key: "P06" text: "4.9406564584124654e-324" value: 1).
+  rows := rows push: (ok key: "P07" text: "2.4703282292062327e-324" value: 0).
+  rows := rows push: (ok key: "P07" text: "2.4703282292062328e-324" value: 1).
+  rows := rows push: (ok key: "P08" text: halfMin value: 0).
+  rows := rows push: (ok key: "P09" text: "2.2250738585072011e-308" value: (maxSubnormal unit: 0)).
+  rows := rows push: (ok key: "P09" text: "2.225073858507201e-308" value: (maxSubnormal unit: 0)).
+  rows := rows push: (ok key: "P10" text: "2.2250738585072014e-308" value: (minNormal unit: 0)).
+  rows := rows push: (ok key: "P11" text: midSubNormal value: (minNormal unit: 0)).
+  rows := rows push: (ok key: "P12" text: "1.7976931348623157e308" value: (maxFinite unit: 0)).
+  rows := rows push: (ok key: "P12" text: "1.7976931348623158e308" value: (maxFinite unit: 0)).
+  rows := rows push: (refused key: "P13" text: "1.7976931348623159e308" status: "Overflow" at: 0).
+  rows := rows push: (refused key: "P13" text: "1e309" status: "Overflow" at: 0).
+  rows := rows push: (refused key: "P13" text: "-1e400" status: "Overflow" at: 0).
+  rows := rows push: (refused key: "P13" text: "1e999999999999999999999" status: "Overflow" at: 0).
+  rows := rows push: (refused key: "P14" text: top status: "Overflow" at: 0).
+  rows := rows push: (ok key: "P14" text: belowTop value: (maxFinite unit: 0)).
+  rows := rows push: (ok key: "P15" text: "9007199254740993" value: 4845873199050653696).   ;; 0x4340000000000000
+  rows := rows push: (ok key: "P15" text: "9007199254740995" value: 4845873199050653698).   ;; 0x4340000000000002
+  rows := rows push: (ok key: "P16" text: "1e-400" value: 0).
+  rows := rows push: (ok key: "P16" text: "-1e-400" value: s).
+  rows := rows push: (ok key: "P16" text: "1e-999999999999999999999" value: 0).
+  rows := rows push: (ok key: "P17" text: "0e999999999999999999999" value: 0).
+  rows := rows push: (ok key: "P18" text: (midPadded replace: "e" with: ((repeat text: "0" count: 800) append: "e"))
+    value: 4607182418800017408).                                                         ;; 0x3FF0000000000000
+  rows := rows push: (ok key: "P18" text: (bump text: midPadded) value: 4607182418800017409).   ;; 0x3FF0000000000001
+  rows := rows push: (ok key: "P19" text: ((repeat text: "0" count: 1000) append: "1.5") value: 4609434218613702656).
+  rows := rows push: (ok key: "P19" text: (("0." append: (repeat text: "0" count: 1000)) append: "15e1001")
+    value: 4609434218613702656).
+  rows := rows push: (refused key: "P20" text: "" status: "MissingDigits" at: 0).
+  rows := rows push: (refused key: "P20" text: "-" status: "MissingDigits" at: 1).
+  rows := rows push: (refused key: "P20" text: "+" status: "MissingDigits" at: 1).
+  rows := rows push: (refused key: "P20" text: "1." status: "MissingDigits" at: 2).
+  rows := rows push: (refused key: "P20" text: "1e" status: "MissingDigits" at: 2).
+  rows := rows push: (refused key: "P20" text: "1e+" status: "MissingDigits" at: 3).
+  rows := rows push: (refused key: "P21" text: ".5" status: "InvalidDigit" at: 0).
+  rows := rows push: (refused key: "P21" text: "1.e5" status: "InvalidDigit" at: 2).
+  rows := rows push: (refused key: "P21" text: "1e5.0" status: "InvalidDigit" at: 3).
+  rows := rows push: (refused key: "P21" text: "1.5.2" status: "InvalidDigit" at: 3).
+  rows := rows push: (refused key: "P21" text: "1e1e1" status: "InvalidDigit" at: 3).
+  rows := rows push: (refused key: "P22" text: " 1" status: "InvalidDigit" at: 0).
+  rows := rows push: (refused key: "P22" text: "1 " status: "InvalidDigit" at: 1).
+  rows := rows push: (refused key: "P22" text: "+-1" status: "InvalidDigit" at: 1).
+  rows := rows push: (refused key: "P22" text: "--1" status: "InvalidDigit" at: 1).
+  rows := rows push: (refused key: "P23" text: "0x1p3" status: "InvalidDigit" at: 1).
+  rows := rows push: (refused key: "P23" text: "inf" status: "InvalidDigit" at: 0).
+  rows := rows push: (refused key: "P23" text: "-Infinity" status: "InvalidDigit" at: 1).
+  rows := rows push: (refused key: "P23" text: "nan" status: "InvalidDigit" at: 0).
+  rows := rows push: (refused key: "P24" text: "1_000" status: "InvalidDigit" at: 1).
+  rows := rows push: (refused key: "P24" text: "1,5" status: "InvalidDigit" at: 1).
+  rows := rows push: (refused key: "P24" text: "1\0" status: "InvalidDigit" at: 1).
+  rows := rows push: (refused key: "P24" text: "é" status: "InvalidDigit" at: 0).          ;; b"\xc3\xa9"
+  rows := rows push: (refused key: "P25" text: "1e400x" status: "InvalidDigit" at: 5).
+  ret Ok { v: rows }.
+].
+
+spelled key: Text bits: i64 want: Text -> FormatCase [
+  ret FormatCase { key: key, bits: bits, want: Some { v: want } }.
+].
+
+namedFormat unit: i32 -> Result[List[FormatCase]] [
+  one := try bits literal: "1.0".
+  three := try bits literal: "3.0".
+  third := (((Binary64 fromBits: one) / (Binary64 fromBits: three)) bits).              ;; 1 / 3
+  rows := List empty: FormatCase.
+  rows := rows push: (spelled key: "S01" bits: 0 want: "0.0").
+  rows := rows push: (spelled key: "S01" bits: (signBit unit: 0) want: "-0.0").
+  rows := rows push: (spelled key: "S02" bits: one want: "1.0").
+  v2 := try bits literal: "-1.5".
+  rows := rows push: (spelled key: "S02" bits: v2 want: "-1.5").
+  v3 := try bits literal: "0.1".
+  rows := rows push: (spelled key: "S02" bits: v3 want: "0.1").
+  v4 := try bits literal: "100.0".
+  rows := rows push: (spelled key: "S02" bits: v4 want: "100.0").
+  v5 := try bits literal: "1e15".
+  rows := rows push: (spelled key: "S03" bits: v5 want: "1000000000000000.0").
+  v6 := try bits literal: "1e16".
+  rows := rows push: (spelled key: "S03" bits: v6 want: "1e16").
+  v7 := try bits literal: "1.2345678901234568e17".
+  rows := rows push: (spelled key: "S03" bits: v7 want: "1.2345678901234568e17").
+  v8 := try bits literal: "0.0001".
+  rows := rows push: (spelled key: "S04" bits: v8 want: "0.0001").
+  v9 := try bits literal: "0.00001".
+  rows := rows push: (spelled key: "S04" bits: v9 want: "1e-5").
+  v10 := try bits literal: "5e-5".
+  rows := rows push: (spelled key: "S04" bits: v10 want: "5e-5").
+  rows := rows push: (spelled key: "S05" bits: 1 want: "5e-324").
+  rows := rows push: (spelled key: "S05" bits: 3 want: "1.5e-323").
+  rows := rows push: (spelled key: "S06" bits: (maxSubnormal unit: 0) want: "2.225073858507201e-308").
+  rows := rows push: (spelled key: "S06" bits: (minNormal unit: 0) want: "2.2250738585072014e-308").
+  rows := rows push: (spelled key: "S07" bits: (maxFinite unit: 0) want: "1.7976931348623157e308").
+  rows := rows push: (spelled key: "S07" bits: (negative b: (maxFinite unit: 0)) want: "-1.7976931348623157e308").
+  rows := rows push: (spelled key: "S08" bits: third want: "0.3333333333333333").
+  v11 := try bits literal: "0.3".
+  rows := rows push: (spelled key: "S08" bits: v11 want: "0.3").
+  rows := rows push: (spelled key: "S08" bits: ((Binary64 nearest: (two power: 63)) bits) want: "9.223372036854776e18").   ;; 2.0 ** 63
+  v12 := try bits literal: "1e21".
+  rows := rows push: (spelled key: "S09" bits: v12 want: "1e21").
+  v13 := try bits literal: "1e22".
+  rows := rows push: (spelled key: "S09" bits: v13 want: "1e22").
+  rows := rows push: (spelled key: "S09" bits: 4950912855330343670 want: "1e23").           ;; 0x44B52D02C7E14AF6
+  rows := rows push: (spelled key: "S10" bits: (negative b: (minNormal unit: 0)) want: "-2.2250738585072014e-308").
+  rows := rows push: (spelled key: "S10" bits: (((0 as: i64) - 9218868437227405311)) want: "-2.225073858507202e-308").   ;; 0x8010000000000001
+  rows := rows push: FormatCase { key: "S11", bits: 9218868437227405312, want: None }.         ;; 0x7FF0000000000000
+  rows := rows push: FormatCase { key: "S11", bits: ((0 as: i64) - 4503599627370496), want: None }.        ;; 0xFFF0000000000000
+  rows := rows push: FormatCase { key: "S11", bits: 9221120237041090560, want: None }.         ;; 0x7FF8000000000000
+  rows := rows push: FormatCase { key: "S11", bits: ((0 as: i64) - 2251799813685247), want: None }.        ;; 0xFFF8000000000001
+  ret Ok { v: rows }.
+].
+
+placed key: Text bits: i64 places: i64 want: Text -> FixedCase [
+  ret FixedCase { key: key, bits: bits, places: places, want: Some { v: want } }.
+].
+
+refusedPlaces key: Text bits: i64 places: i64 -> FixedCase [
+  ret FixedCase { key: key, bits: bits, places: places, want: None }.
+].
+
+namedFixed unit: i32 -> Result[List[FixedCase]] [
+  twelve := try bits literal: "12.5".
+  eighth := try bits literal: "1.125".
+  one := try bits literal: "1.0".
+  most := (two power: 53) - (int n: 1).
+  widest := ("-" append: ((most * (two power: 971)) text)) append: ("." append: (repeat text: "0" count: 18)).
+  rows := List empty: FixedCase.
+  rows := rows push: (placed key: "X01" bits: twelve places: 0 want: "12").
+  rows := rows push: (placed key: "X01" bits: twelve places: 2 want: "12.50").
+  rows := rows push: (placed key: "X01" bits: twelve places: 18 want: "12.500000000000000000").
+  rows := rows push: (placed key: "X02" bits: eighth places: 2 want: "1.12").
+  v14 := try bits literal: "1.375".
+  rows := rows push: (placed key: "X02" bits: v14 places: 2 want: "1.38").
+  v15 := try bits literal: "-1.125".
+  rows := rows push: (placed key: "X02" bits: v15 places: 2 want: "-1.12").
+  v16 := try bits literal: "-1.375".
+  rows := rows push: (placed key: "X02" bits: v16 places: 2 want: "-1.38").
+  v17 := try bits literal: "9.9990234375".
+  rows := rows push: (placed key: "X03" bits: v17 places: 2 want: "10.00").
+  v18 := try bits literal: "99.5".
+  rows := rows push: (placed key: "X03" bits: v18 places: 0 want: "100").
+  v19 := try bits literal: "9.5".
+  rows := rows push: (placed key: "X03" bits: v19 places: 0 want: "10").
+  rows := rows push: (placed key: "X04" bits: 0 places: 1 want: "0.0").
+  rows := rows push: (placed key: "X04" bits: (signBit unit: 0) places: 1 want: "-0.0").
+  v20 := try bits literal: "-0.125".
+  rows := rows push: (placed key: "X04" bits: v20 places: 1 want: "-0.1").
+  v21 := try bits literal: "-0.5".
+  rows := rows push: (placed key: "X04" bits: v21 places: 0 want: "-0").
+  rows := rows push: (placed key: "X05" bits: eighth - 1 places: 2 want: "1.12").
+  rows := rows push: (placed key: "X05" bits: eighth + 1 places: 2 want: "1.13").
+  v22 := try bits literal: "0.5".
+  rows := rows push: (placed key: "X06" bits: v22 places: 0 want: "0").
+  v23 := try bits literal: "1.5".
+  rows := rows push: (placed key: "X06" bits: v23 places: 0 want: "2").
+  v24 := try bits literal: "2.5".
+  rows := rows push: (placed key: "X06" bits: v24 places: 0 want: "2").
+  rows := rows push: (placed key: "X07" bits: 1 places: 18 want: "0.000000000000000000").
+  rows := rows push: (placed key: "X07" bits: (negative b: 1) places: 18 want: "-0.000000000000000000").
+  rows := rows push: (placed key: "X08" bits: (negative b: (maxFinite unit: 0)) places: 18 want: widest).
+  rows := rows push: (placed key: "X09" bits: 4591870180066957722 places: 18 want: "0.100000000000000006").   ;; 0x3FB999999999999A
+  rows := rows push: (refusedPlaces key: "X10" bits: one places: (0 as: i64) - 1).
+  rows := rows push: (refusedPlaces key: "X10" bits: one places: 19).
+  rows := rows push: (refusedPlaces key: "X10" bits: one places: (signBit unit: 0)).                   ;; -(1 << 63)
+  rows := rows push: (refusedPlaces key: "X10" bits: one places: 9223372036854775807).                 ;; (1 << 63) - 1
+  rows := rows push: (refusedPlaces key: "X10" bits: 9218868437227405312 places: 2).                   ;; 0x7FF0000000000000
+  rows := rows push: (refusedPlaces key: "X10" bits: ((0 as: i64) - 4503599627370496) places: 0).                  ;; 0xFFF0000000000000
+  rows := rows push: (refusedPlaces key: "X10" bits: 9221120237041090560 places: 3).                   ;; 0x7FF8000000000000
+  ret Ok { v: rows }.
+].
+
+;; Every named case reproduced by the oracle; the three counts.
+checkNamed unit: i32 -> Result[Text] [
+  parses := try namedParse unit: 0.
+  parses forEach: [ :row |
+    got := try parse data: (row text).
+    want := Parsed { status: (row status), at: (row at), value: (row value) }.
+    (((got status) = (want status)) & ((got at) = (want at)) & ((got value) = (want value))) ifFalse: [
+      ret Fail { err: (Suite::problem why: (((((row key) append: " ") append: (head text: ((row text) latin1) n: 60))
+        append: ": the oracle gives ") append: (describe parsed: got))) }.
+    ].
+  ].
+  formats := try namedFormat unit: 0.
+  formats forEach: [ :row |
+    got := absent unit: 0.
+    (finite b: (row bits)) ifTrue: [
+      s := try shortest b: (row bits).
+      got := Some { v: s }.
+    ].
+    (got = (row want)) ifFalse: [
+      ret Fail { err: (Suite::problem why: (((((row key) append: " ") append: (Text from: (row bits)))
+        append: ": the oracle gives ") append: (optionalText value: got))) }.
+    ].
+  ].
+  fixes := try namedFixed unit: 0.
+  fixes forEach: [ :row |
+    got := absent unit: 0.
+    ((finite b: (row bits)) & ((row places) >= 0) & ((row places) <= ((maxPlaces unit: 0) as: i64))) ifTrue: [
+      places := try (row places) tryAs: i32.
+      s := try fixed b: (row bits) places: places.
+      got := Some { v: s }.
+    ].
+    (got = (row want)) ifFalse: [
+      ret Fail { err: (Suite::problem why: (((((((row key) append: " ") append: (Text from: (row bits))) append: " ")
+        append: (Text from: (row places))) append: ": the oracle gives ") append: (optionalText value: got))) }.
+    ].
+  ].
+  widths := (fixes select: [ :row | (row key) = "X08" ]) collect: [ :row |
+    (row want) ifSome: [ :w | (w size) ] ifNone: [ 0 - 1 ] ].
+  try Suite::require that: (widths = #( (fixedMaxBytes unit: 0) )) else: "X08 is not the one widest fixed spelling".
+  v25 := try halfUlpAbove b: (maxSubnormal unit: 0).
+  mid := try decimalText q: v25.
+  try Suite::require that: (((((mid replace: "." with: "") splitOn: "e") at: 0) size) = (keptDigits unit: 0))
+    else: "MID_SUB_NORMAL does not have KEPT_DIGITS digits".
+  said := ((("Named specification cases reproduced by the oracle: " append: (Text from: (parses count)))
+    append: " parse, ") append: (Text from: (formats count))) append: " format, ".
+  ret Ok { v: ((said append: (Text from: (fixes count))) append: " fixed") }.
+].
+
+;; check.py's fixtures(): the self-test, its sampled checks, then the named cases.
+fixtures unit: i32 -> Result[i32] [
+  try selfTest unit: 0.
+  sampled := try sampledSelfTest seed: (theSeed unit: 0).
+  report text: sampled.
+  report text: "Oracle self-test passed: grammar, rounding vs strtod, shortest vs the host and by definition, fixed vs '%.*f' and Decimal, 768-digit midpoint bound".
+  named := try checkNamed unit: 0.
+  report text: named.
+  ret Ok { v: 0 }.
+].
+
+;; --- the generated corpus (vectors.corpus) -----------------------------------------------
+;;
+;; vectors.corpus(20261218): every exponent field, powers of two and of ten
+;; and their neighbours, the layout thresholds, small integers and 120000
+;; sampled encodings to format; exact ties, carries, extremes and 40000
+;; sampled encodings to fix; and the named texts, 20000 sampled spellings of
+;; the format values, 30000 sampled tokens, 3000 sampled midpoints with their
+;; neighbours, the big-integer extremes and 800 sampled corrupted tokens to
+;; parse. The draws repeat vectors.py's kind and number, not its values.
+
+struct FixedInput { bits: i64, places: i64 }.
+
+struct Corpus { texts: List[Octets], format: List[i64], fixed: List[FixedInput] }.
+
+;; A 64-bit constant written in hexadecimal, as vectors.py writes it.
+word hex: Text -> Result[i64] [ ret Words parse: hex radix: 16. ].
+
+;; b | SIGN as a word operation.
+signed b: i64 -> i64 [ ret Words or: b with: (signBit unit: 0). ].
+
+;; bits(float(text)): Python's correctly rounded reading.
+read text: Text -> Result[i64] [
+  x := try Binary64 parse: text.
+  ret Ok { v: (x bits) }.
+].
+
+;; bits(2.0 ** e) and bits(float(n)) for an exact value.
+nearest q: Exact -> i64 [ ret ((Binary64 nearest: q) bits). ].
+
+;; 10.0 ** p, the double nearest the power.
+tenth power: i32 -> Binary64 [ ret Binary64 nearest: (ten power: power). ].
+
+;; Draw from `seed` from index `at` until the encoding is finite
+;; (finite_bits); gives the index after the last draw in `next`.
+struct Drawn { bits: i64, next: i32 }.
+
+finiteBits at: i32 seed: i64 -> Drawn [
+  i := at.
+  b := word at: i seed: seed.
+  i := i + 1.
+  [ ((finite b: b) not) ] whileTrue: [
+    b := word at: i seed: seed.
+    i := i + 1.
+  ].
+  ret Drawn { bits: b, next: i }.
+].
+
+;; b - 1, b, b + 1.
+neighbours of: List[i64] b: i64 -> List[i64] [
+  ret ((of push: b - 1) push: b) push: b + 1.
+].
+
+;; format_values: the encodings to format, each finite one with both signs,
+;; then six that are not finite.
+formatValues seed: i64 sampled: i32 -> Result[List[i64]] [
+  seen := List empty: i64.
+  field := 0.
+  [ field < 2047 ] whileTrue: [                                        ;; every exponent field
+    high := Words shiftLeft: field by: 52.
+    #( (0 as: i64), 1, 2, ((minNormal unit: 0) - 1), (Words shiftLeft: 1 by: 51) ) forEach: [ :frac |
+      seen := seen push: (Words or: high with: frac).
+    ].
+    field := field + 1.
+  ].
+  e := 0 - 1074.
+  [ e < 1024 ] whileTrue: [                                           ;; powers of two and neighbours
+    seen := neighbours of: seen b: (nearest q: (two power: e)).
+    e := e + 1.
+  ].
+  p := 0 - 323.
+  [ p < 309 ] whileTrue: [                                            ;; powers of ten and neighbours
+    b := try read text: ("1e" append: (Text from: p)).
+    seen := neighbours of: seen b: b.
+    p := p + 1.
+  ].
+  ;; Layout thresholds: (1e-6, 2e-4) and (9e14, 2e17).
+  lows := #( "1e-6", "9e14" ).
+  highs := #( "2e-4", "2e17" ).
+  mantissas := #( "1.0", "9.999999999999998", "5.0" ).
+  r := 0.
+  [ r < 2 ] whileTrue: [
+    lo := try Binary64 parse: (lows at: r).
+    hi := try Binary64 parse: (highs at: r).
+    p := 0 - 6.
+    [ p < 18 ] whileTrue: [
+      mantissas forEach: [ :m |
+        mantissa := try Binary64 parse: m.
+        v := mantissa * (tenth power: p).
+        ((lo <= v) & (v <= hi)) ifTrue: [ seen := neighbours of: seen b: (v bits) ].
+      ].
+      p := p + 1.
+    ].
+    r := r + 1.
+  ].
+  f := 1.
+  [ f < 64 ] whileTrue: [ seen := seen push: (f as: i64). f := f + 1. ].   ;; tiny subnormals
+  i := 1.
+  [ i < 52 ] whileTrue: [
+    one := Words shiftLeft: 1 by: i.
+    seen := ((seen push: one) push: (Words or: one with: 1)) push: (Words shiftRight: (Words shiftLeft: 3 by: i) by: 1).
+    i := i + 1.
+  ].
+  i := 0.
+  [ i < 1024 ] whileTrue: [ seen := seen push: (nearest q: (int n: (i as: i64))). i := i + 1. ].
+  i := 0.
+  [ i < 54 ] whileTrue: [
+    seen := (seen push: (nearest q: ((two power: i) - (int n: 1)))) push: (nearest q: ((two power: i) + (int n: 1))).
+    i := i + 1.
+  ].
+  seen := ((((seen push: (maxFinite unit: 0)) push: (maxFinite unit: 0) - 1) push: (minNormal unit: 0))
+    push: (maxSubnormal unit: 0)) push: (0 as: i64).
+  at := 0.
+  k := 0.
+  [ k < sampled ] whileTrue: [
+    d := finiteBits at: at seed: seed.
+    seen := seen push: (d bits).
+    at := (d next).
+    k := k + 1.
+  ].
+  out := List empty: i64.
+  (seen select: [ :b | finite b: b ]) forEach: [ :b | out := (out push: b) push: (signed b: b) ].
+  #( "7FF0000000000000", "FFF0000000000000", "7FF8000000000000", "FFF8000000000001", "7FF0000000000001",
+     "7FFFFFFFFFFFFFFF" ) forEach: [ :h |
+    w := try word hex: h.
+    out := out push: w.
+  ].
+  ret Ok { v: out }.
+].
+
+;; fixed_values: (encoding, places) pairs to fix.
+fixedValues seed: i64 sampled: i32 -> Result[List[FixedInput]] [
+  out := List empty: FixedInput.
+  ties := stream k: 1 seed: seed.
+  at := 0.
+  p := 0.
+  [ p <= (maxPlaces unit: 0) ] whileTrue: [
+    places := p as: i64.
+    k := 0.
+    [ k < 60 ] whileTrue: [                       ;; exact ties at p places: odd c / 2^(p+1)
+      width := try (randint low: 1 high: 53 at: at seed: ties) tryAs: i32.
+      c := Words or: (Words shiftRight: (word at: at + 1 seed: ties) by: 64 - width) with: 1.
+      at := at + 2.
+      b := nearest q: ((int n: c) / (two power: p + 1)).
+      out := ((out push: FixedInput { bits: b, places: places }) push: FixedInput { bits: b + 1, places: places })
+        push: FixedInput { bits: b - 1, places: places }.
+      k := k + 1.
+    ].
+    k := 1.
+    [ k < 12 ] whileTrue: [                       ;; carries: 9.5, 99.95 ... and neighbours
+      b := try read text: ((((repeat text: "9" count: k) append: ".") append: (repeat text: "9" count: p)) append: "5").
+      out := ((out push: FixedInput { bits: b, places: places }) push: FixedInput { bits: b + 1, places: places })
+        push: FixedInput { bits: b - 1, places: places }.
+      k := k + 1.
+    ].
+    #( (maxFinite unit: 0), (signed b: (maxFinite unit: 0)), 1, (minNormal unit: 0), 0, (signBit unit: 0) ) forEach: [ :b |
+      out := out push: FixedInput { bits: b, places: places }.
+    ].
+    p := p + 1.
+  ].
+  drawn := stream k: 2 seed: seed.
+  at := 0.
+  million := try Binary64 parse: "1e6".
+  k := 0.
+  [ k < sampled ] whileTrue: [
+    d := finiteBits at: at seed: drawn.
+    at := (d next).
+    b := (d bits).
+    (chance percent: 70 at: at seed: drawn) ifTrue: [   ;; bias toward displayable magnitudes
+      scale := try (randint low: (0 as: i64) - 20 high: 20 at: at + 2 seed: drawn) tryAs: i32.
+      b := (((uniform low: (million negated) high: million at: at + 1 seed: drawn) * (tenth power: scale)) bits).
+    ].
+    places := randint low: 0 high: ((maxPlaces unit: 0) as: i64) at: at + 3 seed: drawn.
+    at := at + 4.
+    out := out push: FixedInput { bits: b, places: places }.
+    k := k + 1.
+  ].
+  one := try read text: "1.0".
+  infinity := try word hex: "7FF0000000000000".
+  minusInfinity := try word hex: "FFF0000000000000".
+  nan := try word hex: "7FF8000000000000".
+  out := (((out push: FixedInput { bits: one, places: (0 as: i64) - 1 }) push: FixedInput { bits: one, places: 19 })
+    push: FixedInput { bits: one, places: (signBit unit: 0) }) push: FixedInput { bits: one, places: 9223372036854775807 }.
+  out := ((out push: FixedInput { bits: infinity, places: 0 }) push: FixedInput { bits: minusInfinity, places: 18 })
+    push: FixedInput { bits: nan, places: 5 }.
+  ret Ok { v: out }.
+].
+
+;; random_token: a sampled decimal token, drawn from its own seed.
+randomToken seed: i64 -> Result[Text] [
+  lengths := #( (1 as: i64), 2, 3, 5, 9, 15, 16, 17, 18, 19, 20, 25, 40 ).
+  lengths := (lengths push: (randint low: 1 high: 120 at: 1 seed: seed)) push: (randint low: 700 high: 800 at: 2 seed: seed).
+  choice := try (Samples below: (lengths count) at: 0 seed: seed) tryAs: i32.
+  n := try (lengths at: choice) tryAs: i32.
+  at := 3.
+  digits := "".
+  d := 0.
+  [ d < n ] whileTrue: [
+    digits := digits append: (Text from: (Samples below: 10 at: at seed: seed)).
+    at := at + 1.
+    d := d + 1.
+  ].
+  (chance percent: 30 at: at seed: seed) ifTrue: [
+    zeros := try (randint low: 1 high: 30 at: at + 1 seed: seed) tryAs: i32.
+    digits := (repeat text: "0" count: zeros) append: digits.
+  ].
+  (chance percent: 30 at: at + 2 seed: seed) ifTrue: [
+    zeros := try (randint low: 1 high: 30 at: at + 3 seed: seed) tryAs: i32.
+    digits := digits append: (repeat text: "0" count: zeros).
+  ].
+  text := digits.
+  (((digits size) > 1) & (chance percent: 60 at: at + 4 seed: seed)) ifTrue: [
+    cut := try (randint low: 1 high: (((digits size) - 1) as: i64) at: at + 5 seed: seed) tryAs: i32.
+    text := ((slice text: digits from: 0 to: cut) append: ".") append: (from text: digits at: cut).
+  ].
+  ex := randint low: ((0 as: i64) - 360) - (n as: i64) high: 330 at: at + 6 seed: seed.
+  (chance percent: 85 at: at + 7 seed: seed) ifTrue: [
+    letter := ((Samples below: 2 at: at + 8 seed: seed) = 0) ifTrue: [ "e" ] ifFalse: [ "E" ].
+    sign := (ex < 0) ifTrue: [ "-" ] ifFalse: [ ((Samples below: 2 at: at + 9 seed: seed) = 0) ifTrue: [ "" ] ifFalse: [ "+" ] ].
+    padding := ((Samples below: 4 at: at + 10 seed: seed) = 3) ifTrue: [ "000" ] ifFalse: [ "" ].
+    magnitudeText := Text from: ((ex < 0) ifTrue: [ (0 as: i64) - ex ] ifFalse: [ ex ]).
+    text := (((text append: letter) append: sign) append: padding) append: magnitudeText.
+  ].
+  signs := #( "", "", "-", "+" ).
+  pick := try (Samples below: 4 at: at + 11 seed: seed) tryAs: i32.
+  ret Ok { v: ((signs at: pick) append: text) }.
+].
+
+;; parse_texts: the texts to parse, in vectors.py's order.
+parseTexts seed: i64 format: List[i64] sampled: i32 midpoints: i32 -> Result[List[Octets]] [
+  named := try namedParse unit: 0.
+  texts := named collect: [ :row | (row text) ].
+  ;; 20000 of the finite format values, each chosen equally likely (selection
+  ;; sampling, as random.sample chooses), spelled canonically and by the host.
+  sample := format select: [ :b | finite b: b ].
+  wanted := ((sample count) < 20000) ifTrue: [ (sample count) ] ifFalse: [ 20000 ].
+  picks := stream k: 1 seed: seed.
+  chosen := 0.
+  i := 0.
+  [ i < (sample count) ] whileTrue: [
+    ((Samples below: ((sample count) - i) at: i seed: picks) < ((wanted - chosen) as: i64)) ifTrue: [
+      b := sample at: i.
+      s := try shortest b: b.
+      texts := (texts push: (Octets fromUtf8: s)) push: (Octets fromUtf8: ((Binary64 fromBits: b) shortest)).
+      chosen := chosen + 1.
+    ].
+    i := i + 1.
+  ].
+  tokens := stream k: 2 seed: seed.
+  k := 0.
+  [ k < sampled ] whileTrue: [
+    t := try randomToken seed: (stream k: k seed: tokens).
+    texts := texts push: (Octets fromUtf8: t).
+    k := k + 1.
+  ].
+  mids := stream k: 3 seed: seed.
+  at := 0.
+  limit := try word hex: "7FF0000000000000".
+  k := 0.
+  [ k < midpoints ] whileTrue: [                  ;; midpoints and neighbours in every binade
+    d := finiteBits at: at seed: mids.
+    b := magnitude b: (d bits).
+    at := (d next).
+    (chance percent: 15 at: at seed: mids) ifTrue: [ b := randint low: 1 high: (minNormal unit: 0) + 5 at: at + 1 seed: mids ].
+    zeros := try (randint low: 1 high: 300 at: at + 2 seed: mids) tryAs: i32.
+    at := at + 3.
+    ((b + 1) < limit) ifTrue: [
+      q := try halfUlpAbove b: b.
+      mid := try decimalText q: q.
+      under := try below text: mid.
+      parts := mid splitOn: "e".
+      texts := ((texts push: (Octets fromUtf8: mid)) push: (Octets fromUtf8: (bump text: mid))) push: (Octets fromUtf8: under).
+      texts := texts push: (Octets fromUtf8: (((((parts at: 0) append: (repeat text: "0" count: zeros)) append: "e") append: (parts at: 1)))).
+      texts := texts push: (Octets fromUtf8: (((("-" append: (parts at: 0)) append: "e") append: (parts at: 1)))).
+    ].
+    k := k + 1.
+  ].
+  ;; Big-integer extremes: 769 kept digits (768 and the sticky digit) at the
+  ;; lowest exponent that is not decided early, giving the 10^1092 divisor and
+  ;; the 2^1074 scaling; and the same length at the top of the range.
+  bodies := #( (repeat text: "9" count: 800),
+    (((("1" append: (repeat text: "0" count: 766)) append: "1") append: (repeat text: "0" count: 30)) append: "7"),
+    (repeat text: "4" count: 768) ).
+  #( 0 - 323, 0 - 322, 308, 309 ) forEach: [ :lead |
+    bodies forEach: [ :body |
+      texts := texts push: (Octets fromUtf8: ((("0." append: body) append: "e") append: (Text from: lead))).
+      texts := texts push: (Octets fromUtf8: ((body append: "e") append: (Text from: lead - (body size)))).
+    ].
+  ].
+  p := 0 - 330.
+  [ p < 311 ] whileTrue: [
+    texts := (texts push: (Octets fromUtf8: ("1e" append: (Text from: p)))) push: (Octets fromUtf8: ("-9.999999999999999e" append: (Text from: p))).
+    p := p + 1.
+  ].
+  i := 53.
+  [ i < 65 ] whileTrue: [
+    #( 0 - 3, 0 - 1, 0, 1, 2, 3 ) forEach: [ :delta |
+      texts := texts push: (Octets fromUtf8: (((two power: i) + (int n: (delta as: i64))) text)).
+    ].
+    i := i + 1.
+  ].
+  ;; Syntax errors: truncate or corrupt valid tokens at every position class.
+  badUnits := try Octets fromHex: "202e65452b2d785f2c00ffc36162634e494e616e39".     ;; b" .eE+-x_,\x00\xff\xc3abcINFnan9"
+  broken := stream k: 4 seed: seed.
+  k := 0.
+  [ k < 400 ] whileTrue: [
+    base := stream k: (2 * k) seed: broken.
+    token := try randomToken seed: base.
+    t := Octets fromUtf8: token.
+    cuts := stream k: (2 * k) + 1 seed: broken.
+    cut := try (randint low: 0 high: ((t count) as: i64) at: 0 seed: cuts) tryAs: i32.
+    texts := texts push: (t sliceFrom: 0 to: cut).
+    pos := try (randint low: 0 high: ((t count) as: i64) at: 1 seed: cuts) tryAs: i32.
+    unit := try (Samples below: (badUnits count) at: 2 seed: cuts) tryAs: i32.
+    texts := texts push: (((t sliceFrom: 0 to: pos) append: (badUnits sliceFrom: unit to: unit + 1)) append: (t sliceFrom: pos to: (t count))).
+    k := k + 1.
+  ].
+  ret Ok { v: texts }.
+].
+
+;; vectors.corpus(seed): format, then fixed, then parse texts, from one seed.
+corpus seed: i64 -> Result[Corpus] [
+  format := try formatValues seed: (stream k: 1 seed: seed) sampled: 120000.
+  fixed := try fixedValues seed: (stream k: 2 seed: seed) sampled: 40000.
+  texts := try parseTexts seed: (stream k: 3 seed: seed) format: format sampled: 30000 midpoints: 3000.
+  ret Ok { v: Corpus { texts: texts, format: format, fixed: fixed } }.
+].
+
+;; --- the record file and the driver's replies (encode_inputs, expected_outputs) -----------
+
+parseKind unit: i32 -> i32 [ ret 1. ].
+formatKind unit: i32 -> i32 [ ret 2. ].
+fixedKind unit: i32 -> i32 [ ret 3. ].
+formatRoom unit: i32 -> i32 [ ret 40. ].
+fixedRoom unit: i32 -> i32 [ ret 340. ].
+chunk unit: i32 -> i32 [ ret 65536. ].
+
+;; A little-endian word of `k` octets: struct.pack's "<B", "<I", "<q" and "<Q".
+le n: i64 bytes: i32 -> Octets [ ret Octets integer: n bytes: bytes order: #Little. ].
+
+;; encode_inputs: "<BI" and the text per parse record, "<BQ" per format
+;; record, "<BQq" per fixed record.
+encodeInputs corpus: Corpus -> Octets [
+  out := Octets fromUtf8: "".
+  (corpus texts) forEach: [ :t |
+    out := ((out append: (le n: ((parseKind unit: 0) as: i64) bytes: 1)) append: (le n: ((t count) as: i64) bytes: 4)) append: t.
+  ].
+  (corpus format) forEach: [ :b |
+    out := (out append: (le n: ((formatKind unit: 0) as: i64) bytes: 1)) append: (le n: b bytes: 8).
+  ].
+  (corpus fixed) forEach: [ :f |
+    out := ((out append: (le n: ((fixedKind unit: 0) as: i64) bytes: 1)) append: (le n: (f bits) bytes: 8))
+      append: (le n: (f places) bytes: 8).
+  ].
+  ret out.
+].
+
+;; The STATUS code of oracle.py.
+statusCode name: Text -> i64 [
+  (name = "Ok") ifTrue: [ ret 0 ].
+  (name = "MissingDigits") ifTrue: [ ret 1 ].
+  (name = "InvalidDigit") ifTrue: [ ret 2 ].
+  (name = "Overflow") ifTrue: [ ret 3 ].
+  ret 4.                                                           ;; InvalidRange
+].
+
+;; `count` octets 0xEE, the driver's stale fill.
+fill count: i32 -> Octets [
+  out := Octets fromUtf8: "".
+  i := 0.
+  [ i < count ] whileTrue: [ out := out append: (le n: 238 bytes: 1). i := i + 1. ].
+  ret out.
+].
+
+;; One expected reply and what it answers, for a failure message.
+struct Reply { what: Text, octets: Octets }.
+
+;; expected_outputs for parse record `index`: "<qqQ" status, error position
+;; (the driver places the field at 5) and the value, or the seed it left in
+;; place (42.0 and -0.0 alternate).
+parseReply text: Octets index: i32 -> Result[Reply] [
+  got := try parse data: text.
+  fortyTwo := try read text: "42.0".
+  seedValue := ((index modulo: 2) = 0) ifTrue: [ fortyTwo ] ifFalse: [ signBit unit: 0 ].
+  value := (got value) ifSome: [ :v | v ] ifNone: [ seedValue ].
+  at := ((got at) >= 0) ifTrue: [ (got at) + 5 ] ifFalse: [ (got at) ].
+  octets := ((le n: (statusCode name: (got status)) bytes: 8) append: (le n: (at as: i64) bytes: 8)) append: (le n: value bytes: 8).
+  ret Ok { v: Reply { what: ("parse " append: (head text: (text latin1) n: 80)), octets: octets } }.
+].
+
+;; expected_outputs for a format record: "<q" length, the spelling in 40
+;; octets of fill, then "<qQ" the status and value of parsing it back.
+formatReply b: i64 fill: Octets -> Result[Reply] [
+  what := "format " append: (hex b: b).
+  (finite b: b) ifFalse: [
+    ret Ok { v: Reply { what: what, octets: ((((le n: (0 as: i64) - 1 bytes: 8) append: fill) append: (le n: (0 as: i64) - 1 bytes: 8))
+      append: (le n: 0 bytes: 8)) } }.
+  ].
+  s := try shortest b: b.
+  body := Octets fromUtf8: s.
+  octets := ((le n: ((body count) as: i64) bytes: 8) append: body) append: (fill sliceFrom: 0 to: (formatRoom unit: 0) - (body count)).
+  ret Ok { v: Reply { what: what, octets: ((octets append: (le n: 0 bytes: 8)) append: (le n: b bytes: 8)) } }.
+].
+
+;; expected_outputs for a fixed record: "<q" length, the spelling in 340
+;; octets of fill; -1 and only fill for a refused input.
+fixedReply input: FixedInput fill: Octets -> Result[Reply] [
+  what := (("fixed " append: (hex b: (input bits))) append: " ") append: (Text from: (input places)).
+  ok := (finite b: (input bits)) & ((input places) >= 0) & ((input places) <= ((maxPlaces unit: 0) as: i64)).
+  ok ifFalse: [ ret Ok { v: Reply { what: what, octets: ((le n: (0 as: i64) - 1 bytes: 8) append: fill) } } ].
+  places := try (input places) tryAs: i32.
+  s := try fixed b: (input bits) places: places.
+  body := Octets fromUtf8: s.
+  ret Ok { v: Reply { what: what, octets: (((le n: ((body count) as: i64) bytes: 8) append: body)
+    append: (fill sliceFrom: 0 to: (fixedRoom unit: 0) - (body count))) } }.
+].
+
+;; The driver's whole expected output and the offset where each record's
+;; reply ends.
+struct Expected { octets: Octets, ends: List[i32] }.
+
+expectedOutputs corpus: Corpus -> Result[Expected] [
+  formatFill := fill count: (formatRoom unit: 0).
+  fixedFill := fill count: (fixedRoom unit: 0).
+  out := Octets fromUtf8: "".
+  ends := List empty: i32.
+  index := 0.
+  (corpus texts) forEach: [ :t |
+    r := try parseReply text: t index: index.
+    out := out append: (r octets).
+    ends := ends push: (out count).
+    index := index + 1.
+  ].
+  (corpus format) forEach: [ :b |
+    r := try formatReply b: b fill: formatFill.
+    out := out append: (r octets).
+    ends := ends push: (out count).
+  ].
+  (corpus fixed) forEach: [ :f |
+    r := try fixedReply input: f fill: fixedFill.
+    out := out append: (r octets).
+    ends := ends push: (out count).
+  ].
+  ret Ok { v: Expected { octets: out, ends: ends } }.
+].
+
+;; What record `index` answers, for a failure message.
+recordWhat corpus: Corpus index: i32 -> Result[Text] [
+  texts := ((corpus texts) count).
+  formats := ((corpus format) count).
+  (index < texts) ifTrue: [ ret Ok { v: ("parse " append: (head text: (((corpus texts) at: index) latin1) n: 80)) } ].
+  (index < (texts + formats)) ifTrue: [ ret Ok { v: ("format " append: (hex b: ((corpus format) at: index - texts))) } ].
+  f := (corpus fixed) at: (index - texts) - formats.
+  ret Ok { v: ((("fixed " append: (hex b: (f bits))) append: " ") append: (Text from: (f places))) }.
+].
+
+;; Every octet is zero.
+zeroed o: Octets -> bool [
+  i := 0.
+  [ i < (o count) ] whileTrue: [
+    ((o at: i) = 0) ifFalse: [ ret false ].
+    i := i + 1.
+  ].
+  ret true.
+].
+
+;; At most the first `n` octets, as hex.
+hexHead o: Octets n: i32 -> Text [
+  ((o count) <= n) ifTrue: [ ret (o hex) ].
+  ret ((o sliceFrom: 0 to: n) hex).
+].
+
+;; The octets of `o` from `start` to `end`, as far as `o` reaches.
+within o: Octets start: i32 end: i32 -> Octets [
+  ((o count) <= start) ifTrue: [ ret Octets fromUtf8: "" ].
+  ((o count) < end) ifTrue: [ ret o sliceFrom: start to: (o count) ].
+  ret o sliceFrom: start to: end.
+].
+
+struct Comparison { count: i32, failures: List[Text] }.
+
+;; vectors.compare: every record's reply against the oracle's, then the
+;; padding: zeros only, to a whole number of 64 KiB chunks.
+compare corpus: Corpus expected: Expected raw: Octets -> Result[Comparison] [
+  failures := List empty: Text.
+  start := 0.
+  index := 0.
+  (expected ends) forEach: [ :end |
+    want := (expected octets) sliceFrom: start to: end.
+    got := within o: raw start: start end: end.
+    (got = want) ifFalse: [
+      what := try recordWhat corpus: corpus index: index.
+      failures := failures push: ((((what append: ": got ") append: (hexHead o: got n: 48)) append: " want ")
+        append: (hexHead o: want n: 48)).
+    ].
+    start := end.
+    index := index + 1.
+  ].
+  padding := within o: raw start: start end: (raw count).
+  zeros := zeroed o: padding.
+  ((((raw count) modulo: (chunk unit: 0)) != 0) | ((padding count) >= (chunk unit: 0)) | (zeros not)) ifTrue: [
+    failures := failures push: (((("output length " append: (Text from: (raw count))) append: ", expected ")
+      append: (Text from: start)) append: (" plus zero padding to " append: (Text from: (chunk unit: 0)))).
+  ].
+  ret Ok { v: Comparison { count: index, failures: failures } }.
+].
+
+;; --- the native clients ------------------------------------------------------------------
+
+;; Every import bound (Oberon::Suite validates the capture as provided.py does).
+capture workspace: Suite::Workspace -> Result[Suite::Graph] [
+  try Suite::addBoth workspace: workspace.
+  try Suite::initialise workspace: workspace.
+  ret Suite::capture workspace: workspace.
+].
+
+;; The heap-free client resolves Text.Real, Text.Parse and Bytes, and no
+;; platform module.
+freeGraph workspace: Suite::Workspace -> Result[i32] [
+  g := try capture workspace: workspace.
+  names := Suite::resolvedNames graph: g.
+  missing := #( "Text.Real", "Text.Parse", "Bytes", "Main" ) reject: [ :n | names includes: n ].
+  try Suite::require that: (missing isEmpty) else: ("Gritpack did not resolve " append: (missing join: ", ")).
+  try Suite::require that: (((g modules) select: [ :m | (m name) = "SYSTEM" ]) isEmpty)
+    else: "a source defines SYSTEM".
+  try Suite::require that: ((names select: [ :n | ((n splitOn: ".") at: 0) = "Host" ]) isEmpty)
+    else: "the heap-free client resolves a Host module".
+  report text: (("Heap-free client graph: " append: (Text from: ((g imports) count))) append: " imports checked, no platform modules").
+  ret Ok { v: 0 }.
+].
+
+;; The driver imports compiler-provided SYSTEM explicitly (tests/imports.py).
+driverGraph workspace: Suite::Workspace -> Result[i32] [
+  g := try capture workspace: workspace.
+  hosted := "@oberon/test-real-driver@0.1.0/src/Main.ob".
+  explicit := (g imports) select: [ :e |
+    ((e outcome) = "external") & ((Suite::imported edge: e) = "SYSTEM")
+      & ((e at) ifSome: [ :p | (p display) = hosted ] ifNone: [ false ]) ].
+  try Suite::require that: ((explicit isEmpty) not) else: "Driver must explicitly import compiler-provided SYSTEM".
+  ret Ok { v: 0 }.
+].
+
+;; check.py prints a mode as Python prints a list: ['-O'], or "unoptimized".
+modeName optimized: bool -> Text [ ret optimized ifTrue: [ "['-O']" ] ifFalse: [ "unoptimized" ]. ].
+
+modeFlags optimized: bool -> List[Text] [ ret optimized ifTrue: [ #( "-O" ) ] ifFalse: [ List empty: Text ]. ].
+
+;; How a program ended: its exit code, or minus the signal that ended it, as
+;; Python's returncode.
+status o: ProcessObservation -> i32 [
+  ret (o exitCode) ifSome: [ :c | c ] ifNone: [ (o signal) ifSome: [ :s | 0 - s ] ifNone: [ 0 - 1 ] ].
+].
+
+;; FromReal of an infinity must stop the program, not return a status the
+;; client chose (0, or 100 + a length).
+trap workspace: Suite::Workspace -> Result[Text] [
+  package := Suite::suiteName workspace: workspace.
+  try Suite::copy workspace: workspace root: (workspace suite) relative: "Trap.ob" to: (package append: "/src/Main.ob").
+  program := try Suite::build workspace: workspace flags: (List empty: Text) out: "real-trap" timeout: 10min.
+  o := Suite::observe workspace: workspace program: program args: (List empty: Text) timeout: 60s.
+  code := status o: o.
+  ((code = 0) | ((code >= 100) & (code <= 170))) ifTrue: [
+    ret Fail { err: (Suite::problem why: ((("FromReal(inf) did not trap: " append: (Text from: code)) append: " ")
+      append: ((o stderr) utf8Lossy))) }.
+  ].
+  ret Ok { v: ("FromReal of an infinity traps with status " append: (Text from: code)) }.
+].
+
+;; --- replaying the corpus ---------------------------------------------------------------
+
+;; A file of any size, read in chunks of at most 16 MiB.
+readAll root: Path relative: Text -> Result[Octets] [
+  s := try openByteStream root: root relativePath: relative encoding: #Raw trailing: #Reject
+    maxInputBytes: 1GiB maxDecodedBytes: 1GiB.
+  out := Octets fromUtf8: "".
+  offset := 0 as: i64.
+  done := false.
+  [ (done not) ] whileTrue: [
+    c := try readByteStream stream: s offset: offset maxBytes: 16MiB.
+    out := out append: (c content).
+    offset := (c nextOffset).
+    done := (c eof).
+  ].
+  try closeByteStream stream: s.
+  ret Ok { v: out }.
+].
+
+;; How a replay ended, what the driver said, and its replies when it exited 0.
+struct Replayed { code: i32, said: Text, raw: Octets }.
+
+;; Run the driver on the record file `inputs` in the workspace, its standard
+;; output going to the file `out` there (the replies of the full corpus are
+;; larger than a captured stream may be).
+replay workspace: Suite::Workspace program: Path inputs: Text out: Text -> Result[Replayed] [
+  try Suite::dropIfPresent workspace: workspace relative: out.
+  target := try Suite::path workspace: workspace relative: out.
+  input := try Suite::path workspace: workspace relative: inputs.
+  o := observeProcess program: program args: #( (Text from: input) ) directory: (workspace root)
+    timeout: 10min stdoutLimit: 1MiB stderrLimit: 1MiB output: Into { path: target }.
+  code := status o: o.
+  (((o state) = #Exited) & (code = 0)) ifFalse: [
+    ret Ok { v: Replayed { code: code, said: (Suite::said o: o), raw: (Octets fromUtf8: "") } }.
+  ].
+  raw := try readAll root: (workspace root) relative: out.
+  ret Ok { v: Replayed { code: 0, said: "", raw: raw } }.
+].
+
+;; The driver, unoptimized and -O: every record matches the oracle, and the
+;; two outputs are byte-identical.
+driverRuns workspace: Suite::Workspace corpus: Corpus expected: Expected -> Result[i32] [
+  outputs := List empty: Octets.
+  #( false, true ) forEach: [ :optimized |
+    program := try Suite::build workspace: workspace flags: (modeFlags optimized: optimized) out: "real-driver" timeout: 10min.
+    run := try replay workspace: workspace program: program inputs: "real.bin" out: "real-driver.out".
+    ((run code) = 0) ifFalse: [
+      ret Fail { err: (Suite::problem why: ("the driver failed: " append: (run said))) }.
+    ].
+    result := try compare corpus: corpus expected: expected raw: (run raw).
+    failures := (result failures).
+    i := 0.
+    [ (i < (failures count)) & (i < 40) ] whileTrue: [
+      report text: ("FAIL " append: (failures at: i)).
+      i := i + 1.
+    ].
+    (failures isEmpty) ifFalse: [
+      ret Fail { err: (Suite::problem why: ((((Text from: (failures count)) append: " of ") append: (Text from: (result count)))
+        append: " corpus records differ from the oracle")) }.
+    ].
+    outputs := outputs push: (run raw).
+    report text: (((("Driver matched the oracle on all " append: (Text from: (result count))) append: " records ")
+      append: (modeName optimized: optimized))).
+  ].
+  try Suite::require that: ((outputs at: 0) = (outputs at: 1)) else: "Optimized and unoptimized driver outputs differ".
+  report text: "Optimized and unoptimized driver outputs are byte-identical".
+  ret Ok { v: 0 }.
+].
+
+;; The corpus as the record file `real.bin` in the driver's workspace.
+writeCorpus workspace: Suite::Workspace corpus: Corpus -> Result[i32] [
+  try Suite::writeOctets workspace: workspace relative: "real.bin" content: (encodeInputs corpus: corpus).
+  report text: (((((("Corpus (seed " append: (Text from: (theSeed unit: 0))) append: "): ")
+    append: (Text from: ((corpus texts) count))) append: " parse, ") append: (Text from: ((corpus format) count)))
+    append: ((" format and " append: (Text from: ((corpus fixed) count))) append: " fixed records")).
+  ret Ok { v: 0 }.
+].
+
+;; check.py's check(): graphs, corpus, then the clients with a compiler.
+inside free: Suite::Workspace driver: Suite::Workspace managed: Suite::Workspace -> Result[Text] [
+  try freeGraph workspace: free.
+  try driverGraph workspace: driver.
+  try capture workspace: managed.
+  generated := try corpus seed: (theSeed unit: 0).
+  try writeCorpus workspace: driver corpus: generated.
+  (free compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: "passed, without a compiler" } ].
+  #( false, true ) forEach: [ :optimized |
+    flags := #( "--heap", "none" ).
+    (modeFlags optimized: optimized) forEach: [ :f | flags := flags push: f ].
+    try Suite::buildAndRun workspace: free flags: flags out: "real-free" building: 10min running: 10min.
+    report text: ("Heap-free Text.Real client passed " append: (modeName optimized: optimized)).
+  ].
+  expected := try expectedOutputs corpus: generated.
+  try driverRuns workspace: driver corpus: generated expected: expected.
+  #( false, true ) forEach: [ :optimized |
+    try Suite::buildAndRun workspace: managed flags: (modeFlags optimized: optimized) out: "real-managed"
+      building: 10min running: 10min.
+    report text: ("Managed ParseReal/FromReal client passed " append: (modeName optimized: optimized)).
+  ].
+  line := try trap workspace: managed.
+  report text: line.
+  ret Ok { v: "Native Text.Real assertions passed" }.
+].
+
+;; --- mutate.py -----------------------------------------------------------------------
+
+struct Mutant { name: Text, from: Text, to: Text }.
+
+mutants unit: i32 -> List[Mutant] [
+  out := List empty: Mutant.
+  out := out push: Mutant { name: "parse ties away",
+    from: "IF (c > 0) OR (c = 0) & ODD(q) THEN INC(q) END;\n  IF q = 2 * Two52",
+    to: "IF c >= 0 THEN INC(q) END;\n  IF q = 2 * Two52" }.
+  out := out push: Mutant { name: "kept 767", from: "Kept = 768;", to: "Kept = 767;" }.
+  out := out push: Mutant { name: "sticky ignored", from: "IF s.sticky THEN", to: "IF FALSE THEN" }.
+  out := out push: Mutant { name: "shortest exclusive", from: "low := (c < 0) OR even & (c = 0);", to: "low := (c < 0);" }.
+  out := out push: Mutant { name: "shortest nearest tie",
+    from: "      IF (c > 0) OR (c = 0) & ODD(q) THEN INC(q) END;\n      done := TRUE",
+    to: "      IF c > 0 THEN INC(q) END;\n      done := TRUE" }.
+  out := out push: Mutant { name: "fixed ties away", from: "(LowBits(a, -e - 1) OR Bit(a, -e))", to: "TRUE" }.
+  out := out push: Mutant { name: "overflow 972", from: "IF shift > 971 THEN", to: "IF shift > 972 THEN" }.
+  out := out push: Mutant { name: "limbs 113", from: "Limbs = 118;", to: "Limbs = 113;" }.
+  out := out push: Mutant { name: "layout 17", from: "IF (x >= 0) & (x < 16) THEN", to: "IF (x >= 0) & (x < 17) THEN" }.
+  out := out push: Mutant { name: "early zero -324", from: "ELSIF x >= -323 THEN", to: "ELSIF x >= -322 THEN" }.
+  ret out.
+].
+
+;; --- entries ------------------------------------------------------------------------------
+
+export models stdlib: Path -> Result[Text] [
+  try fixtures unit: 0.
+  ret Ok { v: "passed" }.
+].
+
+export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
+  try fixtures unit: 0.
+  free := try Suite::open stdlib: stdlib suite: "real" scratch: scratch gritpack: gritpack compiler: compiler.
+  driver := (Suite::open stdlib: stdlib suite: "real/driver" scratch: scratch gritpack: gritpack compiler: compiler)
+    ifOk: [ :w | w ] ifFail: [ :e | ret Suite::close workspace: free outcome: Fail { err: e } ].
+  managed := (Suite::open stdlib: stdlib suite: "real/managed" scratch: scratch gritpack: gritpack compiler: compiler)
+    ifOk: [ :w | w ]
+    ifFail: [ :e | ret Suite::close workspace: free outcome: (Suite::close workspace: driver outcome: Fail { err: e }) ].
+  outcome := inside free: free driver: driver managed: managed.
+  ret Suite::close workspace: free
+    outcome: (Suite::close workspace: driver outcome: (Suite::close workspace: managed outcome: outcome)).
+].
+
+;; mutate.py (manual; not run by check.py or by Bosun's tasks): every mutant
+;; of src/Text/Real.ob must fail the driver corpus; a corpus that lets one
+;; survive is too weak. Each mutant's passage must occur exactly once, as
+;; mutate.py asserts before it builds. Like mutate.py it builds and runs the
+;; driver with the given compiler, once per mutant, so run it where native
+;; work may run (under the native lock).
+export mutate stdlib: Path scratch: Path gritpack: Path compiler: Path -> Result[Text] [
+  source := try Suite::readText root: stdlib relative: "src/Text/Real.ob".
+  (mutants unit: 0) forEach: [ :m |
+    try Suite::require that: ((source occurrencesOf: (m from)) = 1) else: (m name).
+  ].
+  report text: (("All " append: (Text from: ((mutants unit: 0) count))) append: " mutant passages occur exactly once in src/Text/Real.ob").
+  generated := try corpus seed: (theSeed unit: 0).
+  expected := try expectedOutputs corpus: generated.
+  w := try Suite::open stdlib: stdlib suite: "real/driver" scratch: scratch gritpack: gritpack compiler: Some { v: compiler }.
+  ret Suite::close workspace: w outcome: (killAll workspace: w corpus: generated expected: expected).
+].
+
+killAll workspace: Suite::Workspace corpus: Corpus expected: Expected -> Result[Text] [
+  try capture workspace: workspace.
+  try writeCorpus workspace: workspace corpus: corpus.
+  real := (Suite::stdlibName workspace: workspace) append: "/src/Text/Real.ob".
+  original := try Suite::readText root: (workspace root) relative: real.
+  survivors := 0.
+  (mutants unit: 0) forEach: [ :m |
+    changed := try original replaceOnce: (m from) with: (m to).
+    try Suite::write workspace: workspace relative: real content: changed.
+    program := try Suite::build workspace: workspace flags: (List empty: Text) out: "d" timeout: 10min.
+    run := try replay workspace: workspace program: program inputs: "real.bin" out: "d.out".
+    ((run code) = 0)
+      ifTrue: [
+        result := try compare corpus: corpus expected: expected raw: (run raw).
+        failures := (result failures).
+        (failures isEmpty) ifTrue: [ survivors := survivors + 1 ].
+        verdict := (failures isEmpty) ifTrue: [ "SURVIVED" ] ifFalse: [ "killed" ].
+        report text: (((((((m name) append: ": ") append: verdict) append: " (") append: (Text from: (failures count)))
+          append: " of ") append: ((Text from: (result count)) append: " records differ)")).
+        i := 0.
+        [ (i < (failures count)) & (i < 2) ] whileTrue: [
+          report text: ("    " append: (head text: (failures at: i) n: 150)).
+          i := i + 1.
+        ].
+      ]
+      ifFalse: [ report text: ((((m name) append: ": killed (exit ") append: (Text from: (run code))) append: ")") ].
+  ].
+  try Suite::require that: (survivors = 0) else: ((Text from: survivors) append: " mutants survived the corpus").
+  ret Ok { v: "every mutant was killed" }.
+].

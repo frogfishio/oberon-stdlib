@@ -1,0 +1,116 @@
+MODULE Main;
+IMPORT IP := Net.IP;
+
+PROCEDURE Address(input, expected: STRING; family: INTEGER);
+VAR a, b: IP.Address;
+BEGIN
+  ASSERT(IP.Parse(input, a)); ASSERT(IP.Family(a) = family);
+  ASSERT(IP.Format(a) = expected);
+  ASSERT(IP.Parse(IP.Format(a), b)); ASSERT(IP.Equal(a, b))
+END Address;
+
+PROCEDURE Bad(input: STRING);
+VAR a, before: IP.Address;
+BEGIN
+  ASSERT(IP.Parse("2001:db8::42", a)); before := a;
+  ASSERT(~IP.Parse(input, a)); ASSERT(IP.Equal(a, before))
+END Bad;
+
+PROCEDURE Addresses;
+VAR a, b: IP.Address;
+BEGIN
+  Address("0.0.0.0", "0.0.0.0", IP.IPv4);
+  Address("127.0.0.1", "127.0.0.1", IP.IPv4);
+  Address("255.255.255.255", "255.255.255.255", IP.IPv4);
+  Address("::", "::", IP.IPv6); Address("::1", "::1", IP.IPv6);
+  Address("2001:0DB8:0:0:1:0:0:1", "2001:db8::1:0:0:1", IP.IPv6);
+  Address("2001::A:0:0:0:F", "2001:0:0:a::f", IP.IPv6);
+  Address("1:2:3:4:5:6:7::", "1:2:3:4:5:6:7:0", IP.IPv6);
+  Address("1:2:3:4:5:6:0:0", "1:2:3:4:5:6::", IP.IPv6);
+  Address("::FFFF:C000:0201", "::ffff:192.0.2.1", IP.IPv6);
+  Address("::ffff:0.0.0.0", "::ffff:0.0.0.0", IP.IPv6);
+  Address("::192.0.2.1", "::c000:201", IP.IPv6);
+  Address("ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255",
+          "ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", IP.IPv6);
+  ASSERT(IP.Parse("::ffff:192.0.2.1", a)); ASSERT(IP.Parse("192.0.2.1", b));
+  ASSERT(~IP.Equal(a, b));
+  Bad(""); Bad("localhost"); Bad("1"); Bad("1.2.3"); Bad("1.2.3.4.5");
+  Bad(".1.2.3"); Bad("1..2.3"); Bad("1.2.3."); Bad("1.2.3.4.");
+  Bad("256.0.0.1"); Bad("01.2.3.4"); Bad("+1.2.3.4"); Bad("1.2.-3.4");
+  Bad("0xff.0.0.1"); Bad(" 1.2.3.4"); Bad("1.2.3.4 "); Bad("1.2.3.４");
+  Bad("1.2.3.4\u{0}"); Bad("127.0.0.1:80"); Bad("[::1]"); Bad("fe80::1%eth0");
+  Bad(":"); Bad(":::"); Bad(":::1"); Bad("1:::"); Bad("1::2::3"); Bad("::::");
+  Bad("1:2:3:4:5:6:7"); Bad("1:2:3:4:5:6:7:8:9"); Bad("1:2:3:4:5:6:7:8::");
+  Bad("::1:2:3:4:5:6:7:8"); Bad("1:2:3:4:5:6:7:8:"); Bad(":1:2:3:4:5:6:7:8");
+  Bad("00000::"); Bad("1::g"); Bad("1::+a"); Bad("::ffff:1.2.3.256");
+  Bad("::ffff:1.02.3.4"); Bad("::1.2.3.4:5"); Bad("1.2.3.4::");
+  Bad("1:2:3:4:5:6:7:1.2.3.4"); Bad("1:2:3:4:5:1.2.3.4")
+END Addresses;
+
+PROCEDURE BadEndpoint(s: STRING);
+VAR e: IP.Endpoint;
+BEGIN
+  ASSERT(IP.ParseEndpoint("[::1]:443", e)); ASSERT(~IP.ParseEndpoint(s, e));
+  ASSERT(IP.FormatEndpoint(e) = "[::1]:443")
+END BadEndpoint;
+
+PROCEDURE Endpoints;
+VAR a: IP.Address; e: IP.Endpoint;
+BEGIN
+  ASSERT(IP.ParseEndpoint("127.0.0.1:0", e)); ASSERT(IP.Port(e) = 0);
+  ASSERT(IP.FormatEndpoint(e) = "127.0.0.1:0");
+  ASSERT(IP.ParseEndpoint("[2001:0DB8::1]:65535", e)); ASSERT(IP.Port(e) = 65535);
+  IP.EndpointAddress(e, a); ASSERT(IP.Format(a) = "2001:db8::1");
+  ASSERT(IP.FormatEndpoint(e) = "[2001:db8::1]:65535");
+  ASSERT(~IP.MakeEndpoint(a, -1, e)); ASSERT(~IP.MakeEndpoint(a, 65536, e));
+  ASSERT(IP.Port(e) = 65535); ASSERT(IP.MakeEndpoint(a, 80, e));
+  ASSERT(IP.FormatEndpoint(e) = "[2001:db8::1]:80");
+  ASSERT(IP.ParseEndpoint("[::ffff:192.0.2.1]:42", e));
+  ASSERT(IP.FormatEndpoint(e) = "[::ffff:192.0.2.1]:42");
+  ASSERT(IP.ParseEndpoint("[ffff:ffff:ffff:ffff:ffff:ffff:255.255.255.255]:65535", e));
+  ASSERT(IP.FormatEndpoint(e) = "[ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff]:65535");
+  BadEndpoint(""); BadEndpoint("::1:80"); BadEndpoint("[::1]"); BadEndpoint("[]:1");
+  BadEndpoint("[::1:80"); BadEndpoint("[::1]x:80"); BadEndpoint("[::1]:65536");
+  BadEndpoint("1.2.3.4:"); BadEndpoint("1.2.3.4:01"); BadEndpoint("1.2.3.4:+1");
+  BadEndpoint("[1.2.3.4]:80"); BadEndpoint("a:80"); BadEndpoint("1.2.3.4:1:2");
+  BadEndpoint("[::1]:-1"); BadEndpoint("1.2.3.4:9999999999999999999999")
+END Endpoints;
+
+PROCEDURE BadPrefix(s: STRING);
+VAR p: IP.Prefix;
+BEGIN
+  ASSERT(IP.ParsePrefix("192.0.2.4/24", p)); ASSERT(~IP.ParsePrefix(s, p));
+  ASSERT(IP.FormatPrefix(p) = "192.0.2.0/24")
+END BadPrefix;
+
+PROCEDURE Prefixes;
+VAR p: IP.Prefix; a: IP.Address;
+BEGIN
+  ASSERT(IP.ParsePrefix("192.0.2.255/25", p)); ASSERT(IP.PrefixLength(p) = 25);
+  IP.Network(p, a); ASSERT(IP.Format(a) = "192.0.2.128");
+  ASSERT(IP.Contains(p, a)); ASSERT(IP.Parse("192.0.2.127", a)); ASSERT(~IP.Contains(p, a));
+  ASSERT(IP.ParsePrefix("::ffff:192.0.2.4/120", p));
+  ASSERT(IP.FormatPrefix(p) = "::ffff:192.0.2.0/120"); ASSERT(~IP.Contains(p, a));
+  ASSERT(IP.ParsePrefix("::/0", p)); ASSERT(~IP.Contains(p, a));
+  ASSERT(~IP.PrefixOf(a, 33, p)); ASSERT(~IP.PrefixOf(a, -1, p));
+  ASSERT(IP.FormatPrefix(p) = "::/0");
+  ASSERT(IP.ParsePrefix("0.0.0.0/0", p)); ASSERT(IP.Parse("::", a)); ASSERT(~IP.Contains(p, a));
+  BadPrefix(""); BadPrefix("1.2.3.4"); BadPrefix("1.2.3.4/33"); BadPrefix("::/129");
+  BadPrefix("/24"); BadPrefix("::/"); BadPrefix("::/01"); BadPrefix("::/-1");
+  BadPrefix("::/0/1"); BadPrefix("[::1]/128"); BadPrefix("1.2.3.4/255.255.255.0")
+END Prefixes;
+
+PROCEDURE Ports;
+VAR a, b: IP.Address; e, copy: IP.Endpoint; i: INTEGER;
+BEGIN
+  ASSERT(IP.Parse("::1", a));
+  FOR i := 0 TO 65535 DO
+    ASSERT(IP.MakeEndpoint(a, i, e));
+    ASSERT(IP.ParseEndpoint(IP.FormatEndpoint(e), copy));
+    ASSERT(IP.Port(copy) = i); IP.EndpointAddress(copy, b); ASSERT(IP.Equal(a, b))
+  END
+END Ports;
+
+PROCEDURE main*(): INTEGER;
+BEGIN Addresses; Endpoints; Prefixes; Ports; RETURN 0 END main;
+END Main.

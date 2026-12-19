@@ -1,0 +1,150 @@
+MODULE Main;
+IMPORT P := Process.Children, Time, Host, C := Host.Console, Process;
+
+VAR child, old, other: P.Child; result: P.Outcome;
+    args: ARRAY 11 OF STRING; env: ARRAY 4 OF STRING; setup: P.Setup;
+
+(* The harness inspects the Linux process at each barrier, then releases it. *)
+PROCEDURE Mark(tag: BYTE);
+VAR b: ARRAY 1 OF BYTE; n: INTEGER;
+BEGIN
+  b[0] := tag; ASSERT(C.WriteSome(1,b,0,1,n) = 0); ASSERT(n = 1)
+END Mark;
+
+PROCEDURE Pause(tag: BYTE);
+VAR b: ARRAY 1 OF BYTE; n: INTEGER;
+BEGIN
+  Mark(tag); ASSERT(C.ReadSome(b,0,1,n) = 0); ASSERT(n = 1)
+END Pause;
+
+PROCEDURE Helper(mode: STRING): INTEGER;
+VAR i, n, value: INTEGER; b: ARRAY 4096 OF BYTE; s: STRING;
+BEGIN
+  IF mode = "exit" THEN
+    s := Host.Arg(2);
+    FOR i := 0 TO LEN(s)-1 DO value := value*10 + ORD(s[i])-48 END
+  ELSIF mode = "inspect" THEN
+    ASSERT(Process.ProgramName(s) = Process.Ok); ASSERT(s = "child");
+    Pause(73)
+  ELSIF mode = "block" THEN
+    ASSERT(C.ReadSome(b,0,1,n) = 1)
+  ELSIF mode = "flood" THEN
+    FOR i := 1 TO 256 DO
+      ASSERT(C.WriteSome(1,b,0,4096,n) = 0); ASSERT(n = 4096)
+    END;
+    ASSERT(C.WriteSome(2,b,0,1,n) = 0)
+  ELSE ASSERT(FALSE)
+  END
+RETURN value END Helper;
+
+PROCEDURE Expect(kind, code: INTEGER);
+BEGIN
+  ASSERT(P.Kind(result) = kind); ASSERT(P.Code(result) = code);
+  ASSERT(P.Succeeded(result) = ((kind = P.Exited) & (code = 0)))
+END Expect;
+
+PROCEDURE Retired(VAR c: P.Child);
+BEGIN
+  ASSERT(~P.Active(c)); ASSERT(P.Wait(c,0,result) = P.Inactive);
+  ASSERT(P.Kill(c) = P.Inactive); ASSERT(P.Terminate(c) = P.Inactive)
+END Retired;
+
+PROCEDURE ExitCase(s: STRING; code: INTEGER);
+BEGIN
+  args[0] := "exit"; args[1] := s;
+  ASSERT(P.Start(child,"child",args,2) = P.Ok); ASSERT(P.Active(child));
+  old := child;
+  ASSERT(P.Wait(child,Time.MaxWaitMillis,result) = P.Ok);
+  Retired(child); Retired(old); Expect(P.Exited,code)
+END ExitCase;
+
+PROCEDURE Reject(program: STRING; count, variables, why: INTEGER);
+BEGIN
+  ASSERT(P.StartWith(child,program,args,count,env,variables,setup) = why);
+  ASSERT(~P.Active(child)); Expect(P.Exited,42)
+END Reject;
+
+PROCEDURE Failures;
+VAR i: INTEGER; large: STRING;
+BEGIN
+  Pause(65);
+  Reject("child",-1,0,P.Invalid); Reject("child",12,0,P.Invalid);
+  Reject("child",0,-1,P.Invalid); Reject("child",0,5,P.Invalid);
+  Reject("",0,0,P.Invalid); Reject("bad\0path",0,0,P.Invalid);
+  args[0] := "x\0"; Reject("child",1,0,P.Invalid);
+  env[0] := "=x"; Reject("child",0,1,P.Invalid);
+  env[0] := "A"; Reject("child",0,1,P.Invalid);
+  env[0] := "A=1"; env[1] := "A=2"; Reject("child",0,2,P.Invalid);
+  env[0] := "B\0=x"; Reject("child",0,1,P.Invalid);
+  env[0] := "B=x\0"; Reject("child",0,1,P.Invalid);
+  setup.input := -1; Reject("child",0,0,P.Invalid); setup.input := P.Inherit;
+  setup.output := 2; Reject("child",0,0,P.Invalid); setup.output := P.Inherit;
+  setup.error := 2; Reject("child",0,0,P.Invalid); setup.error := P.Inherit;
+  Reject("absent/tool",0,0,P.Missing); Reject("/",0,0,P.Denied);
+  Reject("denied",0,0,P.Denied); Reject("bad",0,0,P.Unexecutable);
+  large := "x";
+  FOR i := 1 TO 17 DO large := large + large END;
+  args[0] := large+"x"; Reject("child",1,0,P.TooLarge);
+  Pause(70)
+END Failures;
+
+PROCEDURE Vectors;
+BEGIN
+  args[0] := "inspect"; args[1] := ""; args[2] := " "; args[3] := "café 🙂";
+  args[4] := "--"; args[5] := "-x"; args[6] := "a b"; args[7] := "$HOME";
+  args[8] := "*"; args[9] := "'q'"; args[10] := "ignore\0";
+  ASSERT(P.Start(child,"child",args,10) = P.Ok);
+  ASSERT(P.Wait(child,15000,result) = P.Ok); Expect(P.Exited,0);
+  env[0] := "A=1"; env[1] := "B=x=y"; env[2] := "C="; env[3] := "bad\0";
+  ASSERT(P.StartWith(child,"child",args,10,env,3,setup) = P.Ok);
+  ASSERT(P.Wait(child,15000,result) = P.Ok); Expect(P.Exited,0);
+  setup.input := P.Discard; args[0] := "block";
+  ASSERT(P.StartWith(child,"child",args,1,env,0,setup) = P.Ok);
+  ASSERT(P.Wait(child,5000,result) = P.Ok); Expect(P.Exited,0);
+  args[0] := "flood"; setup.output := P.Discard; setup.error := P.Discard;
+  ASSERT(P.StartWith(child,"child",args,1,env,0,setup) = P.Ok);
+  ASSERT(P.Wait(child,5000,result) = P.Ok); Expect(P.Exited,0)
+END Vectors;
+
+PROCEDURE Stop;
+VAR clock: Time.Clock; start: Time.Instant; elapsed: Time.Duration;
+BEGIN
+  ExitCase("42",42);
+  args[0] := "block"; ASSERT(P.Start(child,"child",args,1) = P.Ok);
+  Retired(old); old := child;
+  ASSERT(P.Start(child,"child",args,1) = P.Busy);
+  ASSERT(P.Wait(child,-1,result) = P.Invalid);
+  ASSERT(P.Wait(child,2147483648,result) = P.Invalid);
+  ASSERT(P.Wait(child,0,result) = P.Pending);
+  Time.Now(clock,start); ASSERT(P.Wait(child,50,result) = P.Pending);
+  ASSERT(Time.Since(clock,start,elapsed)); ASSERT(Time.InMilliseconds(elapsed) >= 50);
+  ASSERT(P.Active(old)); Expect(P.Exited,42);
+  ASSERT(P.Kill(old) = P.Ok); ASSERT(P.Active(child));
+  ASSERT(P.Wait(old,5000,result) = P.Ok); Retired(child); Expect(P.Signalled,9);
+  ASSERT(P.Start(child,"child",args,1) = P.Ok); Retired(old);
+  args[0] := "exit"; args[1] := "7";
+  ASSERT(P.Start(other,"child",args,2) = P.Ok);
+  ASSERT(P.Terminate(child) = P.Ok); ASSERT(P.Active(child));
+  ASSERT(P.Wait(child,5000,result) = P.Ok); Expect(P.Signalled,15);
+  ASSERT(P.Active(other)); Pause(90);
+  ASSERT(P.Kill(other) = P.Ok);
+  ASSERT(P.Wait(other,5000,result) = P.Ok); Expect(P.Exited,7)
+END Stop;
+
+PROCEDURE main*(): INTEGER;
+VAR mode: STRING; value: INTEGER;
+BEGIN
+  mode := Host.Arg(1);
+  IF mode = "parent" THEN
+    Retired(child); Expect(P.None,-1);
+    ExitCase("0",0); ExitCase("1",1); ExitCase("2",2); ExitCase("255",255);
+    ExitCase("256",0); ExitCase("42",42);
+    Failures; Vectors; Stop; Pause(68)
+  ELSIF mode = "ignored" THEN
+    args[0] := "exit"; args[1] := "0";
+    ASSERT(P.Start(child,"child",args,2) = P.Ok);
+    ASSERT(P.Wait(child,5000,result) = P.Ok); Expect(P.Unknown,-1); Pause(68)
+  ELSE value := Helper(mode)
+  END
+RETURN value END main;
+END Main.

@@ -1,0 +1,45 @@
+MODULE Main;
+IMPORT S := Scripted, Text;
+
+PROCEDURE Pause(VAR r: S.Reader; VAR value: STRING; number, calls: INTEGER);
+VAR saved: STRING;
+BEGIN
+  saved := value;
+  ASSERT(~S.NextText(r, value));
+  ASSERT((S.Status(r) = S.WouldBlock) & (S.ReadStatus(r) = S.WouldBlock));
+  ASSERT((S.Number(r) = number) & (S.ErrorAt(r) = -1) & (S.Calls(r) = calls));
+  ASSERT(value = saved)
+END Pause;
+
+PROCEDURE Interruptions;
+VAR r: S.Reader; value: STRING; reason, i: INTEGER;
+BEGIN
+  value := "keep";
+  S.Init(r, Text.Encode("a\r\nb\n")); S.Schedule(r, 2, 1, 0);
+  Pause(r, value, 0, 2);
+  ASSERT(S.NextText(r, value) & (value = "a") & (S.Calls(r) = 3));
+  ASSERT(S.NextText(r, value) & (value = "b") & (S.Calls(r) = 3));
+  ASSERT(~S.NextText(r, value) & (S.Status(r) = S.End) & (S.Calls(r) = 4));
+  S.Init(r, Text.Encode("é\n")); S.Schedule(r, 1, 2, 0);
+  Pause(r, value, 0, 2); Pause(r, value, 0, 3);
+  ASSERT(S.NextText(r, value) & (value = "é") & (S.Number(r) = 1));
+  ASSERT(~S.NextText(r, value) & (S.Status(r) = S.End));
+  S.Init(r, RepeatBytes("x", 4097) + Text.Encode("x\nok\n")); S.Schedule(r, 4097, 1, 0);
+  ASSERT(~S.NextText(r, value) & (S.Status(r) = S.TooLong) & (S.ErrorAt(r) = 4096));
+  Pause(r, value, 1, 34);
+  ASSERT(S.NextText(r, value) & (value = "ok") & (S.Number(r) = 2));
+  FOR reason := S.Failed TO S.NoProgress DO
+    S.Init(r, Text.Encode("ok\npartial")); S.Schedule(r, 0, 0, reason);
+    ASSERT(S.NextText(r, value) & (value = "ok"));
+    FOR i := 1 TO 2 DO
+      ASSERT(~S.NextText(r, value) & (S.Status(r) = S.ReadError));
+      ASSERT((S.ReadStatus(r) = reason) & (S.Calls(r) = 2) & (S.Number(r) = 1));
+      ASSERT((S.ErrorAt(r) = -1) & (value = "ok"))
+    END
+  END;
+  S.Init(r, Text.Encode("a\nb\n")); S.Schedule(r, 0, 0, S.Failed);
+  ASSERT(S.NextText(r, value) & (value = "a"));
+  ASSERT(S.NextText(r, value) & (value = "b") & (S.Calls(r) = 1));
+  ASSERT(~S.NextText(r, value) & (S.ReadStatus(r) = S.Failed) & (S.Number(r) = 2))
+END Interruptions;
+END Main.

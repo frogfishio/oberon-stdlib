@@ -1,0 +1,78 @@
+# Standard library · 1.0.0-rc.3
+
+The [1.0 completion plan](STDLIB-1.0.md) records the proposed release scope, decisions and acceptance gates. This file tracks the next implementation tasks.
+
+## Publication prerequisites
+
+- [ ] Resolve B1–B7, or document a release-scope deferral.
+- [ ] Resolve Host.Children and implement and run the Process.Children client, or document a release-scope deferral.
+- [ ] Complete [public delivery](STDLIB-1.0.md#10-release-evidence) after the release-scope decisions. Check the published digest and replay installation and restore.
+
+## Implemented foundations
+
+- [x] Recover from explicit NEW refusal in Arena, Path, IO.Files, IO.Files.Lines and IO.Directories. See the [regression suite](tests/new-refusal/check.capt).
+
+- [x] Add bounded [IO.Files.Copy](docs/IO.md#iofiles) with separate source and destination reports, atomic replacement and discard on overflow.
+
+- [x] Add Binary.ReadU16LE, TakeU16LE and WriteU16LE, then the U32LE family. Test every short prefix, exact-end and unaligned access, stale tails and atomic refusal.
+- [x] Add the U64BE and U64LE families using native UINT64. Verify all-ones and the little-endian generation field against independent vectors.
+- [x] Complete all signed widths, single-byte fields and strict unsigned and ZigZag varints. See the [acceptance matrix](../oberon-ecosystem/specifications/BINARY-TESTS.md).
+- [x] Extend integer parsing and formatting to UINT64 and explicit bases. Follow the [integer conversion plan](STDLIB-1.0.md#2-integer-conversions).
+  Text covers both integer domains. The host-free suite exercises both with the compiler-provided RC pair. Retain the bounded Text.Unsigned API for byte fields.
+- [x] Add [IO.Relay](../oberon-ecosystem/specifications/IO-RELAY.md) for bounded Copy, CopyN and Discard. The relay-tcp example drives the same pump across all three jobs.
+- [x] Run the negative compile probes of [proposal 0004](../oberon-ecosystem/proposals/0004-io-providers.md) case E: an omitted ReadSome, a wrong mode, a same-layout distinct state and a stored borrowed array.
+
+Use the [historical review](../oberon-ecosystem/STDLIB-REVIEW-2026-12-18.md) for evidence and the [module guide](README.md) for the current API. Checked items have review or regression evidence. Preserve existing calls. Use compiler-provided modules for checked host operations.
+
+## P0 · safe binary input
+
+- [x] Add `src/Binary/TakeU32BE.ob` alongside TakeU16BE. Expose the same status constants and parameter order.
+
+```oberon
+PROCEDURE TakeU32BE*(src: ARRAY OF BYTE; VAR remaining: Bytes.Range;
+                     VAR value: INTEGER): INTEGER;
+```
+
+- [x] Validate the range before testing availability, using subtraction to avoid overflowing start + count. InvalidRange leaves both outputs unchanged. For valid counts 0 through 3 return NeedMore. Otherwise decode unsigned big-endian into INTEGER, advance start by four, subtract four from count and return Ready. No allocation.
+- [x] In tests/ranges use a nonzero start and prefill the entire unused tail with FF. Retry each short prefix with the same cursor and value 42. Test exact end, one extra sentinel, invalid negative and maximum INTEGER bounds, and two consecutive fields. FF FF FF FF yields 4294967295.
+- [x] Test ReadU32BE and WriteU32BE independently against 01 02 03 04 → 16909060. Reject writes of -1 and 4294967296. Check short destinations, canaries and unchanged cursors. Extend the frames client with a split length and body. Enforce the application limit before reserving space.
+
+## P0 · move between scratch and retained values
+
+- [x] Implement [BYTES interop](../oberon-ecosystem/specifications/BYTES-INTEROP.md) in Bytes.Managed. Freeze(src, used, value) delegates to FreezeRange(src, used, part, value). CopyFrom(value, part, dst, dstStart) performs an exact copy. Require part to fit the live prefix even when capacity is larger. Document which calls allocate.
+- [x] Test empty end slices, embedded zero and FF, a shorter second read, mutation after snapshot, invalid used and a destination short by one. Preserve the old value or entire destination on refusal. Keep raw BYTES independent of UTF-8 validation. If the compiler cannot construct the bounded snapshot, submit a minimal reproducer before accepting a fallback.
+- [x] Migrate IO.Files.ReadAll, Replace and IO.Memory.Lines to Bytes.Managed.
+- [x] Compare output and allocation counts on one-byte reads, 4095/4096/4097 bytes, limit and limit + 1. Inject read, write, close and rename failures. Keep the first failure and cleanup detail, remove temporary files and verify destination visibility.
+  File conformance covers failure and the limit boundary. Both RC1 builds measured identical ReadAll allocation counts at one-byte and 512-byte caps, including 4,095, 4,096 and 4,097 bytes.
+- [x] Compare Text.Encode, Text.Replace and Text.Builder against the same encoded-size boundary. Use reduced limits to force expansion with four-byte scalars. Check the last fitting append, refusal of the next scalar, retained snapshots and invalid UTF-8 at every split.
+  Reduced-limit tests and the shared text boundary audit check the last fitting value, atomic refusal, scratch reuse and retained results.
+
+## P1 · make the common path obvious
+
+- [x] Compile three short clients from documentation. Read a bounded settings file and report byte offsets, stream arbitrary-length input with a bounded IO.Lines scanner, and drain an IO.Buffered ring to TCP across wrap and would-block. Show a complete cleanup path and what survives the next read.
+- [x] Publish per-operation contracts for byte vs scalar offsets, borrowed vs retained data, exact vs partial consumption and output state on failure. Cover a zero-size request, no progress, EOF after a prefix and a provider returning an impossible count. Never retry an accepted prefix.
+  [Guides](README.md#modules) document units, ownership, progress and failure outputs. [Runnable clients](docs/Examples.md) complement the call fragments.
+- [x] Audit Arena.Release, IO.Files.Close and IO.Files.Lines.Close with copied handles and slot reuse. Force slot reuse and epoch change. A stale copy must never operate on the replacement. Measure oldest and newest handle lookup and bounded live memory under repeated open and close. Include page rounding and state overhead in examples.
+  Stale identity tests passed. The handle grid measures the oldest and newest open handles independently. RC2 indexes file and line-reader identities by successive bits. Newest lookups cost more. Oldest lookups avoid a linear scan.
+- [x] Install and restore portable and checked OS clients from empty projects. The compiler provides Host and SYSTEM. Consumers need one package. Keep typed socket registration available to AsyncIO.
+- [x] Verify real Net.UDP on Linux, including zero-length datagrams, truncation and would-block. See [native evidence](../oberon-ecosystem/specifications/NET-UDP.md#native-evidence).
+
+## Optional follow-ups
+
+- [ ] Faithful Atan2 that carries the residual of y/x. The current bound is under 2 ulp. See [elementary functions](../oberon-ecosystem/specifications/MATH.md#elementary-functions).
+- [ ] Ask the compiler for a Math.Sqrt intrinsic and a REAL to INTEGER bit view. Both would change speed only, not results.
+- [ ] Exact-result fast path for Text.Real parsing. Admit it only with bit-identical corpus results and a benchmark. See [Text.Real](../oberon-ecosystem/specifications/CONVERSIONS-REAL.md).
+
+## P2 · release discipline
+
+- [x] Check the [module guide](README.md#modules) against all exports, compare published headers and run the unchanged 0.1.0 client.
+- [x] **1.0 requirement:** worst-case linear substring search in Bytes, Text and Text.Strings (see [STDLIB-1.0 §10](STDLIB-1.0.md#10-release-evidence)).
+- [x] **1.0 requirement (C10):** a runnable `--heap none` client for every module advertised as heap-free. See the [module inventory](README.md#heap-free-modules) and [native checks](../oberon-ecosystem/TESTING.md#heap-free-coverage-c10).
+- [x] Benchmark large repeated-prefix misses in Bytes and Text, short-read allocation and file lookup before changing algorithms. Record compiler hash, heap mode, peak memory, sizes and median timings. Require the same answers on both builds.
+- [x] Run [native checks](../oberon-ecosystem/TESTING.md) and reference applications on both builds. Only process remains pending on Host.Children.
+
+## Residiuum · P10
+
+- [x] [Net.TCP.SetNoDelay and ListenShared](../oberon-ecosystem/specifications/NET-TCP-TESTS.md#listener-groups-and-socket-options). Test pending, connected, closed and stale handles, refusal, peer reset and worker loss under both status profiles.
+
+See the [dependency gates](../oberon-ecosystem/specifications/RESIDIUUM.md).

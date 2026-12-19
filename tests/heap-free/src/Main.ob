@@ -1,0 +1,49 @@
+MODULE Main;
+IMPORT Binary, Bits, U64 := Bits.U64, Buf, Bytes,
+       IO, Ring := IO.Buffered, Fmt := IO.Fmt, Lines := IO.Lines,
+       Memory := IO.Memory, Relay := IO.Relay, Transfer := IO.Transfer, Math, Status := Net.Status,
+       Random, ASCII := Text.ASCII, Format := Text.Format, Parse := Text.Parse,
+       RealText := Text.Real, Strings := Text.Strings, UTF8 := Text.UTF8,
+       Unsigned := Text.Unsigned;
+
+PROCEDURE main*(): INTEGER;
+VAR word, pos, value, at: INTEGER; rng: Random.State;
+    data: ARRAY 32 OF BYTE; pair, scratch: ARRAY 2 OF BYTE; chars: ARRAY 4 OF CHAR;
+    ring: Ring.Buffer; part: Bytes.Range; t: Transfer.State; relay: Relay.State;
+    scan: Lines.Scanner; line: Lines.Line;
+BEGIN
+  word := 10;
+  ASSERT(Relay.CopyN(relay, LEN(data), 0) = IO.Ok); ASSERT(~Relay.Active(relay));
+  ASSERT(Bits.Set(word, 5)); ASSERT(word = 42);
+  ASSERT(U64.ToWord(U64.FromWord(word)) = 42);
+  pos := 0;
+  ASSERT(Binary.WriteU32BE(data, pos, word));
+  ASSERT((pos = 4) & (data[3] = 42));
+  ASSERT(Buf.AppendByte(data, pos, 10)); ASSERT(pos = 5);
+  pos := 3;
+  ASSERT(Memory.Read(data, pos, pair) = 2);
+  ASSERT(Bytes.FindByte(pair, 10) = 1);
+  Ring.Init(ring, pair);
+  ASSERT(Ring.Commit(ring, 2));
+  ASSERT(Ring.Readable(ring, part) = IO.Ok);
+  ASSERT(Transfer.Begin(t, Transfer.Read, 2, part) = IO.Ok);
+  ASSERT(Transfer.Active(t));
+  Lines.Reset(scan);
+  ASSERT(Lines.Next(scan, pair, part, TRUE, scratch, line) = Lines.Ready);
+  ASSERT((line.part.count = 1) & (scratch[0] = 42));
+  ASSERT(Status.FromHost(8) = IO.Busy);
+  ASSERT(Math.Min(word, 43) = 42);
+  Random.Seed(rng, word);
+  ASSERT(Random.Below(rng, 1, value)); ASSERT(value = 0);
+  ASSERT(Fmt.Decimal(data, word) = 2); ASSERT(data[0] = 52);
+  ASSERT(Format.Integer(chars, word) = 2);
+  ASSERT(ASCII.IsDigit(chars[0]));
+  ASSERT(Strings.Length(chars) = 2);
+  ASSERT(Parse.Integer(chars, value, at) = Parse.Ok); ASSERT(value = 42);
+  ASSERT(RealText.FormatBytes(data, 1.5) = 3); ASSERT(data[1] = 46);
+  ASSERT(Unsigned.FormatBytes(data, U64.FromWord(word), 16) = 2);
+  ASSERT(data[0] = 50);
+  ASSERT(UTF8.Width(8364) = 3)
+RETURN 0
+END main;
+END Main.

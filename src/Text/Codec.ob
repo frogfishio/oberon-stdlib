@@ -1,0 +1,81 @@
+MODULE Text;
+IMPORT U := Text.UTF8, Bytes;
+
+(* BYTES snapshots the whole array. Select an exact extent for each scalar. *)
+PROCEDURE EncodeScalar(scalar: INTEGER): BYTES;
+VAR a: ARRAY 1 OF BYTE; b: ARRAY 2 OF BYTE;
+    c: ARRAY 3 OF BYTE; d: ARRAY 4 OF BYTE;
+    n, pos, status: INTEGER; result: BYTES;
+BEGIN
+  n := U.Width(scalar); pos := 0;
+  IF n = 1 THEN status := U.Encode(a, pos, scalar); result := BYTES(a)
+  ELSIF n = 2 THEN status := U.Encode(b, pos, scalar); result := BYTES(b)
+  ELSIF n = 3 THEN status := U.Encode(c, pos, scalar); result := BYTES(c)
+  ELSE status := U.Encode(d, pos, scalar); result := BYTES(d)
+  END;
+  ASSERT((status = U.Ok) & (pos = n));
+  RETURN result
+END EncodeScalar;
+
+PROCEDURE EncodePart(s: STRING; start, count: INTEGER): BYTES;
+VAR half: INTEGER; result: BYTES;
+BEGIN
+  (* The default BYTES value is empty. *)
+  IF count = 1 THEN result := EncodeScalar(ORD(s[start]))
+  ELSIF count > 1 THEN
+    half := count DIV 2;
+    result := EncodePart(s, start, half) + EncodePart(s, start + half, count - half)
+  END;
+  RETURN result
+END EncodePart;
+
+PROCEDURE Encode*(s: STRING): BYTES;
+BEGIN
+  RETURN EncodePart(s, 0, LEN(s))
+END Encode;
+
+(* BYTES does not require open-array binding. Give Next at most four live
+   bytes, so it can distinguish a bad continuation from a truncated tail. *)
+PROCEDURE NextValue(src: BYTES; VAR pos, scalar: INTEGER): INTEGER;
+VAR window: ARRAY 4 OF BYTE; rest: Bytes.Range; i, status: INTEGER;
+BEGIN
+  rest.start := 0; rest.count := LEN(src) - pos;
+  IF rest.count > 4 THEN rest.count := 4 END;
+  FOR i := 0 TO rest.count - 1 DO window[i] := src[pos + i] END;
+  status := U.Next(window, rest, scalar);
+  IF status = U.Ok THEN pos := pos + rest.start END;
+  RETURN status
+END NextValue;
+
+PROCEDURE BuildValue(src: BYTES; VAR pos: INTEGER; count: INTEGER): STRING;
+VAR left, right: STRING; scalar, status: INTEGER;
+BEGIN
+  IF count = 1 THEN
+    status := NextValue(src, pos, scalar);
+    ASSERT(status = U.Ok);
+    left := STR(CHR(scalar))
+  ELSIF count > 1 THEN
+    left := BuildValue(src, pos, count DIV 2);
+    right := BuildValue(src, pos, count - count DIV 2);
+    left := left + right
+  END;
+  RETURN left
+END BuildValue;
+
+PROCEDURE Decode*(src: BYTES; VAR text: STRING; VAR errorAt: INTEGER): INTEGER;
+VAR pos, count, scalar, status: INTEGER;
+BEGIN
+  pos := 0; count := 0; status := U.Ok;
+  WHILE (pos < LEN(src)) & (status = U.Ok) DO
+    status := NextValue(src, pos, scalar);
+    IF status = U.Ok THEN INC(count) END
+  END;
+  IF status = U.Ok THEN
+    pos := 0;
+    text := BuildValue(src, pos, count);
+    errorAt := -1
+  ELSE errorAt := pos
+  END;
+  RETURN status
+END Decode;
+END Text.

@@ -1,0 +1,149 @@
+MODULE Splits;
+(* One encoded-size boundary seen through Encode, DecodeField, Decode and
+   Builder. check.py verifies Payload, Bounds and the three expectation rules
+   below against Python's strict UTF-8 decoder at every split. *)
+IMPORT Text, U := Text.UTF8, B := Text.Builder, M := Bytes.Managed, Bytes;
+
+CONST Payload = "a🙂é€\0e\u{301}🙂🙂🙂🙂";
+      Size = 30; Scalars = 11;
+
+VAR bounds: ARRAY Scalars + 1 OF INTEGER;
+
+PROCEDURE InitBounds;
+BEGIN
+  (* B: 0 1 5 7 10 11 12 14 18 22 26 30 *)
+  bounds[0] := 0; bounds[1] := 1; bounds[2] := 5; bounds[3] := 7;
+  bounds[4] := 10; bounds[5] := 11; bounds[6] := 12; bounds[7] := 14;
+  bounds[8] := 18; bounds[9] := 22; bounds[10] := 26; bounds[11] := 30
+END InitBounds;
+
+(* Index of the last scalar boundary at or below k. *)
+PROCEDURE Floor(k: INTEGER): INTEGER;
+VAR i: INTEGER;
+BEGIN
+  i := Scalars;
+  WHILE bounds[i] > k DO DEC(i) END;
+  RETURN i
+END Floor;
+
+PROCEDURE Prefix(s: STRING; n: INTEGER): STRING;
+VAR part: STRING;
+BEGIN
+  ASSERT(Text.Substr(s, 0, n, part));
+  RETURN part
+END Prefix;
+
+PROCEDURE Suffix(s: STRING; n: INTEGER): STRING;
+VAR part: STRING;
+BEGIN
+  ASSERT(Text.Substr(s, n, LEN(s) - n, part));
+  RETURN part
+END Suffix;
+
+PROCEDURE Field(VAR data: ARRAY OF BYTE; start, count: INTEGER;
+                VAR text: STRING; VAR at: INTEGER): INTEGER;
+VAR part: Bytes.Range;
+BEGIN
+  part.start := start; part.count := count;
+  RETURN Text.DecodeField(data, part, text, at)
+END Field;
+
+PROCEDURE Value(VAR data: ARRAY OF BYTE; start, count: INTEGER;
+                VAR text: STRING; VAR at: INTEGER): INTEGER;
+VAR part: Bytes.Range; value: BYTES;
+BEGIN
+  part.start := start; part.count := count;
+  ASSERT(M.FreezeRange(data, LEN(data), part, value) = M.Ok);
+  ASSERT(LEN(value) = count);
+  RETURN Text.Decode(value, text, at)
+END Value;
+
+(* Rule 1: a prefix of k bytes decodes iff k is a boundary, otherwise
+   NeedMore at the floor boundary. Rule 2: a suffix from k decodes iff k is a
+   boundary, otherwise Malformed at k. Rule 3: FF at p is Malformed at the
+   floor boundary of p. Every failure preserves the output. *)
+PROCEDURE EverySplit*;
+VAR data, bad: ARRAY Size OF BYTE; payload: BYTES; whole: Bytes.Range;
+    text, s: STRING; k, f, at, status: INTEGER;
+BEGIN
+  InitBounds;
+  s := Payload;
+  ASSERT((LEN(s) = Scalars) & (Text.UTF8Length(s) = Size));
+  payload := Text.Encode(s);
+  ASSERT(LEN(payload) = Size);
+  whole.start := 0; whole.count := Size;
+  ASSERT(M.CopyFrom(payload, whole, data, 0));
+  FOR k := 0 TO Size DO
+    f := Floor(k);
+    text := "keep"; status := Field(data, 0, k, text, at);
+    IF bounds[f] = k THEN
+      ASSERT((status = U.Ok) & (at = -1) & (text = Prefix(s, f)))
+    ELSE ASSERT((status = U.NeedMore) & (at = bounds[f]) & (text = "keep"))
+    END;
+    text := "keep"; status := Value(data, 0, k, text, at);
+    IF bounds[f] = k THEN
+      ASSERT((status = U.Ok) & (at = -1) & (text = Prefix(s, f)))
+    ELSE ASSERT((status = U.NeedMore) & (at = bounds[f]) & (text = "keep"))
+    END;
+    text := "keep"; status := Field(data, k, Size - k, text, at);
+    IF bounds[f] = k THEN
+      ASSERT((status = U.Ok) & (at = -1) & (text = Suffix(s, f)))
+    ELSE ASSERT((status = U.Malformed) & (at = k) & (text = "keep"))
+    END;
+    text := "keep"; status := Value(data, k, Size - k, text, at);
+    IF bounds[f] = k THEN
+      ASSERT((status = U.Ok) & (at = -1) & (text = Suffix(s, f)))
+    ELSE ASSERT((status = U.Malformed) & (at = 0) & (text = "keep"))
+    END
+  END;
+  FOR k := 0 TO Size - 1 DO
+    bad := data; bad[k] := 255;
+    text := "keep"; status := Field(bad, 0, Size, text, at);
+    ASSERT((status = U.Malformed) & (at = bounds[Floor(k)]) & (text = "keep"));
+    text := "keep"; status := Value(bad, 0, Size, text, at);
+    ASSERT((status = U.Malformed) & (at = bounds[Floor(k)]) & (text = "keep"))
+  END
+END EverySplit;
+
+(* For every byte limit k, appending scalar by scalar accepts exactly the
+   scalars ending at or below k. The next scalar is refused, the builder and
+   every earlier snapshot stay intact and the snapshot re-encodes to the
+   same byte prefix. *)
+PROCEDURE BuilderAtEveryLimit*;
+VAR b: B.Builder; s, last, snap: STRING; data: ARRAY Size OF BYTE;
+    payload, again: BYTES; whole: Bytes.Range; k, i, f: INTEGER;
+BEGIN
+  InitBounds;
+  s := Payload; payload := Text.Encode(s);
+  whole.start := 0; whole.count := Size;
+  ASSERT(M.CopyFrom(payload, whole, data, 0));
+  FOR k := 0 TO Size + 1 DO
+    f := Floor(k);
+    ASSERT(B.Init(b, k));
+    last := ""; i := 0;
+    WHILE (i < Scalars) & B.AppendChar(b, s[i]) DO
+      INC(i); ASSERT(B.UTF8Length(b) = bounds[i]);
+      last := B.Snapshot(b)
+    END;
+    ASSERT(i = f);
+    ASSERT((B.Length(b) = f) & (B.UTF8Length(b) = bounds[f]));
+    ASSERT(B.Available(b) = k - bounds[f]);
+    IF f < Scalars THEN
+      ASSERT(~B.AppendChar(b, s[f]));
+      ASSERT(~B.Append(b, Suffix(s, f)));
+      ASSERT(B.UTF8Length(b) = bounds[f])
+    END;
+    snap := B.Snapshot(b);
+    ASSERT((snap = last) & (snap = Prefix(s, f)));
+    again := Text.Encode(snap);
+    ASSERT(LEN(again) = bounds[f]);
+    FOR i := 0 TO bounds[f] - 1 DO ASSERT(again[i] = data[i]) END;
+    (* Whole-string append is atomic at the same boundary. *)
+    ASSERT(B.Init(b, k));
+    ASSERT(B.Append(b, s) = (k >= Size));
+    IF k < Size THEN ASSERT(B.UTF8Length(b) = 0) END;
+    B.Reset(b);
+    ASSERT(snap = Prefix(s, f))
+  END
+END BuilderAtEveryLimit;
+END Splits.

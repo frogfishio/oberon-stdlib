@@ -1,0 +1,164 @@
+MODULE Script;
+IMPORT IO, Bytes, T := IO.Transfer;
+
+(* A test-controlled provider. Each positive valid request consumes one
+   scripted outcome. Impossible counts are reported as metadata only: the
+   fake never moves bytes outside the offered request. Every invocation is
+   recorded, including ones that must never happen. *)
+CONST Max = 64;
+TYPE Provider* = RECORD
+       status, count: ARRAY Max OF INTEGER;
+       starts, counts: ARRAY Max OF INTEGER;
+       items, next, calls, produced: INTEGER;
+       stream: ARRAY 16 OF BYTE; fed: INTEGER;   (* fed = 0: default stream *)
+       sink: ARRAY 16 OF BYTE; accepted: INTEGER
+     END;
+
+(* Default stream byte k of 11 22 33 44 55 66 ... *)
+PROCEDURE Byte*(k: INTEGER): BYTE;
+BEGIN RETURN (k + 1) * 17 MOD 256 END Byte;
+
+PROCEDURE Reset*(VAR p: Provider);
+BEGIN p.items := 0; p.next := 0; p.calls := 0; p.produced := 0; p.accepted := 0; p.fed := 0
+END Reset;
+
+(* Replace the default stream. Reads past the fed bytes are a test error. *)
+PROCEDURE Feed*(VAR p: Provider; data: ARRAY OF BYTE);
+VAR i: INTEGER;
+BEGIN
+  ASSERT((LEN(data) > 0) & (LEN(data) <= LEN(p.stream)));
+  FOR i := 0 TO LEN(data) - 1 DO p.stream[i] := data[i] END;
+  p.fed := LEN(data)
+END Feed;
+
+PROCEDURE Source(VAR p: Provider; k: INTEGER): BYTE;
+VAR b: BYTE;
+BEGIN
+  IF p.fed = 0 THEN b := Byte(k) ELSE ASSERT(k < p.fed); b := p.stream[k] END;
+  RETURN b
+END Source;
+
+PROCEDURE Add*(VAR p: Provider; status, count: INTEGER);
+BEGIN
+  ASSERT(p.items < Max);
+  p.status[p.items] := status; p.count[p.items] := count; INC(p.items)
+END Add;
+
+PROCEDURE Calls*(p: Provider): INTEGER;
+BEGIN RETURN p.calls END Calls;
+
+(* Script items consumed. Unused items stay untouched. *)
+PROCEDURE Consumed*(p: Provider): INTEGER;
+BEGIN RETURN p.next END Consumed;
+
+PROCEDURE Request*(p: Provider; i: INTEGER; VAR start, count: INTEGER);
+BEGIN start := p.starts[i]; count := p.counts[i] END Request;
+
+PROCEDURE Accepted*(p: Provider): INTEGER;
+BEGIN RETURN p.accepted END Accepted;
+
+PROCEDURE Sunk*(p: Provider; i: INTEGER): BYTE;
+BEGIN RETURN p.sink[i] END Sunk;
+
+PROCEDURE Take(VAR p: Provider; start, count: INTEGER; VAR status, k: INTEGER);
+BEGIN
+  ASSERT(p.calls < Max);
+  p.starts[p.calls] := start; p.counts[p.calls] := count; INC(p.calls);
+  IF p.next < p.items THEN
+    status := p.status[p.next]; k := p.count[p.next]; INC(p.next)
+  ELSE status := IO.Failed; k := 0   (* an exhausted script is a test error *)
+  END
+END Take;
+
+PROCEDURE ReadSome*(VAR p: Provider; VAR dst: ARRAY OF BYTE;
+                    start, count: INTEGER; VAR n: INTEGER): INTEGER;
+VAR status, k, i: INTEGER;
+BEGIN
+  IF ~Bytes.ValidRange(LEN(dst), start, count) THEN
+    INC(p.calls); n := 0; status := IO.InvalidRange
+  ELSIF count = 0 THEN INC(p.calls); n := 0; status := IO.Ok
+  ELSE
+    Take(p, start, count, status, k);
+    IF (status = IO.Ok) & (k > 0) & (k <= count) THEN
+      FOR i := 0 TO k - 1 DO dst[start + i] := Source(p, p.produced + i) END;
+      INC(p.produced, k)
+    END;
+    n := k
+  END;
+  RETURN status
+END ReadSome;
+
+PROCEDURE WriteSome*(VAR p: Provider; src: ARRAY OF BYTE;
+                     start, count: INTEGER; VAR n: INTEGER): INTEGER;
+VAR status, k, i: INTEGER;
+BEGIN
+  IF ~Bytes.ValidRange(LEN(src), start, count) THEN
+    INC(p.calls); n := 0; status := IO.InvalidRange
+  ELSIF count = 0 THEN INC(p.calls); n := 0; status := IO.Ok
+  ELSE
+    Take(p, start, count, status, k);
+    IF (status = IO.Ok) & (k > 0) & (k <= count) THEN
+      ASSERT(p.accepted + k <= LEN(p.sink));
+      FOR i := 0 TO k - 1 DO p.sink[p.accepted + i] := src[start + i] END;
+      INC(p.accepted, k)
+    END;
+    n := k
+  END;
+  RETURN status
+END WriteSome;
+
+(* The provider-side pump: identical in every provider module. *)
+PROCEDURE ReadTransfer*(VAR p: Provider; VAR dst: ARRAY OF BYTE;
+                        VAR t: T.State; VAR n: INTEGER): INTEGER;
+VAR start, count, got, status: INTEGER;
+BEGIN
+  T.Resume(t, T.Read, LEN(dst));
+  WHILE T.Next(t, start, count) DO
+    status := ReadSome(p, dst, start, count, got);
+    T.Step(t, status, got)
+  END;
+  RETURN T.Finish(t, n)
+END ReadTransfer;
+
+PROCEDURE ReadExactRange*(VAR p: Provider; VAR dst: ARRAY OF BYTE;
+                          part: Bytes.Range; VAR n: INTEGER): INTEGER;
+VAR t: T.State; status: INTEGER;
+BEGIN
+  status := T.Begin(t, T.Read, LEN(dst), part);
+  RETURN ReadTransfer(p, dst, t, n)
+END ReadExactRange;
+
+PROCEDURE ReadExact*(VAR p: Provider; VAR dst: ARRAY OF BYTE; VAR n: INTEGER): INTEGER;
+VAR part: Bytes.Range;
+BEGIN
+  part.start := 0; part.count := LEN(dst);
+  RETURN ReadExactRange(p, dst, part, n)
+END ReadExact;
+
+PROCEDURE WriteTransfer*(VAR p: Provider; src: ARRAY OF BYTE;
+                         VAR t: T.State; VAR n: INTEGER): INTEGER;
+VAR start, count, got, status: INTEGER;
+BEGIN
+  T.Resume(t, T.Write, LEN(src));
+  WHILE T.Next(t, start, count) DO
+    status := WriteSome(p, src, start, count, got);
+    T.Step(t, status, got)
+  END;
+  RETURN T.Finish(t, n)
+END WriteTransfer;
+
+PROCEDURE WriteAllRange*(VAR p: Provider; src: ARRAY OF BYTE;
+                         part: Bytes.Range; VAR n: INTEGER): INTEGER;
+VAR t: T.State; status: INTEGER;
+BEGIN
+  status := T.Begin(t, T.Write, LEN(src), part);
+  RETURN WriteTransfer(p, src, t, n)
+END WriteAllRange;
+
+PROCEDURE WriteAll*(VAR p: Provider; src: ARRAY OF BYTE; VAR n: INTEGER): INTEGER;
+VAR part: Bytes.Range;
+BEGIN
+  part.start := 0; part.count := LEN(src);
+  RETURN WriteAllRange(p, src, part, n)
+END WriteAll;
+END Script.

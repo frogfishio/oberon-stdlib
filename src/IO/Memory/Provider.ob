@@ -1,0 +1,128 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+MODULE IO.Memory;
+IMPORT IO, Bytes, T := IO.Transfer;
+
+(* Stream cursors over caller-owned arrays. The array is an argument of every
+   call and is never stored. Keep it distinct from the transfer array.
+   A Source serves storage[0, live). A Sink accepts into storage[0, limit). *)
+TYPE Source* = RECORD live, position: INTEGER END;
+     Sink* = RECORD limit, used: INTEGER END;
+
+(* FALSE for a negative extent leaves the cursor unchanged. *)
+PROCEDURE InitSource*(VAR s: Source; live: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := live >= 0;
+  IF ok THEN s.live := live; s.position := 0 END;
+  RETURN ok
+END InitSource;
+
+PROCEDURE InitSink*(VAR k: Sink; limit: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := limit >= 0;
+  IF ok THEN k.limit := limit; k.used := 0 END;
+  RETURN ok
+END InitSink;
+
+PROCEDURE Offset*(s: Source): INTEGER;
+BEGIN RETURN s.position END Offset;
+
+PROCEDURE Used*(k: Sink): INTEGER;
+BEGIN RETURN k.used END Used;
+
+(* End once the live extent is exhausted. *)
+PROCEDURE ReadSome*(VAR s: Source; storage: ARRAY OF BYTE; VAR dst: ARRAY OF BYTE;
+                    start, count: INTEGER; VAR n: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  n := 0;
+  IF (s.live > LEN(storage)) OR ~Bytes.ValidRange(LEN(dst), start, count) THEN
+    status := IO.InvalidRange
+  ELSIF count = 0 THEN status := IO.Ok
+  ELSIF s.position = s.live THEN status := IO.End
+  ELSE
+    IF count > s.live - s.position THEN count := s.live - s.position END;
+    ASSERT(Bytes.Copy(storage, s.position, count, dst, start));
+    INC(s.position, count); n := count; status := IO.Ok
+  END;
+  RETURN status
+END ReadSome;
+
+(* Short writes commit. A full sink gives NoSpace on the next positive request. *)
+PROCEDURE WriteSome*(VAR k: Sink; VAR storage: ARRAY OF BYTE; src: ARRAY OF BYTE;
+                     start, count: INTEGER; VAR n: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  n := 0;
+  IF (k.limit > LEN(storage)) OR ~Bytes.ValidRange(LEN(src), start, count) THEN
+    status := IO.InvalidRange
+  ELSIF count = 0 THEN status := IO.Ok
+  ELSIF k.used = k.limit THEN status := IO.NoSpace
+  ELSE
+    IF count > k.limit - k.used THEN count := k.limit - k.used END;
+    ASSERT(Bytes.Copy(src, start, count, storage, k.used));
+    INC(k.used, count); n := count; status := IO.Ok
+  END;
+  RETURN status
+END WriteSome;
+
+(* Exact transfers: the shared IO.Transfer algorithm driven by ReadSome. *)
+PROCEDURE ReadTransfer*(VAR s: Source; storage: ARRAY OF BYTE; VAR dst: ARRAY OF BYTE;
+                        VAR t: T.State; VAR n: INTEGER): INTEGER;
+VAR start, count, got, status: INTEGER;
+BEGIN
+  T.Resume(t, T.Read, LEN(dst));
+  WHILE T.Next(t, start, count) DO
+    status := ReadSome(s, storage, dst, start, count, got);
+    T.Step(t, status, got)
+  END;
+  RETURN T.Finish(t, n)
+END ReadTransfer;
+
+PROCEDURE ReadExactRange*(VAR s: Source; storage: ARRAY OF BYTE; VAR dst: ARRAY OF BYTE;
+                          part: Bytes.Range; VAR n: INTEGER): INTEGER;
+VAR t: T.State; status: INTEGER;
+BEGIN
+  status := T.Begin(t, T.Read, LEN(dst), part);
+  RETURN ReadTransfer(s, storage, dst, t, n)
+END ReadExactRange;
+
+PROCEDURE ReadExact*(VAR s: Source; storage: ARRAY OF BYTE; VAR dst: ARRAY OF BYTE;
+                     VAR n: INTEGER): INTEGER;
+VAR part: Bytes.Range;
+BEGIN
+  part.start := 0; part.count := LEN(dst);
+  RETURN ReadExactRange(s, storage, dst, part, n)
+END ReadExact;
+
+PROCEDURE WriteTransfer*(VAR k: Sink; VAR storage: ARRAY OF BYTE; src: ARRAY OF BYTE;
+                         VAR t: T.State; VAR n: INTEGER): INTEGER;
+VAR start, count, got, status: INTEGER;
+BEGIN
+  T.Resume(t, T.Write, LEN(src));
+  WHILE T.Next(t, start, count) DO
+    status := WriteSome(k, storage, src, start, count, got);
+    T.Step(t, status, got)
+  END;
+  RETURN T.Finish(t, n)
+END WriteTransfer;
+
+PROCEDURE WriteAllRange*(VAR k: Sink; VAR storage: ARRAY OF BYTE; src: ARRAY OF BYTE;
+                         part: Bytes.Range; VAR n: INTEGER): INTEGER;
+VAR t: T.State; status: INTEGER;
+BEGIN
+  status := T.Begin(t, T.Write, LEN(src), part);
+  RETURN WriteTransfer(k, storage, src, t, n)
+END WriteAllRange;
+
+PROCEDURE WriteAll*(VAR k: Sink; VAR storage: ARRAY OF BYTE; src: ARRAY OF BYTE;
+                    VAR n: INTEGER): INTEGER;
+VAR part: Bytes.Range;
+BEGIN
+  part.start := 0; part.count := LEN(src);
+  RETURN WriteAllRange(k, storage, src, part, n)
+END WriteAll;
+END IO.Memory.

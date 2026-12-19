@@ -1,0 +1,17 @@
+MODULE Main;
+IMPORT Path;
+CONST Count = 1000;
+PROCEDURE main*(): INTEGER;
+VAR chunk, input, output: STRING; n: INTEGER;
+BEGIN
+  n := Count; chunk := "/a";
+  WHILE n > 0 DO
+    IF n MOD 2 = 1 THEN input := input + chunk END;
+    n := n DIV 2;
+    IF n > 0 THEN chunk := chunk + chunk END
+  END;
+  ASSERT(Path.Clean(Path.POSIX,input,output) = Path.Ok);
+  ASSERT((LEN(output) = 2 * Count) & (output = input));
+  RETURN 0
+END main;
+END Main.

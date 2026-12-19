@@ -1,0 +1,37 @@
+MODULE Bytes;
+
+CONST Ready* = 0; NeedMore* = 1; InvalidRange* = 2;
+
+(* Coordinates only. The caller supplies the backing array and its live extent. *)
+TYPE Range* = RECORD start*, count*: INTEGER END;
+
+PROCEDURE ValidRange*(size, start, count: INTEGER): BOOLEAN;
+BEGIN
+  RETURN (size >= 0) & (start >= 0) & (start <= size)
+         & (count >= 0) & (count <= size - start)
+END ValidRange;
+
+PROCEDURE Prefix*(src: ARRAY OF BYTE; used: INTEGER; VAR part: Range): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := ValidRange(LEN(src), 0, used);
+  IF ok THEN part.start := 0; part.count := used END;
+  RETURN ok
+END Prefix;
+
+(* Distinct outputs. Without an array we can check only representable bounds. *)
+PROCEDURE Take*(VAR remaining: Range; count: INTEGER; VAR taken: Range): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF (count < 0) OR ~ValidRange(9223372036854775807, remaining.start, remaining.count) THEN
+    status := InvalidRange
+  ELSIF count > remaining.count THEN status := NeedMore
+  ELSE
+    taken.start := remaining.start; taken.count := count;
+    remaining.start := remaining.start + count;
+    remaining.count := remaining.count - count;
+    status := Ready
+  END;
+  RETURN status
+END Take;
+END Bytes.

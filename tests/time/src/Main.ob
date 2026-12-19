@@ -1,0 +1,105 @@
+MODULE Main;
+IMPORT Time, Host, Vectors;
+CONST Max = 9223372036854775807;
+
+PROCEDURE Units;
+VAR a, b, d: Time.Duration;
+BEGIN
+  ASSERT(Time.Nanoseconds(1999999999, a));
+  ASSERT(Time.InSeconds(a) = 1); ASSERT(Time.InMilliseconds(a) = 1999);
+  ASSERT(Time.Milliseconds(1, b));
+  ASSERT(Time.Add(a, b, d)); ASSERT(Time.InNanoseconds(d) = 2000999999);
+  ASSERT(Time.Subtract(a, b, d)); ASSERT(Time.InNanoseconds(d) = 1998999999);
+  ASSERT(~Time.Subtract(b, a, d));
+  ASSERT(~Time.Nanoseconds(-1, d)); ASSERT(~Time.Seconds(-1, d));
+  ASSERT(~Time.Milliseconds(-1, d)); ASSERT(Time.InNanoseconds(d) = 1998999999);
+  ASSERT(Time.Seconds(9223372036, d)); ASSERT(~Time.Seconds(9223372037, d));
+  ASSERT(Time.InNanoseconds(d) = 9223372036000000000);
+  ASSERT(Time.Milliseconds(9223372036854, d)); ASSERT(~Time.Milliseconds(9223372036855, d));
+  ASSERT(Time.InNanoseconds(d) = 9223372036854000000);
+  ASSERT(Time.Nanoseconds(Max, a)); ASSERT(~Time.Add(a, b, d));
+  ASSERT(Time.InNanoseconds(d) = 9223372036854000000);
+  ASSERT(Time.Subtract(a, a, d)); ASSERT(Time.InNanoseconds(d) = 0);
+  ASSERT(Time.Add(a, d, b)); ASSERT(Time.InNanoseconds(b) = Max)
+END Units;
+
+PROCEDURE Ready(clock: Time.Clock; due: Time.Instant): BOOLEAN;
+VAR now: Time.Instant;
+BEGIN Time.Now(clock, now); RETURN Time.Expired(now, due) END Ready;
+
+PROCEDURE Simulation;
+VAR c, other: Time.Clock; start, now, due: Time.Instant;
+    d, step: Time.Duration; wall: Time.Timestamp;
+BEGIN
+  Time.FromUnixNanos(100, wall); Time.Simulate(c, wall); other := c;
+  Time.Now(c, start); ASSERT(Time.Nanoseconds(0, d));
+  ASSERT(Time.Deadline(start, d, due)); ASSERT(Ready(c, due));
+  ASSERT(Time.Nanoseconds(2, d)); ASSERT(Time.Deadline(start, d, due));
+  ASSERT(Time.Nanoseconds(1, step)); ASSERT(Time.Advance(c, step));
+  Time.Wall(c, wall); ASSERT(Time.UnixNanos(wall) = 101);
+  Time.FromUnixNanos(-50, wall); ASSERT(Time.SetWall(c, wall));
+  Time.Now(c, now); ASSERT(~Ready(c, due)); Time.Remaining(now, due, d);
+  ASSERT(Time.InNanoseconds(d) = 1); ASSERT(~Time.Elapsed(now, start, d));
+  ASSERT(Time.InNanoseconds(d) = 1);
+  ASSERT(Time.Advance(c, step)); ASSERT(Ready(c, due));
+  Time.Now(c, now); Time.Remaining(now, due, d); ASSERT(Time.InNanoseconds(d) = 0);
+  ASSERT(Time.Advance(c, step)); ASSERT(Ready(c, due));
+  Time.Now(c, now); Time.Remaining(now, due, d); ASSERT(Time.InNanoseconds(d) = 0);
+  ASSERT(Time.Since(c, start, d)); ASSERT(Time.InNanoseconds(d) = 3);
+  Time.Wall(c, wall); ASSERT(Time.UnixNanos(wall) = -48);
+  Time.Wall(other, wall); ASSERT(Time.UnixNanos(wall) = 100);
+  ASSERT(Time.Since(other, start, d)); ASSERT(Time.InNanoseconds(d) = 0)
+END Simulation;
+
+PROCEDURE Limits;
+VAR c: Time.Clock; start, now, due: Time.Instant;
+    big, one, d: Time.Duration; wall: Time.Timestamp;
+BEGIN
+  ASSERT(Time.Nanoseconds(Max, big)); ASSERT(Time.Nanoseconds(1, one));
+  Time.FromUnixNanos(Max, wall); Time.Simulate(c, wall); Time.Now(c, start);
+  ASSERT(~Time.Advance(c, one)); ASSERT(Time.Since(c, start, d));
+  ASSERT(Time.InNanoseconds(d) = 0); Time.Wall(c, wall); ASSERT(Time.UnixNanos(wall) = Max);
+  Time.FromUnixNanos(-Max - 1, wall); ASSERT(Time.SetWall(c, wall));
+  ASSERT(Time.Deadline(start, big, due)); ASSERT(Time.Advance(c, big));
+  Time.Now(c, now); ASSERT(~Time.Deadline(now, one, due));
+  ASSERT(Time.Elapsed(start, due, d)); ASSERT(Time.InNanoseconds(d) = Max);
+  ASSERT(~Time.Advance(c, one)); Time.Wall(c, wall); ASSERT(Time.UnixNanos(wall) = -1);
+  ASSERT(Time.Since(c, start, d)); ASSERT(Time.InNanoseconds(d) = Max);
+  Time.System(c); ASSERT(~Time.Advance(c, one)); ASSERT(~Time.SetWall(c, wall))
+END Limits;
+
+(* A driver converts the remaining time before each bounded host wait. *)
+PROCEDURE Waits;
+VAR c: Time.Clock; start, now, due: Time.Instant; delay, step, left: Time.Duration;
+    wall: Time.Timestamp;
+BEGIN
+  Time.FromUnixNanos(0, wall); Time.Simulate(c, wall); Time.Now(c, start);
+  ASSERT(Time.Nanoseconds(2500000, delay)); ASSERT(Time.Deadline(start, delay, due));
+  Time.Now(c, now); Time.Remaining(now, due, left); ASSERT(Time.WaitMillis(left) = 3);
+  ASSERT(Time.Milliseconds(2, step)); ASSERT(Time.Advance(c, step));
+  Time.Now(c, now); Time.Remaining(now, due, left); ASSERT(Time.WaitMillis(left) = 1);
+  ASSERT(~Time.Expired(now, due));
+  ASSERT(Time.Advance(c, step)); Time.Now(c, now); ASSERT(Time.Expired(now, due));
+  Time.Remaining(now, due, left); ASSERT(Time.WaitMillis(left) = 0);
+  ASSERT(Time.Seconds(9223372036, delay)); ASSERT(Time.WaitMillis(delay) = Time.MaxWaitMillis)
+END Waits;
+
+PROCEDURE main*(): INTEGER;
+VAR c: Time.Clock; start, now, last: Time.Instant; wall: Time.Timestamp;
+    d: Time.Duration; before, inner, i: INTEGER;
+BEGIN
+  Units; Simulation; Limits; Waits; Vectors.Check;
+  before := Host.Wall(); Time.Wall(c, wall);
+  ASSERT(Time.UnixNanos(wall) >= before); ASSERT(Time.UnixNanos(wall) <= Host.Wall());
+  before := Host.Monotonic(); Time.Now(c, start); last := start; inner := Host.Monotonic();
+  FOR i := 1 TO 1000 DO
+    Time.Now(c, now); ASSERT(Time.Elapsed(last, now, d)); last := now
+  END;
+  inner := Host.Monotonic() - inner;
+  ASSERT(Time.Since(c, start, d));
+  ASSERT(Time.InNanoseconds(d) >= inner);
+  ASSERT(Time.InNanoseconds(d) <= Host.Monotonic() - before);
+  ASSERT(~Time.Advance(c, d));
+  RETURN 0
+END main;
+END Main.

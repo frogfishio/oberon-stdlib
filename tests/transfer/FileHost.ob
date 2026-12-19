@@ -1,0 +1,7 @@
+MODULE Main;
+IMPORT FileCases;
+
+(* The file provider on the real checked Host.Files binding. *)
+PROCEDURE main*(): INTEGER;
+BEGIN FileCases.Run; RETURN 0 END main;
+END Main.

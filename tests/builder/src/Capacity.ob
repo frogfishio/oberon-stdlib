@@ -1,0 +1,112 @@
+MODULE Main;
+IMPORT B := Text.Builder, Text;
+
+CONST Max = 9223372036854775807; Min = -9223372036854775807 - 1;
+
+PROCEDURE Check(VAR b: B.Builder; expected: STRING; bytes, room: INTEGER);
+VAR saved: STRING;
+BEGIN
+  saved := B.Snapshot(b);
+  ASSERT((saved = expected) & (B.Length(b) = LEN(expected)));
+  ASSERT((B.UTF8Length(b) = bytes) & (B.Available(b) = room));
+  ASSERT((LEN(Text.Encode(saved)) = bytes) & (B.Snapshot(b) = saved))
+END Check;
+
+PROCEDURE Zero(VAR b: B.Builder);
+BEGIN
+  Check(b, "", 0, 0);
+  ASSERT(B.Append(b, "")); Check(b, "", 0, 0);
+  ASSERT(~B.AppendChar(b, 0X)); Check(b, "", 0, 0);
+  ASSERT(~B.AppendLine(b, "")); Check(b, "", 0, 0)
+END Zero;
+
+PROCEDURE Capacity;
+VAR b: B.Builder; saved: STRING;
+BEGIN
+  Zero(b); ASSERT(B.Init(b, 0)); Zero(b);
+  ASSERT(B.Init(b, 5)); ASSERT(B.Append(b, "é")); saved := B.Snapshot(b);
+  ASSERT(~B.Init(b, -1)); Check(b, "é", 2, 3);
+  ASSERT(~B.Init(b, Min)); Check(b, "é", 2, 3); ASSERT(saved = "é");
+  ASSERT(B.Init(b, 5)); ASSERT(B.Append(b, "abc")); Check(b, "abc", 3, 2);
+  B.Reset(b); Check(b, "", 0, 5); B.Reset(b); Check(b, "", 0, 5);
+  ASSERT(B.Append(b, "x")); Check(b, "x", 1, 4);
+  ASSERT(B.Append(b, "1234")); Check(b, "x1234", 5, 0);
+  ASSERT(B.Init(b, 1)); Check(b, "", 0, 1);
+  ASSERT(B.Append(b, "a")); Check(b, "a", 1, 0);
+  ASSERT(~B.Append(b, "a")); Check(b, "a", 1, 0);
+  ASSERT(B.Append(b, "")); Check(b, "a", 1, 0);
+  ASSERT(B.Init(b, Max)); ASSERT(B.Append(b, "é")); Check(b, "é", 2, Max - 2);
+  ASSERT(B.AppendLine(b, "🙂")); Check(b, "é🙂\n", 7, Max - 7);
+  ASSERT(B.Init(b, 4)); ASSERT(B.Append(b, "ab")); saved := B.Snapshot(b);
+  ASSERT(~B.Append(b, "xyz")); Check(b, "ab", 2, 2);
+  ASSERT(B.Append(b, "cd")); Check(b, "abcd", 4, 0); ASSERT(saved = "ab")
+END Capacity;
+
+PROCEDURE Scalar(code, width: INTEGER);
+VAR b: B.Builder;
+BEGIN
+  ASSERT(B.Init(b, width - 1)); ASSERT(~B.AppendChar(b, CHR(code)));
+  Check(b, "", 0, width - 1);
+  ASSERT(B.Init(b, width)); ASSERT(B.AppendChar(b, CHR(code)));
+  Check(b, STR(CHR(code)), width, 0)
+END Scalar;
+
+PROCEDURE Number(value: INTEGER; expected: STRING);
+VAR b: B.Builder;
+BEGIN
+  ASSERT(B.Init(b, LEN(expected) - 1)); ASSERT(~B.AppendInt(b, value));
+  Check(b, "", 0, LEN(expected) - 1);
+  ASSERT(B.Init(b, LEN(expected))); ASSERT(B.AppendInt(b, value));
+  Check(b, expected, LEN(expected), 0)
+END Number;
+
+PROCEDURE Flag(value: BOOLEAN; expected: STRING);
+VAR b: B.Builder;
+BEGIN
+  ASSERT(B.Init(b, LEN(expected) - 1)); ASSERT(~B.AppendBool(b, value));
+  Check(b, "", 0, LEN(expected) - 1);
+  ASSERT(B.Init(b, LEN(expected))); ASSERT(B.AppendBool(b, value));
+  Check(b, expected, LEN(expected), 0)
+END Flag;
+
+PROCEDURE Formatting;
+VAR b: B.Builder; data: BYTES; limit: INTEGER;
+BEGIN
+  ASSERT(B.Init(b, 8)); ASSERT(B.Append(b, "Aé")); Check(b, "Aé", 3, 5);
+  ASSERT(B.AppendChar(b, 1F642X)); Check(b, "Aé🙂", 7, 1);
+  ASSERT(B.Append(b, "Z")); Check(b, "Aé🙂Z", 8, 0);
+  data := Text.Encode(B.Snapshot(b));
+  ASSERT((data[0] = 65) & (data[1] = 195) & (data[2] = 169) & (data[3] = 240));
+  ASSERT((data[4] = 159) & (data[5] = 153) & (data[6] = 130) & (data[7] = 90));
+  Scalar(127, 1); Scalar(128, 2); Scalar(2047, 2); Scalar(2048, 3);
+  Scalar(0D7FFH, 3); Scalar(0E000H, 3); Scalar(0FFFFH, 3);
+  Scalar(10000H, 4); Scalar(10FFFFH, 4);
+  ASSERT(B.Init(b, 4)); ASSERT(B.Append(b, "a"));
+  ASSERT(~B.Append(b, "🙂")); Check(b, "a", 1, 3);
+  ASSERT(B.Append(b, "€")); Check(b, "a€", 4, 0);
+  ASSERT(B.Init(b, 3)); ASSERT(B.Append(b, "a") & B.AppendChar(b, 0X) & B.Append(b, "b"));
+  Check(b, "a\0b", 3, 0);
+  ASSERT(B.Init(b, 5)); ASSERT(B.AppendChar(b, 65X) & B.AppendChar(b, 301X));
+  ASSERT(B.AppendChar(b, 0E9X)); Check(b, "e\u{301}é", 5, 0);
+  Number(0, "0"); Number(-1, "-1"); Number(42, "42");
+  Number(Min, "-9223372036854775808"); Number(Max, "9223372036854775807");
+  Flag(TRUE, "true"); Flag(FALSE, "false");
+  FOR limit := 18 TO 19 DO
+    ASSERT(B.Init(b, limit) & B.Append(b, "port=") & B.AppendInt(b, 443));
+    ASSERT(B.Append(b, " ready=")); Check(b, "port=443 ready=", 15, limit - 15);
+    ASSERT(B.AppendBool(b, TRUE) = (limit = 19));
+    IF limit = 19 THEN Check(b, "port=443 ready=true", 19, 0)
+    ELSE Check(b, "port=443 ready=", 15, 3)
+    END
+  END;
+  ASSERT(B.Init(b, 5) & B.Append(b, "> "));
+  ASSERT(~B.AppendLine(b, "abc")); Check(b, "> ", 2, 3);
+  ASSERT(B.AppendLine(b, "é")); Check(b, "> é\n", 5, 0);
+  ASSERT(B.Init(b, 4) & B.AppendLine(b, "")); Check(b, "\n", 1, 3);
+  ASSERT(B.AppendLine(b, "x\n")); Check(b, "\nx\n\n", 4, 0);
+  ASSERT(~B.AppendLine(b, "")); Check(b, "\nx\n\n", 4, 0);
+  ASSERT(B.Init(b, 3) & B.AppendChar(b, 22X) & B.AppendChar(b, 5CX) & B.AppendChar(b, 0AX));
+  data := Text.Encode(B.Snapshot(b));
+  ASSERT((LEN(data) = 3) & (data[0] = 34) & (data[1] = 92) & (data[2] = 10))
+END Formatting;
+END Main.

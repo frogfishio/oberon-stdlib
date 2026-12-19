@@ -1,0 +1,127 @@
+MODULE Main;
+(* Replay the record file named by the first argument through Text.Real and
+   write every observable result to stdout (vectors.py documents the layout).
+   Test only: SYSTEM gives a bit view of REAL that is independent of the
+   UNPK/PACK path used by the library, and Host reads and writes the files. *)
+IMPORT SYSTEM, Host, Bytes, R := Text.Real;
+
+CONST
+  Parse = 1; Format = 2; Fixed = 3;
+  Field = 5;            (* parse fields start here, behind guard digits *)
+  FormatRoom = 40; FixedRoom = 340;
+  Chunk = 65536;
+
+VAR
+  out: ARRAY Chunk OF BYTE; used: INTEGER;
+  cell: ARRAY 8 OF BYTE;
+  work: ARRAY 8192 OF BYTE;
+  data: BYTES;
+
+(* Host.Write takes whole arrays: pad the last chunk with zeros. The checker
+   knows the exact output length and requires zero padding after it. *)
+PROCEDURE Flush;
+BEGIN
+  IF used > 0 THEN
+    WHILE used < LEN(out) DO out[used] := 0; INC(used) END;
+    Host.Write(BYTES(out)); used := 0
+  END
+END Flush;
+
+PROCEDURE Byte(b: INTEGER);
+BEGIN
+  IF used = LEN(out) THEN Host.Write(BYTES(out)); used := 0 END;
+  out[used] := b; INC(used)
+END Byte;
+
+PROCEDURE Word(w: INTEGER);
+VAR i: INTEGER;
+BEGIN
+  SYSTEM.PUTLE(SYSTEM.ADR(cell), w);
+  FOR i := 0 TO 7 DO Byte(cell[i]) END
+END Word;
+
+PROCEDURE Bits(r: REAL): INTEGER;
+VAR w: INTEGER;
+BEGIN
+  SYSTEM.PUTLE(SYSTEM.ADR(cell), r); SYSTEM.GETLE(SYSTEM.ADR(cell), w);
+  RETURN w
+END Bits;
+
+PROCEDURE Real(w: INTEGER): REAL;
+VAR r: REAL;
+BEGIN
+  SYSTEM.PUTLE(SYSTEM.ADR(cell), w); SYSTEM.GETLE(SYSTEM.ADR(cell), r);
+  RETURN r
+END Real;
+
+PROCEDURE Read64(at: INTEGER): INTEGER;
+VAR i, w: INTEGER;
+BEGIN
+  w := 0;
+  FOR i := 7 TO 0 BY -1 DO w := ORD(BITS(LSL(w, 8)) + BITS(data[at + i])) END;
+  RETURN w
+END Read64;
+
+PROCEDURE Read32(at: INTEGER): INTEGER;
+BEGIN RETURN data[at] + data[at + 1] * 256 + data[at + 2] * 65536 + data[at + 3] * 16777216
+END Read32;
+
+(* The field sits behind guard digits and is followed by stale digits, so
+   any read outside it would change the answer. Seeds alternate between
+   42.0 and -0.0; a failure must leave them in place. *)
+PROCEDURE ParseRecord(at, n, index: INTEGER);
+VAR part: Bytes.Range; value: REAL; i, status, errorAt: INTEGER;
+BEGIN
+  work[0] := 57; work[1] := 46; work[2] := 53; work[3] := 101; work[4] := 49;
+  FOR i := 0 TO n - 1 DO work[Field + i] := data[at + i] END;
+  work[Field + n] := 55; work[Field + n + 1] := 101; work[Field + n + 2] := 57;
+  part.start := Field; part.count := n;
+  IF ODD(index) THEN value := Real(-9223372036854775807 - 1) ELSE value := 42.0 END;
+  errorAt := 77;
+  status := R.ParseField(work, part, value, errorAt);
+  ASSERT((part.start = Field) & (part.count = n));
+  Word(status); Word(errorAt); Word(Bits(value))
+END ParseRecord;
+
+PROCEDURE FormatRecord(w: INTEGER);
+VAR dst: ARRAY FormatRoom OF BYTE; part: Bytes.Range; i, n, status, errorAt: INTEGER; back: REAL;
+BEGIN
+  FOR i := 0 TO FormatRoom - 1 DO dst[i] := 0EEH END;
+  n := R.FormatBytes(dst, Real(w));
+  Word(n);
+  FOR i := 0 TO FormatRoom - 1 DO Byte(dst[i]) END;
+  IF n >= 0 THEN
+    part.start := 0; part.count := n; back := 7.0;
+    status := R.ParseField(dst, part, back, errorAt);
+    Word(status); Word(Bits(back))
+  ELSE Word(-1); Word(0)
+  END
+END FormatRecord;
+
+PROCEDURE FixedRecord(w, places: INTEGER);
+VAR dst: ARRAY FixedRoom OF BYTE; i: INTEGER;
+BEGIN
+  FOR i := 0 TO FixedRoom - 1 DO dst[i] := 0EEH END;
+  Word(R.FixedBytes(dst, Real(w), places));
+  FOR i := 0 TO FixedRoom - 1 DO Byte(dst[i]) END
+END FixedRecord;
+
+PROCEDURE main*(): INTEGER;
+VAR at, kind, n, index: INTEGER;
+BEGIN
+  data := Host.ReadFile(Host.Arg(1)); at := 0; used := 0; index := 0;
+  WHILE at < LEN(data) DO
+    kind := data[at];
+    IF kind = Parse THEN
+      n := Read32(at + 1); ParseRecord(at + 5, n, index); at := at + 5 + n; INC(index)
+    ELSIF kind = Format THEN
+      FormatRecord(Read64(at + 1)); at := at + 9
+    ELSE
+      ASSERT(kind = Fixed);
+      FixedRecord(Read64(at + 1), Read64(at + 9)); at := at + 17
+    END
+  END;
+  Flush;
+  RETURN 0
+END main;
+END Main.

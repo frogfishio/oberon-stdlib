@@ -1,0 +1,24 @@
+MODULE Net.IP;
+
+(* A network-order address, padded with zeroes after the four IPv4 bytes. *)
+TYPE Octets* = ARRAY 16 OF BYTE;
+
+PROCEDURE ToOctets*(a: Address; VAR data: Octets);
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO 15 DO data[i] := a.octets[i] END
+END ToOctets;
+
+PROCEDURE FromOctets*(family: INTEGER; data: Octets; VAR a: Address): BOOLEAN;
+VAR i, size: INTEGER; temp: Address; ok: BOOLEAN;
+BEGIN
+  ok := (family = IPv4) OR (family = IPv6);
+  IF ok THEN
+    temp.v6 := family = IPv6;
+    IF temp.v6 THEN size := 16 ELSE size := 4 END;
+    FOR i := 0 TO size - 1 DO temp.octets[i] := data[i] END;
+    a := temp
+  END;
+  RETURN ok
+END FromOctets;
+END Net.IP.

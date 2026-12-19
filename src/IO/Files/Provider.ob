@@ -1,0 +1,63 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+MODULE IO.Files;
+IMPORT IO, Bytes, T := IO.Transfer;
+
+(* Exact transfers on an open file: the shared IO.Transfer algorithm driven by
+   ReadSome and WriteSome. Host codes are translated once, inside those
+   primitives. Reason(f) keeps the detail of the stop. *)
+PROCEDURE ReadTransfer*(VAR f: File; VAR dst: ARRAY OF BYTE;
+                        VAR t: T.State; VAR n: INTEGER): INTEGER;
+VAR start, count, got, status: INTEGER;
+BEGIN
+  T.Resume(t, T.Read, LEN(dst));
+  WHILE T.Next(t, start, count) DO
+    status := ReadSome(f, dst, start, count, got);
+    T.Step(t, status, got)
+  END;
+  RETURN T.Finish(t, n)
+END ReadTransfer;
+
+PROCEDURE ReadExactRange*(VAR f: File; VAR dst: ARRAY OF BYTE;
+                          part: Bytes.Range; VAR n: INTEGER): INTEGER;
+VAR t: T.State; status: INTEGER;
+BEGIN
+  status := T.Begin(t, T.Read, LEN(dst), part);
+  RETURN ReadTransfer(f, dst, t, n)
+END ReadExactRange;
+
+PROCEDURE ReadExact*(VAR f: File; VAR dst: ARRAY OF BYTE; VAR n: INTEGER): INTEGER;
+VAR part: Bytes.Range;
+BEGIN
+  part.start := 0; part.count := LEN(dst);
+  RETURN ReadExactRange(f, dst, part, n)
+END ReadExact;
+
+PROCEDURE WriteTransfer*(VAR f: File; src: ARRAY OF BYTE;
+                         VAR t: T.State; VAR n: INTEGER): INTEGER;
+VAR start, count, got, status: INTEGER;
+BEGIN
+  T.Resume(t, T.Write, LEN(src));
+  WHILE T.Next(t, start, count) DO
+    status := WriteSome(f, src, start, count, got);
+    T.Step(t, status, got)
+  END;
+  RETURN T.Finish(t, n)
+END WriteTransfer;
+
+PROCEDURE WriteAllRange*(VAR f: File; src: ARRAY OF BYTE;
+                         part: Bytes.Range; VAR sent: INTEGER): INTEGER;
+VAR t: T.State; status: INTEGER;
+BEGIN
+  status := T.Begin(t, T.Write, LEN(src), part);
+  RETURN WriteTransfer(f, src, t, sent)
+END WriteAllRange;
+
+PROCEDURE WriteAll*(VAR f: File; src: ARRAY OF BYTE; VAR n: INTEGER): INTEGER;
+VAR part: Bytes.Range;
+BEGIN
+  part.start := 0; part.count := LEN(src);
+  RETURN WriteAllRange(f, src, part, n)
+END WriteAll;
+END IO.Files.

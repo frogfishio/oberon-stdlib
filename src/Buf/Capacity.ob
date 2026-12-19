@@ -1,0 +1,28 @@
+MODULE Buf;
+
+(* Only the first used bytes are live. Never subtract an unchecked length. *)
+PROCEDURE Available*(data: ARRAY OF BYTE; used: INTEGER): INTEGER;
+VAR room: INTEGER;
+BEGIN
+  room := -1;
+  IF (used >= 0) & (used <= LEN(data)) THEN room := LEN(data) - used END;
+  RETURN room
+END Available;
+
+PROCEDURE AppendByte*(VAR dst: ARRAY OF BYTE; VAR used: INTEGER; value: BYTE): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := Available(dst, used) > 0;
+  IF ok THEN dst[used] := value; INC(used) END;
+  RETURN ok
+END AppendByte;
+
+(* Shrinking changes only the live length. It never erases or exposes bytes. *)
+PROCEDURE Truncate*(VAR dst: ARRAY OF BYTE; VAR used: INTEGER; length: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := (Available(dst, used) >= 0) & (length >= 0) & (length <= used);
+  IF ok THEN used := length END;
+  RETURN ok
+END Truncate;
+END Buf.

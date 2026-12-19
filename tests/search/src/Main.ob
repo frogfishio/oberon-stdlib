@@ -1,0 +1,376 @@
+MODULE Main;
+(* Search acceptance, heap-free client (built with --heap none).
+
+   Bytes.Find, Bytes.Contains and Bytes.FindRange, and Text.Strings.Find,
+   are compared case by case with the naive scans in Naive, and section by
+   section with the Python oracle in check.py through a digest of every
+   result in enumeration order (Expect, generated). Coords (generated)
+   holds the FindRange coordinate table. *)
+IMPORT Bytes, S := Text.Strings, N := Naive, E := Expect, Coords;
+
+CONST Sentinel = -77; Room = 40; PatternRoom = 16; At = 5; PatternAt = 2;
+  MaxHay = 10; MaxNeedle = 6; RandomRoom = 300;
+
+VAR
+  h1: ARRAY 1 OF BYTE; h2: ARRAY 2 OF BYTE; h3: ARRAY 3 OF BYTE;
+  h4: ARRAY 4 OF BYTE; h5: ARRAY 5 OF BYTE; h6: ARRAY 6 OF BYTE; h7: ARRAY 7 OF BYTE;
+  h8: ARRAY 8 OF BYTE; h9: ARRAY 9 OF BYTE; h10: ARRAY 10 OF BYTE;
+  n1: ARRAY 1 OF BYTE; n2: ARRAY 2 OF BYTE; n3: ARRAY 3 OF BYTE;
+  n4: ARRAY 4 OF BYTE; n5: ARRAY 5 OF BYTE; n6: ARRAY 6 OF BYTE;
+  r37: ARRAY 37 OF BYTE; r64: ARRAY 64 OF BYTE; r100: ARRAY 100 OF BYTE;
+  r255: ARRAY 255 OF BYTE; r299: ARRAY 299 OF BYTE;
+  n7: ARRAY 7 OF BYTE; n8: ARRAY 8 OF BYTE; n9: ARRAY 9 OF BYTE; n10: ARRAY 10 OF BYTE;
+  n11: ARRAY 11 OF BYTE; n12: ARRAY 12 OF BYTE;
+  c1: ARRAY 1 OF CHAR; c2: ARRAY 2 OF CHAR; c3: ARRAY 3 OF CHAR;
+  c4: ARRAY 4 OF CHAR; c5: ARRAY 5 OF CHAR; c6: ARRAY 6 OF CHAR; c7: ARRAY 7 OF CHAR;
+  c8: ARRAY 8 OF CHAR; c9: ARRAY 9 OF CHAR; c10: ARRAY 10 OF CHAR;
+  d1: ARRAY 1 OF CHAR; d2: ARRAY 2 OF CHAR; d3: ARRAY 3 OF CHAR;
+  d4: ARRAY 4 OF CHAR; d5: ARRAY 5 OF CHAR; d6: ARRAY 6 OF CHAR;
+  hay, needle: ARRAY RandomRoom OF BYTE;     (* current case, lengths size and m *)
+  chay: ARRAY MaxHay OF CHAR; cneedle: ARRAY MaxNeedle OF CHAR;
+  w: ARRAY Room OF BYTE; p: ARRAY PatternRoom OF BYTE;
+  big: ARRAY 24 OF CHAR; small: ARRAY 12 OF CHAR;
+  rhay: ARRAY 256 OF CHAR; rneedle: ARRAY 16 OF CHAR;
+  size, m, hayCode: INTEGER;
+  a0, a1: BYTE; ch0, ch1: CHAR;
+  found: INTEGER; has: BOOLEAN;
+  hash, cases: INTEGER;
+
+(* ---- Bytes ---- *)
+
+PROCEDURE Load(VAR dst: ARRAY OF BYTE; src: ARRAY OF BYTE);
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(dst) - 1 DO dst[i] := src[i] END
+END Load;
+
+PROCEDURE Query(src, pat: ARRAY OF BYTE);
+BEGIN
+  found := Bytes.Find(src, pat); has := Bytes.Contains(src, pat);
+  ASSERT(found = N.FindBytes(src, 0, LEN(src), pat, 0, LEN(pat)));
+  ASSERT(has = (found >= 0))
+END Query;
+
+PROCEDURE WithNeedle(src: ARRAY OF BYTE);
+BEGIN
+  CASE m OF
+    1: Load(n1, needle); Query(src, n1)
+  | 2: Load(n2, needle); Query(src, n2)
+  | 3: Load(n3, needle); Query(src, n3)
+  | 4: Load(n4, needle); Query(src, n4)
+  | 5: Load(n5, needle); Query(src, n5)
+  | 6: Load(n6, needle); Query(src, n6)
+  | 7: Load(n7, needle); Query(src, n7)
+  | 8: Load(n8, needle); Query(src, n8)
+  | 9: Load(n9, needle); Query(src, n9)
+  | 10: Load(n10, needle); Query(src, n10)
+  | 11: Load(n11, needle); Query(src, n11)
+  | 12: Load(n12, needle); Query(src, n12)
+  END
+END WithNeedle;
+
+(* Bytes.Find and Contains on arrays whose LEN is exactly size and m.
+   The language has no zero-length arrays, so empty hays and needles are
+   covered through FindRange and the terminated Strings arrays. *)
+PROCEDURE Exact;
+BEGIN
+  CASE size OF
+    1: Load(h1, hay); WithNeedle(h1)
+  | 2: Load(h2, hay); WithNeedle(h2)
+  | 3: Load(h3, hay); WithNeedle(h3)
+  | 4: Load(h4, hay); WithNeedle(h4)
+  | 5: Load(h5, hay); WithNeedle(h5)
+  | 6: Load(h6, hay); WithNeedle(h6)
+  | 7: Load(h7, hay); WithNeedle(h7)
+  | 8: Load(h8, hay); WithNeedle(h8)
+  | 9: Load(h9, hay); WithNeedle(h9)
+  | 10: Load(h10, hay); WithNeedle(h10)
+  | 37: Load(r37, hay); WithNeedle(r37)
+  | 64: Load(r64, hay); WithNeedle(r64)
+  | 100: Load(r100, hay); WithNeedle(r100)
+  | 255: Load(r255, hay); WithNeedle(r255)
+  | 299: Load(r299, hay); WithNeedle(r299)
+  END
+END Exact;
+
+(* FindRange through its public entry point. The result must be valid,
+   absolute and equal to the naive scan of the same window. *)
+PROCEDURE Located(src: ARRAY OF BYTE; ps, pc: INTEGER;
+                  pat: ARRAY OF BYTE; qs, qc: INTEGER): INTEGER;
+VAR part, pattern: Bytes.Range; index: INTEGER;
+BEGIN
+  part.start := ps; part.count := pc; pattern.start := qs; pattern.count := qc;
+  index := Sentinel;
+  ASSERT(Bytes.FindRange(src, part, pat, pattern, index));
+  ASSERT(index = N.FindBytes(src, ps, pc, pat, qs, qc));
+  ASSERT((index = -1) OR (index >= ps) & (index <= ps + pc - qc));
+  RETURN index
+END Located;
+
+(* w holds the hay at origin. Every byte outside it continues the needle
+   periodically, so a scan that reads before the start or past the end of
+   the window (a stale tail) meets false matches. *)
+PROCEDURE Window(origin: INTEGER);
+VAR k: INTEGER;
+BEGIN
+  FOR k := 0 TO Room - 1 DO
+    IF (k >= origin) & (k < origin + size) THEN w[k] := hay[k - origin]
+    ELSIF m > 0 THEN w[k] := needle[(k - origin - size) MOD m]
+    ELSE w[k] := a1
+    END
+  END
+END Window;
+
+(* p holds the needle at PatternAt, surrounded by bytes that would make
+   a longer or shifted pattern if read. *)
+PROCEDURE Pattern;
+VAR k: INTEGER;
+BEGIN
+  FOR k := 0 TO PatternRoom - 1 DO
+    IF (k >= PatternAt) & (k < PatternAt + m) THEN p[k] := needle[k - PatternAt]
+    ELSIF k < PatternAt THEN p[k] := a1
+    ELSE p[k] := a0
+    END
+  END
+END Pattern;
+
+PROCEDURE BytesPair;
+VAR shift, part: INTEGER;
+BEGIN
+  IF (size > 0) & (m > 0) THEN
+    Exact;
+    hash := N.Mix(hash, found);
+    IF has THEN hash := N.Mix(hash, 1) ELSE hash := N.Mix(hash, 0) END
+  END;
+  Pattern;
+  Window(0); hash := N.Mix(hash, Located(w, 0, size, p, PatternAt, m));
+  Window(At); hash := N.Mix(hash, Located(w, At, size, p, PatternAt, m));
+  (* Aliasing: the pattern lies in the searched array, outside the window. *)
+  hash := N.Mix(hash, Located(w, At, size, w, At + size, m));
+  (* Aliasing: the pattern is a piece of the window itself. *)
+  shift := (m + hayCode) MOD (size + 1);
+  part := m; IF part > size - shift THEN part := size - shift END;
+  hash := N.Mix(hash, Located(w, At, size, w, At + shift, part));
+  INC(cases)
+END BytesPair;
+
+PROCEDURE Spell(VAR a: ARRAY OF BYTE; length, bits: INTEGER);
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO length - 1 DO
+    IF ODD(bits) THEN a[i] := a1 ELSE a[i] := a0 END;
+    bits := bits DIV 2
+  END
+END Spell;
+
+(* Every hay of up to MaxHay bytes against every needle of up to
+   MaxNeedle bytes over the alphabet {x, y}, shortest first, codes
+   ascending, bit i of the code choosing byte i. *)
+PROCEDURE BytesExhaustive(x, y: INTEGER);
+VAR l, code, k, ncode: INTEGER;
+BEGIN
+  a0 := x; a1 := y;
+  FOR l := 0 TO MaxHay DO
+    FOR code := 0 TO LSL(1, l) - 1 DO
+      size := l; hayCode := code; Spell(hay, l, code);
+      FOR k := 0 TO MaxNeedle DO
+        FOR ncode := 0 TO LSL(1, k) - 1 DO
+          m := k; Spell(needle, k, ncode); BytesPair
+        END
+      END
+    END
+  END
+END BytesExhaustive;
+
+PROCEDURE Symbol(index: INTEGER): INTEGER;
+VAR v: INTEGER;
+BEGIN
+  CASE index OF
+    0: v := 0 | 1: v := 255 | 2: v := 97 | 3: v := 98 | 4: v := 1 | 5: v := 0
+  END;
+  RETURN v
+END Symbol;
+
+(* Seeded random cases. check.py replays the same draws (random_bytes). *)
+PROCEDURE BytesRandom(seed, total: INTEGER);
+VAR x, c, i, k, off, mode, at, period, ws, wc: INTEGER;
+BEGIN
+  x := seed;
+  FOR c := 1 TO total DO
+    CASE N.Draw(x, 5) OF
+      0: size := 37 | 1: size := 64 | 2: size := 100 | 3: size := 255 | 4: size := 299
+    END;
+    k := 1 + N.Draw(x, 3); off := N.Draw(x, 4);
+    FOR i := 0 TO size - 1 DO hay[i] := Symbol(off + N.Draw(x, k)) END;
+    mode := N.Draw(x, 4); m := N.Draw(x, 13);
+    IF mode = 0 THEN
+      FOR i := 0 TO m - 1 DO needle[i] := Symbol(off + N.Draw(x, k)) END
+    ELSIF mode <= 2 THEN
+      at := N.Draw(x, size - m + 1);
+      FOR i := 0 TO m - 1 DO needle[i] := hay[at + i] END;
+      IF (mode = 2) & (m > 0) THEN needle[m - 1] := Symbol(off + N.Draw(x, k)) END
+    ELSE
+      period := 1 + N.Draw(x, 3);
+      FOR i := 0 TO m - 1 DO needle[i] := hay[i MOD period] END
+    END;
+    IF m > 0 THEN Exact; hash := N.Mix(hash, found) END;
+    ws := N.Draw(x, size + 1); wc := N.Draw(x, size - ws + 1);
+    hash := N.Mix(hash, Located(hay, ws, wc, needle, 0, m));
+    INC(cases)
+  END
+END BytesRandom;
+
+(* ---- Text.Strings ---- *)
+
+PROCEDURE LoadChars(VAR dst: ARRAY OF CHAR; src: ARRAY OF CHAR);
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(dst) - 1 DO dst[i] := src[i] END
+END LoadChars;
+
+PROCEDURE Chars(src, pat: ARRAY OF CHAR);
+BEGIN
+  found := S.Find(src, pat);
+  ASSERT(found = N.FindChars(src, pat))
+END Chars;
+
+PROCEDURE CharNeedle(src: ARRAY OF CHAR);
+BEGIN
+  CASE m OF
+    1: LoadChars(d1, cneedle); Chars(src, d1)
+  | 2: LoadChars(d2, cneedle); Chars(src, d2)
+  | 3: LoadChars(d3, cneedle); Chars(src, d3)
+  | 4: LoadChars(d4, cneedle); Chars(src, d4)
+  | 5: LoadChars(d5, cneedle); Chars(src, d5)
+  | 6: LoadChars(d6, cneedle); Chars(src, d6)
+  END
+END CharNeedle;
+
+(* Full arrays: LEN is the extent unless the content holds 0X. *)
+PROCEDURE ExactChars;
+BEGIN
+  CASE size OF
+    1: LoadChars(c1, chay); CharNeedle(c1)
+  | 2: LoadChars(c2, chay); CharNeedle(c2)
+  | 3: LoadChars(c3, chay); CharNeedle(c3)
+  | 4: LoadChars(c4, chay); CharNeedle(c4)
+  | 5: LoadChars(c5, chay); CharNeedle(c5)
+  | 6: LoadChars(c6, chay); CharNeedle(c6)
+  | 7: LoadChars(c7, chay); CharNeedle(c7)
+  | 8: LoadChars(c8, chay); CharNeedle(c8)
+  | 9: LoadChars(c9, chay); CharNeedle(c9)
+  | 10: LoadChars(c10, chay); CharNeedle(c10)
+  END
+END ExactChars;
+
+(* Terminated arrays. After the 0X the hay storage repeats the needle and
+   the needle storage holds more pattern-like characters, so reading past
+   either terminator changes answers. *)
+PROCEDURE Terminated;
+VAR k: INTEGER;
+BEGIN
+  FOR k := 0 TO LEN(big) - 1 DO
+    IF k < size THEN big[k] := chay[k]
+    ELSIF k = size THEN big[k] := 0X
+    ELSIF m > 0 THEN big[k] := cneedle[(k - size - 1) MOD m]
+    ELSE big[k] := ch1
+    END
+  END;
+  FOR k := 0 TO LEN(small) - 1 DO
+    IF k < m THEN small[k] := cneedle[k]
+    ELSIF k = m THEN small[k] := 0X
+    ELSE small[k] := ch0
+    END
+  END;
+  Chars(big, small)
+END Terminated;
+
+PROCEDURE SpellChars(VAR a: ARRAY OF CHAR; length, bits: INTEGER);
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO length - 1 DO
+    IF ODD(bits) THEN a[i] := ch1 ELSE a[i] := ch0 END;
+    bits := bits DIV 2
+  END
+END SpellChars;
+
+PROCEDURE StringsExhaustive(x, y: CHAR);
+VAR l, code, k, ncode: INTEGER;
+BEGIN
+  ch0 := x; ch1 := y;
+  FOR l := 0 TO MaxHay DO
+    FOR code := 0 TO LSL(1, l) - 1 DO
+      size := l; SpellChars(chay, l, code);
+      FOR k := 0 TO MaxNeedle DO
+        FOR ncode := 0 TO LSL(1, k) - 1 DO
+          m := k; SpellChars(cneedle, k, ncode);
+          IF (size > 0) & (m > 0) THEN ExactChars; hash := N.Mix(hash, found) END;
+          Terminated; hash := N.Mix(hash, found);
+          INC(cases)
+        END
+      END
+    END
+  END
+END StringsExhaustive;
+
+PROCEDURE CharSymbol(index: INTEGER): CHAR;
+VAR v: CHAR;
+BEGIN
+  CASE index OF
+    0: v := "a" | 1: v := "b" | 2: v := CHR(1F642H) | 3: v := CHR(0E9H)
+  | 4: v := CHR(301H) | 5: v := 0X
+  END;
+  RETURN v
+END CharSymbol;
+
+(* Seeded random terminated arrays; check.py replays them (random_strings). *)
+PROCEDURE StringsRandom(seed, total: INTEGER);
+VAR x, c, i, k, off, n, mode, at, period: INTEGER;
+BEGIN
+  x := seed;
+  FOR c := 1 TO total DO
+    n := N.Draw(x, 201); k := 1 + N.Draw(x, 3); off := N.Draw(x, 4);
+    FOR i := 0 TO n - 1 DO rhay[i] := CharSymbol(off + N.Draw(x, k)) END;
+    mode := N.Draw(x, 4); m := N.Draw(x, 13);
+    IF (mode = 0) OR (m > n) THEN
+      FOR i := 0 TO m - 1 DO rneedle[i] := CharSymbol(off + N.Draw(x, k)) END
+    ELSIF mode <= 2 THEN
+      at := N.Draw(x, n - m + 1);
+      FOR i := 0 TO m - 1 DO rneedle[i] := rhay[at + i] END;
+      IF (mode = 2) & (m > 0) THEN rneedle[m - 1] := CharSymbol(off + N.Draw(x, k)) END
+    ELSE
+      period := 1 + N.Draw(x, 3);
+      FOR i := 0 TO m - 1 DO rneedle[i] := rhay[i MOD period] END
+    END;
+    (* Terminate; the storage after 0X holds live-looking characters. *)
+    FOR i := n TO LEN(rhay) - 1 DO
+      IF i = n THEN rhay[i] := 0X ELSE rhay[i] := CharSymbol(off) END
+    END;
+    FOR i := m TO LEN(rneedle) - 1 DO
+      IF i = m THEN rneedle[i] := 0X ELSE rneedle[i] := CharSymbol(off) END
+    END;
+    Chars(rhay, rneedle); hash := N.Mix(hash, found);
+    INC(cases)
+  END
+END StringsRandom;
+
+PROCEDURE Section(digest, count: INTEGER);
+BEGIN
+  ASSERT(cases = count);
+  ASSERT(hash = digest);
+  hash := 0; cases := 0
+END Section;
+
+PROCEDURE main*(): INTEGER;
+BEGIN
+  hash := 0; cases := 0;
+  BytesExhaustive(0, 255); Section(E.BytesFF, E.BytesFFCases);
+  BytesExhaustive(97, 98); Section(E.BytesAB, E.BytesABCases);
+  BytesRandom(E.BytesSeed, E.BytesRandomCases); Section(E.BytesRandom, E.BytesRandomCases);
+  Coords.Run;
+  StringsExhaustive("a", "b"); Section(E.StringsAB, E.StringsABCases);
+  StringsExhaustive("a", 0X); Section(E.StringsNul, E.StringsNulCases);
+  StringsRandom(E.StringsSeed, E.StringsRandomCases); Section(E.StringsRandom, E.StringsRandomCases);
+  Coords.Strings
+RETURN 0 END main;
+END Main.

@@ -1,0 +1,42 @@
+MODULE Main;
+IMPORT B := Text.Builder, Text, U := Text.UTF8, Bytes, Owner;
+
+PROCEDURE Ownership;
+VAR a, b: B.Builder; empty, saved, again, decoded: STRING;
+    scratch: ARRAY 5 OF BYTE; live: Bytes.Range; at, status, i: INTEGER;
+BEGIN
+  ASSERT(B.Init(a, 4)); empty := B.Snapshot(a);
+  ASSERT(B.Append(a, "abc")); saved := B.Snapshot(a); again := B.Snapshot(a);
+  Check(a, "abc", 3, 1);
+  ASSERT(B.Append(a, "d")); Check(a, "abcd", 4, 0);
+  B.Reset(a); ASSERT(B.Append(a, "x")); ASSERT(B.Init(a, 0));
+  ASSERT((empty = "") & (saved = "abc") & (again = "abc"));
+  ASSERT(B.Init(a, 6) & B.Append(a, "é")); saved := B.Snapshot(a);
+  ASSERT(B.Append(a, saved) & B.Append(a, saved));
+  ASSERT(~B.Append(a, saved)); Check(a, "ééé", 6, 0); ASSERT(saved = "é");
+  ASSERT(B.Init(a, 5) & B.Append(a, "ab")); b := a;
+  ASSERT(B.Append(a, "c") & B.Append(b, "é"));
+  Check(a, "abc", 3, 2); Check(b, "abé", 4, 1);
+  B.Reset(a); Check(b, "abé", 4, 1);
+  saved := Owner.Saved();
+  ASSERT(B.Init(a, 4) & B.Append(a, "next")); ASSERT(saved = "helper!");
+  scratch[0] := 99; scratch[1] := 97; scratch[2] := 102;
+  scratch[3] := 195; scratch[4] := 169; live.start := 0; live.count := 5;
+  status := Text.DecodeField(scratch, live, decoded, at);
+  ASSERT((status = U.Ok) & B.Init(a, 6) & B.Append(a, decoded));
+  FOR i := 0 TO 4 DO scratch[i] := 0 END;
+  decoded := ""; ASSERT(B.Append(a, "!")); Check(a, "café!", 6, 0);
+  ASSERT(B.Init(a, 2) & B.Init(b, 5));
+  ASSERT(B.Append(a, "x") & B.Append(b, "ok")); saved := B.Snapshot(b);
+  ASSERT(~B.Append(a, "é")); Check(a, "x", 1, 1); Check(b, "ok", 2, 3);
+  ASSERT(B.Append(a, "y") & B.Append(b, "!")); ASSERT(saved = "ok");
+  Check(a, "xy", 2, 0); Check(b, "ok!", 3, 2);
+  saved := Owner.Grow(b); ASSERT(saved = "ab");
+  again := B.Snapshot(b);
+  ASSERT((B.UTF8Length(b) = 2050) & (B.Available(b) = 2950));
+  ASSERT((LEN(again) = 1026) & Text.StartsWith(again, "ab"));
+  FOR i := 2 TO 1025 DO ASSERT(ORD(again[i]) = 233) END;
+  ASSERT(B.Init(b, 0)); ASSERT((saved = "ab") & (LEN(again) = 1026));
+  saved := ""; again := ""
+END Ownership;
+END Main.

@@ -1,0 +1,102 @@
+MODULE Counting;
+IMPORT IO, Bytes, M := IO.Memory, T := IO.Transfer;
+
+(* A third-party wrapper. It contains its inner provider by value, forwards
+   the field by VAR, offers at most cap bytes per call and counts provider
+   calls and confirmed bytes. It stores no reference to another provider or
+   to any array. *)
+TYPE Writer* = RECORD inner*: M.Sink; cap, calls, bytes: INTEGER END;
+     Reader* = RECORD inner*: M.Source; cap, calls, bytes: INTEGER END;
+
+PROCEDURE InitWriter*(VAR w: Writer; limit, cap: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := (cap > 0) & M.InitSink(w.inner, limit);
+  IF ok THEN w.cap := cap; w.calls := 0; w.bytes := 0 END;
+  RETURN ok
+END InitWriter;
+
+PROCEDURE InitReader*(VAR r: Reader; live, cap: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := (cap > 0) & M.InitSource(r.inner, live);
+  IF ok THEN r.cap := cap; r.calls := 0; r.bytes := 0 END;
+  RETURN ok
+END InitReader;
+
+PROCEDURE WriterCalls*(w: Writer): INTEGER;
+BEGIN RETURN w.calls END WriterCalls;
+
+PROCEDURE WriterBytes*(w: Writer): INTEGER;
+BEGIN RETURN w.bytes END WriterBytes;
+
+PROCEDURE ReaderCalls*(r: Reader): INTEGER;
+BEGIN RETURN r.calls END ReaderCalls;
+
+PROCEDURE ReaderBytes*(r: Reader): INTEGER;
+BEGIN RETURN r.bytes END ReaderBytes;
+
+PROCEDURE WriteSome*(VAR w: Writer; VAR storage: ARRAY OF BYTE; src: ARRAY OF BYTE;
+                     start, count: INTEGER; VAR n: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF Bytes.ValidRange(LEN(src), start, count) & (count > w.cap) THEN count := w.cap END;
+  status := M.WriteSome(w.inner, storage, src, start, count, n);
+  IF count > 0 THEN INC(w.calls) END;
+  IF status = IO.Ok THEN INC(w.bytes, n) END;
+  RETURN status
+END WriteSome;
+
+PROCEDURE ReadSome*(VAR r: Reader; storage: ARRAY OF BYTE; VAR dst: ARRAY OF BYTE;
+                    start, count: INTEGER; VAR n: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF Bytes.ValidRange(LEN(dst), start, count) & (count > r.cap) THEN count := r.cap END;
+  status := M.ReadSome(r.inner, storage, dst, start, count, n);
+  IF count > 0 THEN INC(r.calls) END;
+  IF status = IO.Ok THEN INC(r.bytes, n) END;
+  RETURN status
+END ReadSome;
+
+PROCEDURE WriteTransfer*(VAR w: Writer; VAR storage: ARRAY OF BYTE; src: ARRAY OF BYTE;
+                         VAR t: T.State; VAR n: INTEGER): INTEGER;
+VAR start, count, got, status: INTEGER;
+BEGIN
+  T.Resume(t, T.Write, LEN(src));
+  WHILE T.Next(t, start, count) DO
+    status := WriteSome(w, storage, src, start, count, got);
+    T.Step(t, status, got)
+  END;
+  RETURN T.Finish(t, n)
+END WriteTransfer;
+
+PROCEDURE WriteAll*(VAR w: Writer; VAR storage: ARRAY OF BYTE; src: ARRAY OF BYTE;
+                    VAR n: INTEGER): INTEGER;
+VAR t: T.State; part: Bytes.Range; status: INTEGER;
+BEGIN
+  part.start := 0; part.count := LEN(src);
+  status := T.Begin(t, T.Write, LEN(src), part);
+  RETURN WriteTransfer(w, storage, src, t, n)
+END WriteAll;
+
+PROCEDURE ReadTransfer*(VAR r: Reader; storage: ARRAY OF BYTE; VAR dst: ARRAY OF BYTE;
+                        VAR t: T.State; VAR n: INTEGER): INTEGER;
+VAR start, count, got, status: INTEGER;
+BEGIN
+  T.Resume(t, T.Read, LEN(dst));
+  WHILE T.Next(t, start, count) DO
+    status := ReadSome(r, storage, dst, start, count, got);
+    T.Step(t, status, got)
+  END;
+  RETURN T.Finish(t, n)
+END ReadTransfer;
+
+PROCEDURE ReadExact*(VAR r: Reader; storage: ARRAY OF BYTE; VAR dst: ARRAY OF BYTE;
+                     VAR n: INTEGER): INTEGER;
+VAR t: T.State; part: Bytes.Range; status: INTEGER;
+BEGIN
+  part.start := 0; part.count := LEN(dst);
+  status := T.Begin(t, T.Read, LEN(dst), part);
+  RETURN ReadTransfer(r, storage, dst, t, n)
+END ReadExact;
+END Counting.

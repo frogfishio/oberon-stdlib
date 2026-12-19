@@ -1,0 +1,105 @@
+MODULE Bits.U64;
+
+(* Native unsigned 64-bit words without importing SYSTEM in the caller.
+   Checked operations return FALSE and preserve the destination when the
+   exact result is outside 0 through 2^64 - 1. Wrap operations are
+   explicitly modular and never fail. *)
+IMPORT SYSTEM;
+
+CONST
+  Max* = SYSTEM.VAL(UINT64, -1);
+  Zero = SYSTEM.VAL(UINT64, 0);
+  One = SYSTEM.VAL(UINT64, 1);
+  High = SYSTEM.VAL(UINT64, 9223372036854775807);
+
+(* The same 64 bits as an INTEGER word, for use with Bits. *)
+PROCEDURE ToWord*(value: UINT64): INTEGER;
+BEGIN RETURN SYSTEM.VAL(INTEGER, value) END ToWord;
+
+(* The same 64 bits as an unsigned value. FromWord(-1) = Max. *)
+PROCEDURE FromWord*(word: INTEGER): UINT64;
+BEGIN RETURN SYSTEM.VAL(UINT64, word) END FromWord;
+
+(* Value conversion. Fails for a negative INTEGER. *)
+PROCEDURE FromInteger*(x: INTEGER; VAR value: UINT64): BOOLEAN;
+BEGIN
+  IF x >= 0 THEN value := SYSTEM.VAL(UINT64, x) END;
+  RETURN x >= 0
+END FromInteger;
+
+(* Value conversion. Fails above 2^63 - 1. *)
+PROCEDURE ToInteger*(value: UINT64; VAR x: INTEGER): BOOLEAN;
+BEGIN
+  IF value <= High THEN x := SYSTEM.VAL(INTEGER, value) END;
+  RETURN value <= High
+END ToInteger;
+
+PROCEDURE Add*(a, b: UINT64; VAR result: UINT64): BOOLEAN;
+VAR sum: UINT64; ok: BOOLEAN;
+BEGIN
+  sum := SYSTEM.ADD64(a, b); ok := sum >= a;
+  IF ok THEN result := sum END;
+  RETURN ok
+END Add;
+
+PROCEDURE Subtract*(a, b: UINT64; VAR result: UINT64): BOOLEAN;
+BEGIN
+  IF a >= b THEN result := SYSTEM.SUB64(a, b) END;
+  RETURN a >= b
+END Subtract;
+
+PROCEDURE Multiply*(a, b: UINT64; VAR result: UINT64): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := SYSTEM.MULHI64(a, b) = Zero;
+  IF ok THEN result := SYSTEM.MUL64(a, b) END;
+  RETURN ok
+END Multiply;
+
+(* Unsigned quotient rounded toward zero. Requires b # 0. *)
+PROCEDURE Quotient(a, b: UINT64): UINT64;
+VAR q, rest: UINT64; half: INTEGER;
+BEGIN
+  IF b > High THEN
+    (* A divisor of 2^63 or more fits at most once. *)
+    IF a >= b THEN q := One ELSE q := Zero END
+  ELSIF a <= High THEN
+    q := SYSTEM.VAL(UINT64, SYSTEM.VAL(INTEGER, a) DIV SYSTEM.VAL(INTEGER, b))
+  ELSE
+    (* With a = 2h + t and h = kb + s, the quotient is 2k or 2k + 1
+       because 2s + t < 2b. *)
+    half := ORD(BITS(ASR(SYSTEM.VAL(INTEGER, a), 1)) - {63});
+    q := SYSTEM.VAL(UINT64, LSL(half DIV SYSTEM.VAL(INTEGER, b), 1));
+    rest := SYSTEM.SUB64(a, SYSTEM.MUL64(q, b));
+    IF rest >= b THEN q := SYSTEM.ADD64(q, One) END
+  END;
+  RETURN q
+END Quotient;
+
+PROCEDURE Divide*(a, b: UINT64; VAR result: UINT64): BOOLEAN;
+BEGIN
+  IF b # Zero THEN result := Quotient(a, b) END;
+  RETURN b # Zero
+END Divide;
+
+PROCEDURE Modulo*(a, b: UINT64; VAR result: UINT64): BOOLEAN;
+BEGIN
+  IF b # Zero THEN result := SYSTEM.SUB64(a, SYSTEM.MUL64(Quotient(a, b), b)) END;
+  RETURN b # Zero
+END Modulo;
+
+(* Modular arithmetic: the exact result reduced modulo 2^64. *)
+PROCEDURE WrapAdd*(a, b: UINT64): UINT64;
+BEGIN RETURN SYSTEM.ADD64(a, b) END WrapAdd;
+
+PROCEDURE WrapSubtract*(a, b: UINT64): UINT64;
+BEGIN RETURN SYSTEM.SUB64(a, b) END WrapSubtract;
+
+PROCEDURE WrapMultiply*(a, b: UINT64): UINT64;
+BEGIN RETURN SYSTEM.MUL64(a, b) END WrapMultiply;
+
+(* The upper 64 bits of the full 128-bit product. *)
+PROCEDURE MultiplyHigh*(a, b: UINT64): UINT64;
+BEGIN RETURN SYSTEM.MULHI64(a, b) END MultiplyHigh;
+
+END Bits.U64.

@@ -1,0 +1,367 @@
+MODULE Searches;
+(* Search fixture rows. check.py parses every From, Last, Cnt, CutRow, Rep,
+   Fld and SF row and recomputes the expected columns with independent Python
+   models, so keep one call per line and never use "|" inside Fld payloads.
+   Grid and Adversarial compare the library with naive scans written here. *)
+IMPORT Text, S := Text.Strings;
+
+(* Naive models over STRING scalars, independent of the library. *)
+PROCEDURE At(s, needle: STRING; i: INTEGER): BOOLEAN;
+VAR k: INTEGER;
+BEGIN
+  k := 0;
+  WHILE (k < LEN(needle)) & (s[i + k] = needle[k]) DO INC(k) END;
+  RETURN k = LEN(needle)
+END At;
+
+PROCEDURE NaiveFrom(s, needle: STRING; start: INTEGER): INTEGER;
+VAR i, found: INTEGER;
+BEGIN
+  found := -1;
+  IF (start >= 0) & (start <= LEN(s) - LEN(needle)) THEN
+    i := start;
+    WHILE (found < 0) & (i <= LEN(s) - LEN(needle)) DO
+      IF At(s, needle, i) THEN found := i END;
+      INC(i)
+    END
+  END;
+  RETURN found
+END NaiveFrom;
+
+PROCEDURE NaiveLast(s, needle: STRING): INTEGER;
+VAR i: INTEGER;
+BEGIN
+  i := LEN(s) - LEN(needle);
+  WHILE (i >= 0) & ~At(s, needle, i) DO DEC(i) END;
+  IF i < 0 THEN i := -1 END;
+  RETURN i
+END NaiveLast;
+
+PROCEDURE NaiveCount(s, needle: STRING): INTEGER;
+VAR i, n: INTEGER;
+BEGIN
+  n := 0;
+  IF LEN(needle) > 0 THEN
+    i := 0;
+    WHILE i <= LEN(s) - LEN(needle) DO
+      IF At(s, needle, i) THEN INC(n); i := i + LEN(needle) ELSE INC(i) END
+    END
+  END;
+  RETURN n
+END NaiveCount;
+
+(* FindFrom, and Find and Contains when start is 0. *)
+PROCEDURE From(s, needle: STRING; start, expected: INTEGER);
+BEGIN
+  ASSERT(Text.FindFrom(s, needle, start) = expected);
+  IF start = 0 THEN
+    ASSERT(Text.Find(s, needle) = expected);
+    ASSERT(Text.Contains(s, needle) = (expected >= 0))
+  END
+END From;
+
+PROCEDURE Last(s, needle: STRING; expected: INTEGER);
+BEGIN
+  ASSERT(Text.LastIndex(s, needle) = expected)
+END Last;
+
+PROCEDURE Cnt(s, needle: STRING; expected: INTEGER);
+BEGIN
+  ASSERT(Text.Count(s, needle) = expected)
+END Cnt;
+
+(* Outputs start as "keep" and must survive a refusal. *)
+PROCEDURE CutRow(s, separator: STRING; ok: BOOLEAN; left, right: STRING);
+VAR a, b: STRING;
+BEGIN
+  a := "keep"; b := "keep";
+  ASSERT(Text.Cut(s, separator, a, b) = ok);
+  ASSERT((a = left) & (b = right))
+END CutRow;
+
+PROCEDURE Rep(s, old, replacement: STRING; ok: BOOLEAN; expected: STRING);
+VAR result: STRING;
+BEGIN
+  result := "keep";
+  ASSERT(Text.Replace(s, old, replacement, result) = ok);
+  ASSERT(result = expected)
+END Rep;
+
+(* Fields joined by "|". The final refused NextField leaves item unchanged,
+   and an inactive scanner yields nothing. *)
+PROCEDURE Fld(s, separator: STRING; ok: BOOLEAN; count: INTEGER; joined: STRING);
+VAR scan: Text.Scanner; item, all: STRING; n: INTEGER;
+BEGIN
+  Text.Reset(scan);
+  ASSERT(Text.Fields(s, separator, scan) = ok);
+  n := 0; all := ""; item := "keep";
+  WHILE Text.NextField(scan, item) DO
+    IF n > 0 THEN all := all + "|" END;
+    all := all + item; INC(n); item := "keep"
+  END;
+  ASSERT(item = "keep");
+  ASSERT((n = count) & (all = joined))
+END Fld;
+
+(* Copy text into buf. When text is shorter than buf, terminate it with 0X and
+   fill the remaining storage with garbage that a reader past the terminator
+   would see. A text of LEN(buf) scalars fills buf with no terminator. *)
+PROCEDURE Fill(VAR buf: ARRAY OF CHAR; text: STRING; garbage: STRING);
+VAR i: INTEGER;
+BEGIN
+  ASSERT(LEN(text) <= LEN(buf));
+  FOR i := 0 TO LEN(text) - 1 DO ASSERT(text[i] # 0X); buf[i] := text[i] END;
+  IF LEN(text) < LEN(buf) THEN
+    buf[LEN(text)] := 0X;
+    FOR i := LEN(text) + 1 TO LEN(buf) - 1 DO buf[i] := garbage[0] END
+  END
+END Fill;
+
+PROCEDURE WithNeedle(src: ARRAY OF CHAR; ncap: INTEGER; needle, garbage: STRING;
+                     expected: INTEGER);
+VAR n1: ARRAY 1 OF CHAR; n2: ARRAY 2 OF CHAR; n3: ARRAY 3 OF CHAR;
+    n4: ARRAY 4 OF CHAR; n6: ARRAY 6 OF CHAR;
+BEGIN
+  IF ncap = 1 THEN Fill(n1, needle, garbage); ASSERT(S.Find(src, n1) = expected)
+  ELSIF ncap = 2 THEN Fill(n2, needle, garbage); ASSERT(S.Find(src, n2) = expected)
+  ELSIF ncap = 3 THEN Fill(n3, needle, garbage); ASSERT(S.Find(src, n3) = expected)
+  ELSIF ncap = 4 THEN Fill(n4, needle, garbage); ASSERT(S.Find(src, n4) = expected)
+  ELSE ASSERT(ncap = 6); Fill(n6, needle, garbage); ASSERT(S.Find(src, n6) = expected)
+  END
+END WithNeedle;
+
+(* Text.Strings.Find on a source of capacity cap and a needle of capacity
+   ncap, each terminated with garbage after 0X or full with no 0X. *)
+PROCEDURE SF(cap: INTEGER; text, garbage: STRING; ncap: INTEGER; needle, ngarbage: STRING;
+             expected: INTEGER);
+VAR s1: ARRAY 1 OF CHAR; s3: ARRAY 3 OF CHAR; s4: ARRAY 4 OF CHAR;
+    s6: ARRAY 6 OF CHAR; s8: ARRAY 8 OF CHAR;
+BEGIN
+  IF cap = 1 THEN Fill(s1, text, garbage); WithNeedle(s1, ncap, needle, ngarbage, expected)
+  ELSIF cap = 3 THEN Fill(s3, text, garbage); WithNeedle(s3, ncap, needle, ngarbage, expected)
+  ELSIF cap = 4 THEN Fill(s4, text, garbage); WithNeedle(s4, ncap, needle, ngarbage, expected)
+  ELSIF cap = 6 THEN Fill(s6, text, garbage); WithNeedle(s6, ncap, needle, ngarbage, expected)
+  ELSE ASSERT(cap = 8); Fill(s8, text, garbage); WithNeedle(s8, ncap, needle, ngarbage, expected)
+  END
+END SF;
+
+PROCEDURE Rows*;
+BEGIN
+  (* F01 *) From("abcab", "ab", -1, -1);
+  (* F02 *) From("abcab", "ab", 0, 0);
+  (* F03 *) From("abcab", "ab", 1, 3);
+  (* F04 *) From("abcab", "ab", 3, 3);
+  (* F05 *) From("abcab", "ab", 4, -1);
+  (* F06 *) From("abcab", "ab", 5, -1);
+  (* F07 *) From("abcab", "ab", 6, -1);
+  (* F08 *) From("abcab", "", 5, 5);
+  (* F09 *) From("abcab", "", 6, -1);
+  (* F10 *) From("abcab", "", -1, -1);
+  (* F11 *) From("abcab", "", 2, 2);
+  (* F12 *) From("", "", 0, 0);
+  (* F13 *) From("", "a", 0, -1);
+  (* F14 *) From("ab", "abc", 0, -1);
+  (* F15 *) From("abc", "abc", 0, 0);
+  (* F16 *) From("abc", "abc", 1, -1);
+  (* F17 *) From("a\0b\0b", "\0b", 2, 3);
+  (* F18 *) From("a\0b", "\0", 0, 1);
+  (* F19 *) From("\0\0\0", "\0\0", 1, 1);
+  (* F20 *) From("x🙂y🙂", "🙂", 2, 3);
+  (* F21 *) From("x🙂y🙂", "y🙂", 0, 2);
+  (* F22 *) From("e\u{301}é", "é", 0, 2);
+  (* F23 *) From("e\u{301}é", "\u{301}", 0, 1);
+  (* F24 *) From("é", "e\u{301}", 0, -1);
+  (* F25 *) From("aaaaaaab", "aaab", 0, 4);
+  (* F26 *) From("abababac", "ababac", 0, 2);
+  (* F27 *) From("aabaabaabaab", "aabaab", 1, 3);
+  (* F28 *) From("bbbbbbbba", "ba", 0, 7);
+  (* F29 *) From("\u{10FFFF}\0\u{10FFFF}", "\0\u{10FFFF}", 0, 1);
+  (* F30 *) From("abcabcabd", "abcabd", 0, 3);
+  (* F31 *) From("zzzzazzzz", "zzzz", 1, 5);
+  (* F32 *) From("abaabaabaab", "baaba", 0, 1);
+
+  (* L01 *) Last("aaa", "aa", 1);
+  (* L02 *) Last("aaaa", "aa", 2);
+  (* L03 *) Last("abcab", "ab", 3);
+  (* L04 *) Last("abcab", "", 5);
+  (* L05 *) Last("", "", 0);
+  (* L06 *) Last("", "a", -1);
+  (* L07 *) Last("ab", "abc", -1);
+  (* L08 *) Last("abab", "abab", 0);
+  (* L09 *) Last("aabaabaab", "aabaab", 3);
+  (* L10 *) Last("a\0b\0b", "\0b", 3);
+  (* L11 *) Last("\0\0\0", "\0\0", 1);
+  (* L12 *) Last("x🙂y🙂z", "🙂", 3);
+  (* L13 *) Last("éxe\u{301}", "é", 0);
+  (* L14 *) Last("éxe\u{301}", "e", 2);
+  (* L15 *) Last("baaaaaaa", "ba", 0);
+  (* L16 *) Last("abaaaaaa", "ab", 0);
+  (* L17 *) Last("ababab", "bab", 3);
+  (* L18 *) Last("zzz", "y", -1);
+  (* L19 *) Last("abcabcabd", "abcab", 3);
+  (* L20 *) Last("baabaabaa", "baab", 3);
+  (* L21 *) Last("\u{10FFFF}\0\u{10FFFF}\0", "\u{10FFFF}\0", 2);
+
+  (* N01 *) Cnt("aaaa", "aa", 2);
+  (* N02 *) Cnt("aaa", "aa", 1);
+  (* N03 *) Cnt("abcab", "ab", 2);
+  (* N04 *) Cnt("abc", "", 0);
+  (* N05 *) Cnt("", "a", 0);
+  (* N06 *) Cnt("a\0\0\0a", "\0\0", 1);
+  (* N07 *) Cnt("🙂🙂🙂", "🙂🙂", 1);
+  (* N08 *) Cnt("aabaabaab", "aab", 3);
+  (* N09 *) Cnt("abababa", "aba", 2);
+  (* N10 *) Cnt("e\u{301}éé", "é", 2);
+
+  (* U01 *) CutRow("k=v=w", "=", TRUE, "k", "v=w");
+  (* U02 *) CutRow("=", "=", TRUE, "", "");
+  (* U03 *) CutRow("abc", "", FALSE, "keep", "keep");
+  (* U04 *) CutRow("abc", "z", FALSE, "keep", "keep");
+  (* U05 *) CutRow("a::b::", "::", TRUE, "a", "b::");
+  (* U06 *) CutRow("aaa", "aa", TRUE, "", "a");
+  (* U07 *) CutRow("x\0y", "\0", TRUE, "x", "y");
+  (* U08 *) CutRow("é🙂e\u{301}", "🙂", TRUE, "é", "e\u{301}");
+  (* U09 *) CutRow("e\u{301}x", "é", FALSE, "keep", "keep");
+  (* U10 *) CutRow("ab", "abc", FALSE, "keep", "keep");
+
+  (* E01 *) Rep("aaaa", "aa", "b", TRUE, "bb");
+  (* E02 *) Rep("aaa", "aa", "b", TRUE, "ba");
+  (* E03 *) Rep("abc", "", "x", FALSE, "keep");
+  (* E04 *) Rep("abc", "z", "x", TRUE, "abc");
+  (* E05 *) Rep("abab", "ab", "ab", TRUE, "abab");
+  (* E06 *) Rep("a,b,", ",", ";", TRUE, "a;b;");
+  (* E07 *) Rep("\0a\0", "\0", "", TRUE, "a");
+  (* E08 *) Rep("🙂x🙂", "🙂", "é", TRUE, "éxé");
+  (* E09 *) Rep("aabaabaab", "aab", "", TRUE, "");
+  (* E10 *) Rep("", "a", "b", TRUE, "");
+  (* E11 *) Rep("abababa", "aba", "<>", TRUE, "<>b<>");
+  (* E12 *) Rep("e\u{301}é", "é", "e", TRUE, "e\u{301}e");
+
+  (* G01 *) Fld("a,,b,", ",", TRUE, 4, "a||b|");
+  (* G02 *) Fld("", ",", TRUE, 1, "");
+  (* G03 *) Fld("abc", "", FALSE, 0, "");
+  (* G04 *) Fld("aaa", "aa", TRUE, 2, "|a");
+  (* G05 *) Fld("aaaa", "aa", TRUE, 3, "||");
+  (* G06 *) Fld("x\0y\0", "\0", TRUE, 3, "x|y|");
+  (* G07 *) Fld("a🙂b", "🙂", TRUE, 2, "a|b");
+  (* G08 *) Fld("abc", "abcd", TRUE, 1, "abc");
+  (* G09 *) Fld(",", ",", TRUE, 2, "|");
+  (* G10 *) Fld("abababa", "aba", TRUE, 3, "|b|");
+
+  (* S01 *) SF(8, "xy", "a", 3, "aa", "z", -1);
+  (* S02 *) SF(8, "xyab", "a", 3, "ab", "z", 2);
+  (* S03 *) SF(3, "aba", "a", 2, "ba", "z", 1);
+  (* S04 *) SF(3, "aba", "a", 3, "aba", "z", 0);
+  (* S05 *) SF(3, "abc", "a", 4, "abc", "z", 0);
+  (* S06 *) SF(3, "abc", "a", 4, "abcd", "z", -1);
+  (* S07 *) SF(4, "ab", "b", 6, "ab", "b", 0);
+  (* S08 *) SF(4, "ab", "b", 6, "abb", "b", -1);
+  (* S09 *) SF(6, "", "a", 2, "a", "a", -1);
+  (* S10 *) SF(6, "abc", "c", 1, "", "z", 0);
+  (* S11 *) SF(1, "a", "z", 1, "a", "z", 0);
+  (* S12 *) SF(1, "", "a", 1, "", "a", 0);
+  (* S13 *) SF(8, "aaaaaab", "b", 4, "aab", "b", 4);
+  (* S14 *) SF(8, "abaabab", "b", 4, "abab", "a", 3);
+  (* S15 *) SF(6, "x🙂y🙂", "🙂", 2, "🙂", "z", 1);
+  (* S16 *) SF(6, "e\u{301}é", "é", 2, "é", "é", 2);
+  (* S17 *) SF(4, "ab", "a", 6, "ba", "a", -1);
+  (* S18 *) SF(8, "zzzzzzzz", "z", 6, "zzzzzz", "z", 0);
+  (* S19 *) SF(8, "b", "a", 2, "a", "z", -1);
+  (* S20 *) SF(6, "abab", "b", 4, "ab", "b", 0)
+END Rows;
+
+PROCEDURE Word(bits, length: INTEGER; x, y: STRING): STRING;
+VAR result: STRING; i: INTEGER;
+BEGIN
+  result := "";
+  FOR i := 0 TO length - 1 DO
+    IF ODD(bits) THEN result := result + y ELSE result := result + x END;
+    bits := bits DIV 2
+  END;
+  RETURN result
+END Word;
+
+(* Every source of up to 8 and needle of up to 4 scalars over {x, y}: all
+   FindFrom starts, LastIndex and Count against the naive models. *)
+PROCEDURE GridOver(x, y: STRING);
+VAR words: ARRAY 511 OF STRING; total, length, bits, a, b, start: INTEGER;
+BEGIN
+  total := 0;
+  FOR length := 0 TO 8 DO
+    FOR bits := 0 TO LSL(1, length) - 1 DO
+      words[total] := Word(bits, length, x, y); INC(total)
+    END
+  END;
+  ASSERT(total = 511);
+  FOR a := 0 TO total - 1 DO
+    FOR b := 0 TO 30 DO
+      FOR start := -1 TO LEN(words[a]) + 1 DO
+        ASSERT(Text.FindFrom(words[a], words[b], start) = NaiveFrom(words[a], words[b], start))
+      END;
+      ASSERT(Text.LastIndex(words[a], words[b]) = NaiveLast(words[a], words[b]));
+      ASSERT(Text.Count(words[a], words[b]) = NaiveCount(words[a], words[b]))
+    END
+  END
+END GridOver;
+
+(* The same grid through Text.Strings.Find, with sources terminated in a
+   9-element buffer whose tail holds x, needles in a 5-element buffer whose
+   tail holds y, against the naive model on the live prefixes. *)
+PROCEDURE StringsGrid;
+VAR src: ARRAY 9 OF CHAR; needle: ARRAY 5 OF CHAR; s, n: STRING;
+    ls, bs, ln, bn: INTEGER;
+BEGIN
+  FOR ls := 0 TO 8 DO
+    FOR bs := 0 TO LSL(1, ls) - 1 DO
+      s := Word(bs, ls, "a", "b"); Fill(src, s, "a");
+      FOR ln := 0 TO 4 DO
+        FOR bn := 0 TO LSL(1, ln) - 1 DO
+          n := Word(bn, ln, "a", "b"); Fill(needle, n, "b");
+          ASSERT(S.Find(src, needle) = NaiveFrom(s, n, 0))
+        END
+      END
+    END
+  END
+END StringsGrid;
+
+PROCEDURE Grid*;
+BEGIN
+  GridOver("a", "b");
+  GridOver("\0", "🙂");
+  StringsGrid
+END Grid;
+
+(* Long repeated prefixes, periodic needles and dense overlaps, forward and
+   reverse, against the naive models. *)
+PROCEDURE Check(s, needle: STRING);
+BEGIN
+  ASSERT(Text.Find(s, needle) = NaiveFrom(s, needle, 0));
+  ASSERT(Text.FindFrom(s, needle, 1) = NaiveFrom(s, needle, 1));
+  ASSERT(Text.LastIndex(s, needle) = NaiveLast(s, needle));
+  ASSERT(Text.Count(s, needle) = NaiveCount(s, needle))
+END Check;
+
+PROCEDURE Adversarial*;
+VAR as, ab, bas, abab, needle, tail: STRING; i: INTEGER;
+    src: ARRAY 2049 OF CHAR; pat: ARRAY 65 OF CHAR;
+BEGIN
+  as := ""; FOR i := 1 TO 2048 DO as := as + "a" END;
+  needle := ""; FOR i := 1 TO 63 DO needle := needle + "a" END;
+  ab := needle + "b"; bas := "b" + needle;
+  Check(as, ab); Check(as, bas); Check(as, needle);
+  Check(as + "b", ab); Check("b" + as, bas);
+  abab := ""; FOR i := 1 TO 1024 DO abab := abab + "ab" END;
+  tail := ""; FOR i := 1 TO 31 DO tail := tail + "ab" END;
+  Check(abab, tail + "aa"); Check(abab, tail + "ab"); Check(abab + "aa", tail + "aa");
+  Check(abab, "b" + tail);
+  (* Text.Strings on the same shapes: a full 2049-element source after one
+     terminated run, then a terminated source with garbage after 0X. *)
+  Fill(src, as + "b", "a"); Fill(pat, ab, "a");
+  ASSERT(S.Find(src, pat) = 2048 - 63);
+  src[2000] := 0X;
+  ASSERT(S.Find(src, pat) = -1);
+  Fill(pat, needle, "b");
+  ASSERT(S.Find(src, pat) = 0)
+END Adversarial;
+
+END Searches.

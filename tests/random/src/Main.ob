@@ -1,0 +1,64 @@
+MODULE Main;
+IMPORT Random;
+CONST Max = 9223372036854775807;
+
+PROCEDURE Streams;
+VAR a, b, copy: Random.State; i, x, y: INTEGER;
+BEGIN
+  ASSERT(Random.Version = 1);
+  Random.Seed(b, 0); x := Random.Next(a); ASSERT(x = Random.Next(b));
+  Random.Seed(a, 42);
+  ASSERT(Random.Next(a) = 8164166266908960033);
+  ASSERT(Random.Next(a) = 5946756016984646097);
+  ASSERT(Random.Next(a) = 5205057748083364608);
+  Random.Seed(b, 42); copy := a;
+  ASSERT(Random.Next(b) = 8164166266908960033);
+  ASSERT(Random.Next(a) = 6051908220467303853);
+  ASSERT(Random.Next(b) = 5946756016984646097);
+  ASSERT(Random.Next(copy) = 6051908220467303853);
+  FOR i := 1 TO 10000 DO
+    x := Random.Next(a); y := Random.Next(copy); ASSERT((x = y) & (x >= 0))
+  END;
+  Random.Seed(a, 42); ASSERT(Random.Next(a) = 8164166266908960033)
+END Streams;
+
+PROCEDURE Bounds;
+VAR a, b: Random.State; x, i: INTEGER;
+BEGIN
+  (* Draw five falls below 2^62 - 1. Draw six supplies the result. *)
+  Random.Seed(a, 42);
+  FOR i := 1 TO 4 DO x := Random.Next(a) END;
+  ASSERT(Random.Below(a, 4611686018427387905, x));
+  ASSERT(x = 1486093176873165985);
+  ASSERT(Random.Next(a) = 6185817756415152224);
+  Random.Seed(a, -42); b := a; x := 17;
+  ASSERT(~Random.Below(a, 0, x)); ASSERT(x = 17);
+  ASSERT(~Random.Below(a, -Max - 1, x)); ASSERT(x = 17);
+  FOR i := 1 TO 8 DO x := Random.Next(a); ASSERT(x = Random.Next(b)) END;
+  ASSERT(Random.Below(a, 1, x)); ASSERT(x = 0);
+  FOR i := 1 TO 10000 DO
+    ASSERT(Random.Below(a, i, x)); ASSERT((x >= 0) & (x < i))
+  END
+END Bounds;
+
+PROCEDURE Permutations;
+VAR a, b: Random.State; items, want: ARRAY 10 OF INTEGER;
+    data: ARRAY 10 OF BYTE; single: ARRAY 1 OF INTEGER; i: INTEGER;
+BEGIN
+  Random.Seed(a, 42); b := a;
+  single[0] := -17; Random.Shuffle(a, single); ASSERT(single[0] = -17);
+  FOR i := 0 TO 9 DO items[i] := i; data[i] := i END;
+  want[0] := 8; want[1] := 2; want[2] := 5; want[3] := 4; want[4] := 7;
+  want[5] := 6; want[6] := 1; want[7] := 0; want[8] := 9; want[9] := 3;
+  Random.Shuffle(a, items); Random.ShuffleBytes(b, data);
+  FOR i := 0 TO 9 DO ASSERT(items[i] = want[i]); ASSERT(data[i] = want[i]) END;
+  ASSERT(Random.Next(a) = 4460040621222863532);
+  ASSERT(Random.Next(b) = 4460040621222863532)
+END Permutations;
+
+PROCEDURE main*(): INTEGER;
+BEGIN
+  Streams; Bounds; Permutations;
+  RETURN 0
+END main;
+END Main.

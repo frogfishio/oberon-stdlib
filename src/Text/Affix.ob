@@ -1,0 +1,21 @@
+MODULE Text;
+
+(* Literal scalar affixes. No normalization or grapheme boundary check, so
+   removing "e" from "e" + U+0301 leaves the combining mark. Each result is
+   assigned after the last read of s, so rest may name the same variable. *)
+PROCEDURE RemovePrefix*(s, prefix: STRING; VAR rest: STRING): BOOLEAN;
+VAR found: BOOLEAN;
+BEGIN
+  found := StartsWith(s, prefix);
+  IF found THEN rest := Extract(s, LEN(prefix), LEN(s) - LEN(prefix), KeepCase) END;
+  RETURN found
+END RemovePrefix;
+
+PROCEDURE RemoveSuffix*(s, suffix: STRING; VAR rest: STRING): BOOLEAN;
+VAR found: BOOLEAN;
+BEGIN
+  found := EndsWith(s, suffix);
+  IF found THEN rest := Extract(s, 0, LEN(s) - LEN(suffix), KeepCase) END;
+  RETURN found
+END RemoveSuffix;
+END Text.

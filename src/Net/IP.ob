@@ -1,0 +1,68 @@
+MODULE Net.IP;
+
+CONST IPv4* = 4; IPv6* = 6;
+TYPE
+  Address* = RECORD v6: BOOLEAN; octets: ARRAY 16 OF BYTE END;
+  Endpoint* = RECORD addr: Address; port: INTEGER END;
+  Prefix* = RECORD network: Address; length: INTEGER END;
+
+PROCEDURE Family*(a: Address): INTEGER;
+VAR family: INTEGER;
+BEGIN
+  IF a.v6 THEN family := IPv6 ELSE family := IPv4 END;
+  RETURN family
+END Family;
+
+PROCEDURE Equal*(a, b: Address): BOOLEAN;
+VAR i: INTEGER;
+BEGIN
+  i := 0;
+  WHILE (i < 16) & (a.octets[i] = b.octets[i]) DO INC(i) END;
+  RETURN (a.v6 = b.v6) & (i = 16)
+END Equal;
+
+PROCEDURE MakeEndpoint*(a: Address; port: INTEGER; VAR result: Endpoint): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := (port >= 0) & (port <= 65535);
+  IF ok THEN result.addr := a; result.port := port END;
+  RETURN ok
+END MakeEndpoint;
+
+PROCEDURE EndpointAddress*(e: Endpoint; VAR a: Address);
+BEGIN a := e.addr END EndpointAddress;
+
+PROCEDURE Port*(e: Endpoint): INTEGER;
+BEGIN RETURN e.port END Port;
+
+PROCEDURE Network*(p: Prefix; VAR a: Address);
+BEGIN a := p.network END Network;
+
+PROCEDURE PrefixLength*(p: Prefix): INTEGER;
+BEGIN RETURN p.length END PrefixLength;
+
+(* Octets are in network order. Leave only the high bits of a partial byte. *)
+PROCEDURE PrefixOf*(a: Address; length: INTEGER; VAR result: Prefix): BOOLEAN;
+VAR ok: BOOLEAN; i, n: INTEGER;
+BEGIN
+  ok := (length >= 0) & (length <= 128) & (a.v6 OR (length <= 32));
+  IF ok THEN
+    result.network := a; result.length := length;
+    i := length DIV 8; n := length MOD 8;
+    IF n # 0 THEN
+      result.network.octets[i] := LSL(ASR(a.octets[i], 8 - n), 8 - n);
+      INC(i)
+    END;
+    WHILE i < 16 DO result.network.octets[i] := 0; INC(i) END
+  END;
+  RETURN ok
+END PrefixOf;
+
+PROCEDURE Contains*(p: Prefix; a: Address): BOOLEAN;
+VAR candidate: Prefix;
+BEGIN
+  RETURN (a.v6 = p.network.v6) & PrefixOf(a, p.length, candidate)
+         & Equal(candidate.network, p.network)
+END Contains;
+
+END Net.IP.

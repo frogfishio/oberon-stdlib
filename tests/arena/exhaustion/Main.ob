@@ -1,0 +1,40 @@
+MODULE Main;
+IMPORT A := Arena;
+
+(* M24 and M25. The test copy has exactly one slot and two identities.
+   The outer arena holds one live state and page with no room for two. *)
+PROCEDURE main(): INTEGER;
+VAR h, alias, stale, other: A.Handle; old, fresh, first: A.Block;
+    src, dst: ARRAY 1 OF BYTE;
+BEGIN
+  ASSERT(A.MaxOpen = 1);
+  (* Refusing the second page must leave both identities and the slot free. *)
+  ASSERT(A.Open(h, 8192) = A.NoMemory);
+  ASSERT(A.Capacity(h) = -1);
+  ASSERT(A.Open(h, 1) = A.Ok); alias := h; stale := h;
+  ASSERT(A.Open(other, 1) = A.NoSlots);
+  ASSERT(A.Keep(h, src, 0, 1, first) = A.Ok);
+  ASSERT(A.Reset(alias) = A.Ok);
+  src[0] := 42;
+  ASSERT(A.Keep(h, src, 0, 1, old) = A.Ok);
+  ASSERT(A.Reset(h) = A.IdentityExhausted);
+  ASSERT((A.Used(alias) = 1) & (A.Length(h, first) = -1));
+  ASSERT(A.CopyOut(h, old, 0, 1, dst, 0) = A.Ok);
+  ASSERT(dst[0] = 42);
+  ASSERT(A.Release(alias) = A.Ok);
+  ASSERT((A.Used(h) = -1) & (A.Capacity(stale) = -1));
+  ASSERT(A.Open(h, 1) = A.Ok);
+  src[0] := 99; ASSERT(A.Keep(h, src, 0, 1, fresh) = A.Ok);
+  ASSERT(A.Release(stale) = A.Closed);
+  ASSERT(A.Reset(stale) = A.Closed);
+  ASSERT(A.CopyOut(stale, old, 0, 0, dst, 0) = A.Closed);
+  ASSERT(A.CopyOut(h, first, 0, 1, dst, 0) = A.InvalidBlock);
+  ASSERT(A.CopyOut(h, old, 0, 0, dst, 0) = A.InvalidBlock);
+  ASSERT(A.Write(h, old, 0, src, 0, 0) = A.InvalidBlock);
+  ASSERT(A.CopyOut(h, fresh, 0, 1, dst, 0) = A.Ok);
+  ASSERT(dst[0] = 99); ASSERT(A.Release(h) = A.Ok);
+  ASSERT(A.Open(other, 1) = A.IdentityExhausted);
+  ASSERT(A.Open(stale, 1) = A.IdentityExhausted);
+  ASSERT(A.Length(h, fresh) = -1)
+RETURN 0 END main;
+END Main.

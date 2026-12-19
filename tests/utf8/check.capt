@@ -1,0 +1,372 @@
+;; Check the explicit Oberon UTF-8 fixtures and an independent UTF-8 model, bind
+;; the public client's imports and, given a compiler, build and run the client
+;; and hold Text.Trim and Text.Scanner to their types.
+;;
+;; As tests/utf8/check.py does: strict UTF-8 is the reference. A sequence the
+;; input ends inside is NeedMore, any other fault Malformed, and the position
+;; of a fault is where the valid prefix ends.
+;;
+;;   models stdlib: P     the Vectors, Values and Fields fixtures and the
+;;                        encoding model; reads only
+;;   native stdlib: P scratch: S gritpack: G [compiler: C]
+;;                        the models, every import bound, and, given C, the
+;;                        client built and run and the type checks
+module Oberon::Utf8Check.
+
+use Oberon::Suite.
+use Std::TextUtilities.
+
+;; --- strict UTF-8 ----------------------------------------------------------------------
+
+octets of: List[i32] -> Octets [
+  ret of inject: (Octets fromUtf8: "") into: [ :o :b | o append: (Octets fromU8: b) ].
+].
+
+;; Ok, Done for no octets, NeedMore when the input ends inside a sequence,
+;; Malformed for any other fault.
+classify data: Octets -> Text [
+  ((data utf8ValidLength) = (data count))
+    ifTrue: [ ret ((data count) = 0) ifTrue: [ "Done" ] ifFalse: [ "Ok" ] ].
+  ret (data utf8Incomplete) ifTrue: [ "NeedMore" ] ifFalse: [ "Malformed" ].
+].
+
+;; A fault's kind and where it starts, or Ok and -1.
+fault data: Octets -> Text [
+  ((data utf8ValidLength) = (data count)) ifTrue: [ ret "Ok -1" ].
+  kind := (data utf8Incomplete) ifTrue: [ "NeedMore" ] ifFalse: [ "Malformed" ].
+  ret (kind append: " ") append: (Text from: (data utf8ValidLength)).
+].
+
+repeated text: Text count: i32 -> Text [
+  out := "".
+  i := 0.
+  [ i < count ] whileTrue: [
+    out := out append: text.
+    i := i + 1.
+  ].
+  ret out.
+].
+
+scalar code: i32 -> Result[Text] [ ret Text fromCodePoint: code. ].
+
+;; Python's n % d for n >= 0 and d > 0: Captain has no remainder operator.
+remainder of: i32 by: i32 -> i32 [ ret of - ((of / by) * by). ].
+
+;; --- Vectors.ob ------------------------------------------------------------------------
+
+checkVectors stdlib: Path -> Result[Text] [
+  source := try Suite::readText root: stdlib relative: "tests/utf8/src/Vectors.ob".
+  ids := List empty: Text.
+  names := #( "a", "b", "c", "d" ).
+  (source lines) forEach: [ :row |
+    ("^\s*\(\* [AB]\d\d "#regex occursIn: row) ifTrue: [
+      parts := List empty: Text.
+      ("^  \(\* ([AB]\d\d) \*\) .* Vector\(([abcd]), U\.(\w+), (\w+|-1)\);$"#regex find: row)
+        ifSome: [ :m | parts := (m groups) ]
+        ifNone: [ ret Fail { err: (Suite::problem why: ("vector row does not parse: " append: row)) } ].
+      key := parts at: 1.
+      name := parts at: 2.
+      status := parts at: 3.
+      scalarWord := parts at: 4.
+      ids := ids push: key.
+      stores := "(\w)\[(\d)\] := 0([\dA-F]{2})H;"#regex findAll: row.
+      length := 0.
+      [ (names at: length) != name ] whileTrue: [ length := length + 1 ].
+      try Suite::require that: ((stores count) = (length + 1)) else: key.
+      bytes := List empty: i32.
+      i := 0.
+      [ i < (stores count) ] whileTrue: [
+        groups := ((stores at: i) groups).
+        try Suite::require that: (((groups at: 1) = name) & ((groups at: 2) = (Text from: i))) else: key.
+        b := try Int parse: (groups at: 3) radix: 16.
+        narrow := try b tryAs: i32.
+        bytes := bytes push: narrow.
+        i := i + 1.
+      ].
+      data := octets of: bytes.
+      try Suite::require that: ((classify data: data) = status) else: key.
+      (status = "Ok")
+        ifTrue: [
+          digits := TextUtilities::slice text: scalarWord from: 0 to: (scalarWord size) - 1.
+          wide := try Int parse: digits radix: 16.
+          code := try wide tryAs: i32.
+          text := try scalar code: code.
+          try Suite::require that: ((Octets fromUtf8: text) = data) else: key.
+          end := 1.
+          [ end < (data count) ] whileTrue: [
+            try Suite::require that: ((classify data: (data sliceFrom: 0 to: end)) = "NeedMore") else: key.
+            end := end + 1.
+          ].
+        ]
+        ifFalse: [
+          try Suite::require that: (scalarWord = "-1") else: key.
+          prefixed := (octets of: #( 65, 0, 66 )) append: data.
+          try Suite::require that: (((fault data: prefixed) != "Ok -1") & ((prefixed utf8ValidLength) = 3)) else: key.
+        ].
+    ].
+  ].
+  want := List empty: Text.
+  #( "A", "B" ) forEach: [ :group |
+    n := (group = "A") ifTrue: [ 15 ] ifFalse: [ 20 ].
+    i := 1.
+    [ i <= n ] whileTrue: [
+      want := want push: ((group append: ((i < 10) ifTrue: [ "0" ] ifFalse: [ "" ])) append: (Text from: i)).
+      i := i + 1.
+    ].
+  ].
+  try Suite::require that: (ids = want) else: ("vector keys are " append: (ids join: " ")).
+  ret Ok { v: "35 Oberon fixtures agree with strict UTF-8" }.
+].
+
+;; --- Values.ob -------------------------------------------------------------------------
+
+checkValues stdlib: Path -> Result[Text] [
+  source := try Suite::readText root: stdlib relative: "tests/utf8/src/Values.ob".
+  a := #( 0, 0, 0 ).
+  b := #( 0, 0, 0, 0 ).
+  values := List empty: Text.
+  cases := 0.
+  (source lines) forEach: [ :line |
+    ("([ab])\[(\d)\] := (\d+);"#regex findAll: line) forEach: [ :m |
+      index := try Int parse: ((m groups) at: 2).
+      value := try Int parse: ((m groups) at: 3).
+      (((m groups) at: 1) = "a")
+        ifTrue: [ a := a at: index put: value ]
+        ifFalse: [ b := b at: index put: value ].
+    ].
+    ("ValueCase\((empty|BYTES\([ab]\)), U\.(\w+), (-?\d+),"#regex find: line) ifSome: [ :m |
+      cases := cases + 1.
+      name := (m groups) at: 1.
+      status := (m groups) at: 2.
+      at := (m groups) at: 3.
+      data := (name = "empty") ifTrue: [ Octets fromUtf8: "" ] ifFalse: [
+        (name = "BYTES(a)") ifTrue: [ octets of: a ] ifFalse: [ octets of: b ] ].
+      got := fault data: data.
+      try Suite::require that: (((status append: " ") append: at) = got)
+        else: ((("ValueCase " append: name) append: " is not ") append: got).
+      (got = "Ok -1") ifTrue: [
+        decoded := try Text fromUtf8: data.
+        try Suite::require that: ((Octets fromUtf8: decoded) = data) else: "round trip".
+        values := values push: decoded.
+      ].
+    ] ifNone: [ ].
+  ].
+  try Suite::require that: (cases = 8) else: ((Text from: cases) append: " ValueCase rows, not 8").
+  bom := try scalar code: 65279.
+  try Suite::require that: (values = #( "", "a\0b", (bom append: "\0"), "🙂" )) else: "decoded values".
+  acute := try scalar code: 769.
+  mixed := Octets fromUtf8: (repeated text: ("Aé€🙂\0e" append: acute) count: 64).
+  try Suite::require that: ((mixed count) = 896) else: "mixed text is not 896 bytes".
+  tail := mixed append: (octets of: a).
+  try Suite::require that: ((fault data: tail) = "NeedMore 897") else: "expected truncated tail".
+  ret Ok { v: "Managed conversion fixtures agree with strict UTF-8" }.
+].
+
+;; --- Fields.ob -------------------------------------------------------------------------
+
+fill count: i32 with: i32 -> List[i32] [
+  out := List empty: i32.
+  i := 0.
+  [ i < count ] whileTrue: [
+    out := out push: with.
+    i := i + 1.
+  ].
+  ret out.
+].
+
+joined lists: List[List[i32]] -> List[i32] [
+  out := List empty: i32.
+  lists forEach: [ :l | l forEach: [ :x | out := out push: x ] ].
+  ret out.
+].
+
+checkFields stdlib: Path -> Result[Text] [
+  source := try Suite::readText root: stdlib relative: "tests/utf8/src/Fields.ob".
+  ;; What the FOR loops leave, as check.py has it; the literal stores follow.
+  a := fill count: 6 with: 0.
+  b := fill count: 2 with: 0.
+  data := fill count: 513 with: 97.
+  pieces := (((List empty: List[i32]) push: (fill count: 1 with: 48))
+    push: (fill count: 2053 with: 97)) push: (fill count: 6 with: 48).
+  raw := joined lists: pieces.
+  ("(a|b|data|raw)\[(\d+)\] := (\d+);"#regex findAll: source) forEach: [ :m |
+    name := (m groups) at: 1.
+    index := try Int parse: ((m groups) at: 2).
+    value := try Int parse: ((m groups) at: 3).
+    (name = "a") ifTrue: [ a := a at: index put: value ].
+    (name = "b") ifTrue: [ b := b at: index put: value ].
+    (name = "data") ifTrue: [ data := data at: index put: value ].
+    (name = "raw") ifTrue: [ raw := raw at: index put: value ].
+  ].
+  rows := "CheckField\((\w+), (-?\d+), (\d+), U\.(\w+), (-?\d+), saved, at\);"#regex findAll: source.
+  try Suite::require that: ((rows count) = 13) else: ((Text from: (rows count)) append: " CheckField rows, not 13").
+  values := List empty: Text.
+  rows forEach: [ :m |
+    name := (m groups) at: 1.
+    bytes := (name = "a") ifTrue: [ a ] ifFalse: [ (name = "b") ifTrue: [ b ] ifFalse: [
+      (name = "data") ifTrue: [ data ] ifFalse: [ raw ] ] ].
+    try Suite::require that: (#( "a", "b", "data", "raw" ) includes: name) else: ("no array " append: name).
+    start := try Int parse: ((m groups) at: 2) radix: 10.
+    count := try Int parse: ((m groups) at: 3) radix: 10.
+    size := ((bytes count) as: i64).
+    expected := "InvalidRange -1".
+    ((start >= 0) & (start <= size) & (count <= (size - start))) ifTrue: [
+      from := try start tryAs: i32.
+      to := try (start + count) tryAs: i32.
+      field := (octets of: bytes) sliceFrom: from to: to.
+      ((field utf8ValidLength) = (field count))
+        ifTrue: [
+          decoded := try Text fromUtf8: field.
+          values := values push: decoded.
+          expected := "Ok -1".
+        ]
+        ifFalse: [
+          kind := (field utf8Incomplete) ifTrue: [ "NeedMore" ] ifFalse: [ "Malformed" ].
+          expected := (kind append: " ") append: (Text from: (start + ((field utf8ValidLength) as: i64))).
+        ].
+    ].
+    said := ((((m groups) at: 4) append: " ") append: ((m groups) at: 5)).
+    try Suite::require that: (said = expected)
+      else: ((((((name append: " ") append: ((m groups) at: 2)) append: " ") append: ((m groups) at: 3))
+        append: " expects ") append: expected).
+  ].
+  bom := try scalar code: 65279.
+  acute := try scalar code: 769.
+  first := (((repeated text: "a" count: 1024) append: "\0\0🙂") append: (repeated text: "a" count: 1022)) append: "\0".
+  last := (((bom append: "\0😀e") append: acute) append: (repeated text: "a" count: 501)) append: "\0".
+  want := ((((List empty: Text) push: first) push: "A€") push: "A") push: "".
+  want := want push: last.
+  try Suite::require that: (values = want) else: "decoded field values".
+  ret Ok { v: "13 field fixtures agree with strict UTF-8 and absolute byte positions" }.
+].
+
+;; --- the encoding model ----------------------------------------------------------------
+
+checkModel nothing: i32 -> Result[Text] [
+  ok := 0.
+  needMore := 0.
+  malformed := 0.
+  byte := 0.
+  [ byte < 256 ] whileTrue: [
+    kind := classify data: (Octets fromU8: byte).
+    (kind = "Ok") ifTrue: [ ok := ok + 1 ].
+    (kind = "NeedMore") ifTrue: [ needMore := needMore + 1 ].
+    (kind = "Malformed") ifTrue: [ malformed := malformed + 1 ].
+    byte := byte + 1.
+  ].
+  try Suite::require that: ((ok = 128) & (needMore = 51) & (malformed = 77))
+    else: "single-byte classification counts".
+  restricted := (((List empty: List[i32]) push: #( 224, 160, 191 )) push: #( 237, 128, 159 ))
+    push: #( 240, 144, 191 ).
+  restricted := restricted push: #( 244, 128, 143 ).
+  restricted forEach: [ :r |
+    lead := r at: 0.
+    second := 0.
+    [ second < 256 ] whileTrue: [
+      expected := ((second >= (r at: 1)) & (second <= (r at: 2))) ifTrue: [ "NeedMore" ] ifFalse: [ "Malformed" ].
+      try Suite::require that: ((classify data: (octets of: #( lead, second ))) = expected)
+        else: (((Text from: lead) append: " ") append: (Text from: second)).
+      second := second + 1.
+    ].
+  ].
+  report text: "256 lead bytes and 1,024 restricted second-byte cases agree".
+
+  leads := #( 0, 0, 192, 224, 240 ).
+  masks := #( 0, 128, 32, 16, 8 ).
+  total := 0.
+  cp := 0.
+  [ cp < 1114112 ] whileTrue: [
+    ((cp >= 55296) & (cp <= 57343)) ifFalse: [
+      width := 1 + ((cp >= 128) ifTrue: [ 1 ] ifFalse: [ 0 ]) + ((cp >= 2048) ifTrue: [ 1 ] ifFalse: [ 0 ])
+        + ((cp >= 65536) ifTrue: [ 1 ] ifFalse: [ 0 ]).
+      ;; data[i] from the last octet back to the second, then the lead.
+      data := #( 0, 0, 0, 0 ).
+      value := cp.
+      i := width - 1.
+      [ i > 0 ] whileTrue: [
+        data := data at: i put: (128 + (remainder of: value by: 64)).
+        value := value / 64.
+        i := i - 1.
+      ].
+      data := data at: 0 put: ((leads at: width) + value).
+      encoded := Octets fromU8: (data at: 0).
+      k := 1.
+      [ k < width ] whileTrue: [
+        encoded := encoded append: (Octets fromU8: (data at: k)).
+        k := k + 1.
+      ].
+      text := try scalar code: cp.
+      (encoded = (Octets fromUtf8: text))
+        ifFalse: [ ret Fail { err: (Suite::problem why: ("encode " append: (Text from: cp))) } ].
+      decoded := remainder of: (data at: 0) by: (masks at: width).
+      k := 1.
+      [ k < width ] whileTrue: [
+        decoded := ((decoded * 64) + (data at: k)) - 128.
+        k := k + 1.
+      ].
+      (decoded = cp) ifFalse: [ ret Fail { err: (Suite::problem why: ("decode " append: (Text from: cp))) } ].
+      total := total + 1.
+    ].
+    cp := cp + 1.
+  ].
+  try Suite::require that: (total = 1112064) else: "scalar count".
+  ret Ok { v: "Independent encoding and decoding model passed 1,112,064 scalar round trips" }.
+].
+
+;; --- the native client -------------------------------------------------------------------
+
+;; Replace only the disposable client. A positive control catches setup failures.
+types workspace: Suite::Workspace -> Result[i32] [
+  package := Suite::suiteName workspace: workspace.
+  main := package append: "/src/Main.ob".
+  try Suite::clearSources workspace: workspace package: package.
+  #( "STRING", "ARRAY 3 OF BYTE", "RECORD value: INTEGER END" ) forEach: [ :kind |
+    try Suite::write workspace: workspace relative: main
+      content: (("MODULE Main; IMPORT Text; PROCEDURE main*(): INTEGER; VAR input: " append: kind)
+        append: "; BEGIN RETURN LEN(Text.Trim(input)) END main; END Main.\n").
+    (kind = "STRING")
+      ifTrue: [ try Suite::build workspace: workspace flags: (List empty: Text) out: "trim-test" timeout: 10min ]
+      ifFalse: [ try Suite::refuse workspace: workspace diagnostics: #( "expected STRING expression", "expected TEXT expression" ) ].
+  ].
+  report text: "Trim accepted STRING and rejected a byte array and a record".
+  try Suite::write workspace: workspace relative: main
+    content: "MODULE Main; IMPORT Text; PROCEDURE main*(): INTEGER; VAR scan: Text.Scanner; BEGIN RETURN scan.cursor END main; END Main.\n".
+  try Suite::refuse workspace: workspace diagnostics: #( "private record field" ).
+  report text: "Scanner cursor is private".
+  ret Ok { v: 0 }.
+].
+
+inside workspace: Suite::Workspace -> Result[Text] [
+  try Suite::addBoth workspace: workspace.
+  graph := try Suite::bindImports workspace: workspace requiring: #( "Bytes", "Text", "Text.UTF8", "Main" ).
+  try Suite::requireSources graph: graph files: #( "Text/UTF8/Decode.ob", "Text/UTF8/Encode.ob",
+    "Text/UTF8/Ranges.ob", "Text/Core.ob", "Text/Search.ob", "CoreText.ob", "Text/Fields.ob",
+    "Text/Replace.ob", "ScanText.ob", "Text/Conversions.ob", "ConvertText.ob", "Text/Format.ob",
+    "IO/Fmt/Decimal.ob", "Text/Codec.ob", "Values.ob", "Main.ob", "Fields.ob", "Text.ob", "Vectors.ob" ).
+  (workspace compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: "passed, without a compiler" } ].
+  try Suite::buildAndRun workspace: workspace flags: (List empty: Text) out: "utf8-test"
+    building: 10min running: 10min.
+  report text: "Native Text and UTF-8 assertions passed".
+  try types workspace: workspace.
+  ret Ok { v: "passed" }.
+].
+
+;; --- entries ------------------------------------------------------------------------------
+
+export models stdlib: Path -> Result[Text] [
+  vectors := try checkVectors stdlib: stdlib.
+  report text: vectors.
+  values := try checkValues stdlib: stdlib.
+  report text: values.
+  fields := try checkFields stdlib: stdlib.
+  report text: fields.
+  model := try checkModel nothing: 0.
+  report text: model.
+  ret Ok { v: "passed" }.
+].
+
+export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
+  try models stdlib: stdlib.
+  w := try Suite::open stdlib: stdlib suite: "utf8" scratch: scratch gritpack: gritpack compiler: compiler.
+  ret Suite::close workspace: w outcome: (inside workspace: w).
+].

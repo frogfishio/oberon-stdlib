@@ -1,0 +1,11 @@
+MODULE Main;
+IMPORT Text;
+
+(* A STRING result has no refusal value. An invalid base must trap. *)
+PROCEDURE main(): INTEGER;
+VAR s: STRING;
+BEGIN
+  s := Text.FromIntBase(5, 1);
+  RETURN LEN(s) + 100
+END main;
+END Main.

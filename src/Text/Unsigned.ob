@@ -1,0 +1,108 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+MODULE Text.Unsigned;
+(* UINT64 text in bases 2 .. 36. UINT64 has no arithmetic operators, and its
+   modular operations come from compiler-provided SYSTEM. Importing this
+   module needs no extra package. Statuses are Text.Parse's.
+   No heap, no REAL, no wider type. *)
+IMPORT Bytes, P := Text.Parse, SYSTEM;
+
+(* Payload bound. The base-2 maximum is 64 ones. *)
+CONST MaxBytes* = 64;
+
+PROCEDURE ValidBase(base: INTEGER): BOOLEAN;
+BEGIN RETURN (base >= 2) & (base <= 36)
+END ValidBase;
+
+(* The Text.Parse digit rule: ASCII 0-9, a-z and A-Z valued below base. *)
+PROCEDURE DigitValue(code, base: INTEGER): INTEGER;
+VAR d: INTEGER;
+BEGIN
+  IF (code >= 48) & (code <= 57) THEN d := code - 48
+  ELSIF (code >= 97) & (code <= 122) THEN d := code - 87
+  ELSIF (code >= 65) & (code <= 90) THEN d := code - 55
+  ELSE d := -1
+  END;
+  IF d >= base THEN d := -1 END;
+  RETURN d
+END DigitValue;
+
+(* Unsigned quotient and remainder of the 64-bit pattern w by base. Above
+   MAX, halve with a logical shift so INTEGER DIV applies, then correct with
+   the dropped bit: q <= 2 * (MAX DIV 2) + 1 and r < 2 * base never overflow. *)
+PROCEDURE Divide(w, base: INTEGER; VAR q, r: INTEGER);
+VAR half: INTEGER;
+BEGIN
+  IF w >= 0 THEN q := w DIV base; r := w MOD base
+  ELSE
+    half := ORD(BITS(ASR(w, 1)) * {0 .. 62});
+    q := half DIV base * 2;
+    r := half MOD base * 2 + w MOD 2;
+    IF r >= base THEN q := q + 1; r := r - base END
+  END
+END Divide;
+
+PROCEDURE Spell(d: INTEGER): INTEGER;
+BEGIN
+  IF d < 10 THEN d := d + 48 ELSE d := d + 87 END;
+  RETURN d
+END Spell;
+
+(* Parses one or more digits of base from the selected bytes of src. There is
+   no sign: + and - are InvalidDigit. Leading zeros are accepted. Returns
+   InvalidRange, then InvalidBase (both with errorAt -1), MissingDigits at the
+   field end, InvalidDigit at the offending byte or Overflow at the first digit
+   that makes the value exceed 18446744073709551615. Positions are indices in
+   src. value is written only on Ok. *)
+PROCEDURE ParseField*(src: ARRAY OF BYTE; part: Bytes.Range; base: INTEGER;
+                      VAR value: UINT64; VAR errorAt: INTEGER): INTEGER;
+VAR i, limit, digit, status, cut, last: INTEGER; acc, cutoff, radix: UINT64;
+BEGIN
+  IF ~Bytes.ValidRange(LEN(src), part.start, part.count) THEN
+    errorAt := -1; status := P.InvalidRange
+  ELSIF ~ValidBase(base) THEN errorAt := -1; status := P.InvalidBase
+  ELSE
+    (* acc may take digit iff acc < cutoff, or acc = cutoff and digit <= last. *)
+    Divide(-1, base, cut, last);
+    cutoff := SYSTEM.VAL(UINT64, cut); radix := SYSTEM.VAL(UINT64, base);
+    i := part.start; limit := part.start + part.count;
+    status := P.Ok; acc := SYSTEM.VAL(UINT64, 0);
+    IF i = limit THEN status := P.MissingDigits END;
+    WHILE (i < limit) & (status = P.Ok) DO
+      digit := DigitValue(src[i], base);
+      IF digit < 0 THEN status := P.InvalidDigit
+      ELSIF (acc > cutoff) OR ((acc = cutoff) & (digit > last)) THEN status := P.Overflow
+      ELSE
+        acc := SYSTEM.ADD64(SYSTEM.MUL64(acc, radix), SYSTEM.VAL(UINT64, digit));
+        INC(i)
+      END
+    END;
+    errorAt := i;
+    IF status = P.Ok THEN value := acc; errorAt := -1 END
+  END;
+  RETURN status
+END ParseField;
+
+(* Writes the canonical lowercase spelling of value in base at the start of
+   dst, without a terminator, and returns its length. Zero is 0. Returns -1
+   with dst unchanged when the base is invalid or dst is too small. *)
+PROCEDURE FormatBytes*(VAR dst: ARRAY OF BYTE; value: UINT64; base: INTEGER): INTEGER;
+VAR q, r, rest, size, at, used: INTEGER;
+BEGIN
+  used := -1;
+  IF ValidBase(base) THEN
+    Divide(SYSTEM.VAL(INTEGER, value), base, q, r);
+    size := 1; rest := q;
+    WHILE rest > 0 DO INC(size); rest := rest DIV base END;
+    IF size <= LEN(dst) THEN
+      at := size - 1; dst[at] := Spell(r); rest := q;
+      WHILE rest > 0 DO
+        DEC(at); dst[at] := Spell(rest MOD base); rest := rest DIV base
+      END;
+      used := size
+    END
+  END;
+  RETURN used
+END FormatBytes;
+END Text.Unsigned.

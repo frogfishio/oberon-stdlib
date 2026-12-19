@@ -1,0 +1,105 @@
+MODULE Main;
+IMPORT Bytes, Binary, Buf;
+
+CONST Max = 9223372036854775807;
+
+PROCEDURE Ranges;
+VAR r, part: Bytes.Range; code: INTEGER; src: ARRAY 4 OF BYTE; ok: BOOLEAN;
+BEGIN
+  ASSERT(~Bytes.ValidRange(-1, 0, 0));
+  ASSERT(~Bytes.ValidRange(0, -Max - 1, Max));
+  ASSERT(Bytes.ValidRange(Max, Max, 0));
+  ASSERT(~Bytes.ValidRange(Max, Max, 1));
+  r.start := 1; r.count := 3;
+  part.start := 9; part.count := 8;
+  ok := Bytes.Prefix(src, 5, r);
+  ASSERT(~ok & (r.start = 1) & (r.count = 3));
+  code := Bytes.Take(r, -1, part);
+  ASSERT(code = Bytes.InvalidRange);
+  code := Bytes.Take(r, Max, part);
+  ASSERT(code = Bytes.NeedMore);
+  ASSERT((part.start = 9) & (part.count = 8) & (r.start = 1) & (r.count = 3));
+  code := Bytes.Take(r, 0, part);
+  ASSERT((code = Bytes.Ready) & (part.start = 1) & (part.count = 0));
+  ASSERT((r.start = 1) & (r.count = 3));
+  code := Bytes.Take(r, 2, part);
+  ASSERT((code = Bytes.Ready) & (part.start = 1) & (part.count = 2));
+  ASSERT((r.start = 3) & (r.count = 1));
+  r.start := Max;
+  code := Bytes.Take(r, 0, part);
+  ASSERT((code = Bytes.InvalidRange) & (r.start = Max) & (r.count = 1));
+  ASSERT((part.start = 1) & (part.count = 2));
+  r.start := Max - 1;
+  code := Bytes.Take(r, 1, part);
+  ASSERT((code = Bytes.Ready) & (r.start = Max) & (r.count = 0))
+END Ranges;
+
+PROCEDURE Header;
+VAR src: ARRAY 5 OF BYTE; r: Bytes.Range; value, code: INTEGER;
+BEGIN
+  src[0] := 170; src[1] := 128; src[2] := 255; src[3] := 255; src[4] := 255;
+  value := -1;
+  r.start := 1; r.count := 1;
+  code := Binary.TakeU16BE(src, r, value);
+  ASSERT((code = Binary.NeedMore) & (value = -1) & (r.start = 1) & (r.count = 1));
+  r.count := Max;
+  code := Binary.TakeU16BE(src, r, value);
+  ASSERT((code = Binary.InvalidRange) & (value = -1) & (r.start = 1) & (r.count = Max));
+  r.count := 4;
+  code := Binary.TakeU16BE(src, r, value);
+  ASSERT((code = Binary.Ready) & (value = 33023) & (r.start = 3) & (r.count = 2));
+  code := Binary.TakeU16BE(src, r, value);
+  ASSERT((code = Binary.Ready) & (value = 65535) & (r.start = 5) & (r.count = 0));
+  code := Binary.TakeU16BE(src, r, value);
+  ASSERT((code = Binary.NeedMore) & (value = 65535) & (r.start = 5) & (r.count = 0));
+  r.start := 6;
+  code := Binary.TakeU16BE(src, r, value);
+  ASSERT((code = Binary.InvalidRange) & (value = 65535) & (r.start = 6) & (r.count = 0))
+END Header;
+
+PROCEDURE Parts(left, n, right, m, initial: INTEGER; expected: BOOLEAN);
+VAR src: ARRAY 5 OF BYTE; dst, want: ARRAY 6 OF BYTE;
+    a, b: Bytes.Range; used, i, total: INTEGER; ok: BOOLEAN;
+BEGIN
+  src[0] := 254; src[1] := 0; src[2] := 128; src[3] := 255; src[4] := 253;
+  dst[0] := 17; dst[1] := 34;
+  FOR i := 2 TO 5 DO dst[i] := 160 + i END;
+  FOR i := 0 TO 5 DO want[i] := dst[i] END;
+  total := initial;
+  IF expected THEN
+    FOR i := 0 TO n - 1 DO want[total] := src[left + i]; INC(total) END;
+    FOR i := 0 TO m - 1 DO want[total] := src[right + i]; INC(total) END
+  END;
+  a.start := left; a.count := n; b.start := right; b.count := m;
+  used := initial;
+  ok := Buf.AppendParts(dst, used, src, a, src, b);
+  ASSERT((ok = expected) & (used = total));
+  FOR i := 0 TO 5 DO ASSERT(dst[i] = want[i]) END;
+  ASSERT((src[0] = 254) & (src[1] = 0) & (src[2] = 128) & (src[3] = 255) & (src[4] = 253))
+END Parts;
+
+PROCEDURE main*(): INTEGER;
+BEGIN
+  Ranges;
+  QueryTests;
+  Transfers;
+  Pairs;
+  Buffers;
+  Header;
+  Wide;
+  Snapshots;
+  Parts(2, 2, 1, 2, 2, TRUE);
+  Parts(0, 2, 4, 2, 2, FALSE);
+  Parts(5, 0, 6, 0, 2, FALSE);
+  Parts(2, 2, 1, 3, 2, FALSE);
+  Parts(5, 0, 0, 0, 2, TRUE);
+  Parts(1, 1, 3, 1, 2, TRUE);
+  Parts(6, 0, 5, 0, 2, FALSE);
+  Parts(5, 0, 5, 0, 6, TRUE);
+  Parts(0, 1, 0, Max, 2, FALSE);
+  Parts(-1, 0, 0, 1, 2, FALSE);
+  Parts(0, 1, 0, 1, -1, FALSE);
+  Parts(0, 1, 0, 1, Max, FALSE);
+  RETURN 0
+END main;
+END Main.

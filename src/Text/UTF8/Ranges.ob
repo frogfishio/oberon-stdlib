@@ -1,0 +1,29 @@
+MODULE Text.UTF8;
+IMPORT Bytes;
+
+PROCEDURE Validate*(src: ARRAY OF BYTE; part: Bytes.Range;
+                    VAR errorAt: INTEGER): INTEGER;
+VAR count, status: INTEGER;
+BEGIN
+  IF Bytes.ValidRange(LEN(src), part.start, part.count) THEN
+    status := Scan(src, part.start, part.start + part.count, count, errorAt)
+  ELSE errorAt := -1; status := InvalidRange
+  END;
+  RETURN status
+END Validate;
+
+PROCEDURE Next*(src: ARRAY OF BYTE; VAR remaining: Bytes.Range;
+                VAR scalar: INTEGER): INTEGER;
+VAR size, status: INTEGER;
+BEGIN
+  IF Bytes.ValidRange(LEN(src), remaining.start, remaining.count) THEN
+    status := DecodeOne(src, remaining.start, remaining.start + remaining.count, scalar, size);
+    IF status = Ok THEN
+      remaining.start := remaining.start + size;
+      remaining.count := remaining.count - size
+    END
+  ELSE status := InvalidRange
+  END;
+  RETURN status
+END Next;
+END Text.UTF8.

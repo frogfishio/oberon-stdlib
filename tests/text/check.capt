@@ -1,0 +1,416 @@
+;; Check the everyday Text fixtures against independent models, then build
+;; and run the native client with the given compiler.
+;;
+;; The client is built unoptimized and with -O, both with heap statistics. A
+;; second build lowers Text's MaxScalars to 4 in the private workspace and runs
+;; limits/Limit.ob, which compares Repeat, Join, Builder, Encode and Decode at
+;; one 16-byte boundary formed by four-byte scalars, and limits/ReplaceLimit.ob,
+;; which holds Text.Replace to the same boundary.
+;;
+;;   models stdlib: P     the fixtures and the bound; reads only
+;;   native stdlib: P scratch: S gritpack: G [compiler: C]
+;;                        the models, every import bound, and, given C, the
+;;                        client built and run
+module Oberon::TextCheck.
+
+use Oberon::Fixtures.
+use Oberon::Suite.
+use Std::TextUtilities.
+
+;; The most scalars whose four-byte encoding fits INTEGER, which is 2^63 - 1.
+scalarsFitting max: i64 -> i64 [ ret max / 4. ].
+
+;; --- affix, line, repeat and join --------------------------------------------------
+
+;; The scalars of `text` from `from` to its end.
+from text: Text at: i32 -> Text [
+  ret TextUtilities::slice text: text from: at to: (text size).
+].
+
+;; LF and CRLF terminate. A bare CR is payload. No line after a final terminator.
+linesOf text: Text -> List[Text] [
+  pieces := text splitOn: "\n".
+  last := (pieces count) - 1.
+  out := List empty: Text.
+  i := 0.
+  [ i < last ] whileTrue: [
+    piece := pieces at: i.
+    cut := (piece endsWith: "\r") ifTrue: [ 1 ] ifFalse: [ 0 ].
+    out := out push: (TextUtilities::slice text: piece from: 0 to: (piece size) - cut).
+    i := i + 1.
+  ].
+  ((pieces at: last) isEmpty) ifFalse: [ out := out push: (pieces at: last) ].
+  ret out.
+].
+
+repeated text: Text count: i64 -> Text [
+  ;; An empty text repeated any number of times is empty.
+  (text isEmpty) ifTrue: [ ret "" ].
+  out := "".
+  i := 0 as: i64.
+  [ i < count ] whileTrue: [
+    out := out append: text.
+    i := i + 1.
+  ].
+  ret out.
+].
+
+checkCases stdlib: Path -> Result[Text] [
+  source := try Suite::readText root: stdlib relative: "tests/text/src/Cases.ob".
+  affix := #( "text", "text", "bool", "text" ).
+
+  prefixes := try Fixtures::rows source: source name: "Pre" kinds: affix count: 13.
+  prefixes forEach: [ :row |
+    s := (row args) at: 0.
+    hit := s startsWith: ((row args) at: 1).
+    rest := hit ifTrue: [ from text: s at: (((row args) at: 1) size) ] ifFalse: [ "keep" ].
+    try Fixtures::agree row: row model: (Fixtures::boolean value: hit) at: 2.
+    try Fixtures::agree row: row model: rest at: 3.
+  ].
+  suffixes := try Fixtures::rows source: source name: "Suf" kinds: affix count: 12.
+  suffixes forEach: [ :row |
+    s := (row args) at: 0.
+    hit := s endsWith: ((row args) at: 1).
+    rest := hit
+      ifTrue: [ TextUtilities::slice text: s from: 0 to: (s size) - (((row args) at: 1) size) ]
+      ifFalse: [ "keep" ].
+    try Fixtures::agree row: row model: (Fixtures::boolean value: hit) at: 2.
+    try Fixtures::agree row: row model: rest at: 3.
+  ].
+
+  lines := try Fixtures::rows source: source name: "Ln" kinds: #( "text", "int", "text" ) count: 24.
+  lines forEach: [ :row |
+    s := (row args) at: 0.
+    try Suite::require that: ((s contains: "|") not) else: ((row key) append: ": | in payload").
+    got := linesOf text: s.
+    try Fixtures::agree row: row model: (Text from: (got count)) at: 1.
+    try Fixtures::agree row: row model: (got join: "|") at: 2.
+    ;; The encoded document must stay within IO.Memory.Lines' 4096-byte lines.
+    long := got select: [ :line | ((Octets fromUtf8: line) count) > 4096 ].
+    try Suite::require that: (long isEmpty) else: ((row key) append: ": line over 4096 bytes").
+  ].
+
+  repeats := try Fixtures::rows source: source name: "Rp" kinds: #( "text", "int", "bool", "text" ) count: 19.
+  repeats forEach: [ :row |
+    s := (row args) at: 0.
+    count := try Int parse: ((row args) at: 1) radix: 10.
+    ;; len(s) * count <= MaxScalars, asked without forming the product.
+    most := scalarsFitting max: 9223372036854775807.
+    fits := (count >= 0) & (((s size) = 0) or: (count <= (most / ((s size) as: i64)))).
+    model := fits ifTrue: [ repeated text: s count: count ] ifFalse: [ "keep" ].
+    try Fixtures::agree row: row model: (Fixtures::boolean value: fits) at: 2.
+    try Fixtures::agree row: row model: model at: 3.
+  ].
+
+  joins := try Fixtures::rows source: source name: "Jn" kinds: #( "int", "text", "text", "bool", "text" ) count: 15.
+  joins forEach: [ :row |
+    count := try Int parse: ((row args) at: 0).
+    parts := (count > 0) ifTrue: [ ((row args) at: 1) splitOn: "|" ] ifFalse: [ List empty: Text ].
+    valid := (count >= 0) & (count <= 8).
+    try Suite::require that: ((valid not) | ((parts count) = count)) else: ((row key) append: ": item count").
+    model := valid ifTrue: [ parts join: ((row args) at: 2) ] ifFalse: [ "keep" ].
+    try Fixtures::agree row: row model: (Fixtures::boolean value: valid) at: 3.
+    try Fixtures::agree row: row model: model at: 4.
+  ].
+  ret Ok { v: "83 affix, line, repeat and join fixtures agree with independent models" }.
+].
+
+;; --- search ------------------------------------------------------------------------
+
+;; Every place in `text` where `needle` starts, overlaps included. An empty
+;; needle starts at each scalar and at the end.
+places text: Text needle: Text -> List[i32] [
+  out := List empty: i32.
+  i := 0.
+  [ i <= ((text size) - (needle size)) ] whileTrue: [
+    ((TextUtilities::slice text: text from: i to: i + (needle size)) = needle)
+      ifTrue: [ out := out push: i ].
+    i := i + 1.
+  ].
+  ret out.
+].
+
+;; The first place at or after `start`, or -1. A start outside the text's
+;; possible places finds nothing.
+firstPlace text: Text needle: Text start: i32 -> i32 [
+  (start < 0) ifTrue: [ ret 0 - 1 ].
+  found := (places text: text needle: needle) detect: [ :i | i >= start ].
+  ret found ifSome: [ :i | i ] ifNone: [ 0 - 1 ].
+].
+
+lastPlace text: Text needle: Text -> i32 [
+  ret (places text: text needle: needle) inject: 0 - 1 into: [ :last :i | i ].
+].
+
+;; A CHAR buffer of `capacity`: the text, then 0X and garbage when shorter.
+buffer capacity: i32 text: Text garbage: Text -> Result[Text] [
+  try Suite::require that: (((text contains: "\0") not) & ((text size) <= capacity) & ((garbage size) = 1))
+    else: "a Strings.Find row does not fit its buffer".
+  ((text size) = capacity) ifTrue: [ ret Ok { v: text } ].
+  ret Ok { v: ((text append: "\0")
+    append: (repeated text: garbage count: ((capacity - (text size) - 1) as: i64))) }.
+].
+
+;; What Text.Strings sees of a buffer: up to the first 0X, or all of it.
+live buffer: Text -> Text [ ret (buffer splitOn: "\0") at: 0. ].
+
+checkSearch stdlib: Path -> Result[Text] [
+  source := try Suite::readText root: stdlib relative: "tests/text/src/Searches.ob".
+
+  firsts := try Fixtures::rows source: source name: "From" kinds: #( "text", "text", "int", "int" ) count: 32.
+  firsts forEach: [ :row |
+    start := try Int parse: ((row args) at: 2).
+    got := firstPlace text: ((row args) at: 0) needle: ((row args) at: 1) start: start.
+    try Fixtures::agree row: row model: (Text from: got) at: 3.
+  ].
+  lasts := try Fixtures::rows source: source name: "Last" kinds: #( "text", "text", "int" ) count: 21.
+  lasts forEach: [ :row |
+    got := lastPlace text: ((row args) at: 0) needle: ((row args) at: 1).
+    try Fixtures::agree row: row model: (Text from: got) at: 2.
+  ].
+  counts := try Fixtures::rows source: source name: "Cnt" kinds: #( "text", "text", "int" ) count: 10.
+  counts forEach: [ :row |
+    needle := (row args) at: 1.
+    got := (needle isEmpty) ifTrue: [ 0 ] ifFalse: [ ((((row args) at: 0) splitOn: needle) count) - 1 ].
+    try Fixtures::agree row: row model: (Text from: got) at: 2.
+  ].
+
+  cuts := try Fixtures::rows source: source name: "CutRow" kinds: #( "text", "text", "bool", "text", "text" ) count: 10.
+  cuts forEach: [ :row |
+    s := (row args) at: 0.
+    sep := (row args) at: 1.
+    at := (sep isEmpty) ifTrue: [ 0 - 1 ] ifFalse: [ firstPlace text: s needle: sep start: 0 ].
+    hit := at >= 0.
+    left := hit ifTrue: [ TextUtilities::slice text: s from: 0 to: at ] ifFalse: [ "keep" ].
+    right := hit ifTrue: [ from text: s at: at + (sep size) ] ifFalse: [ "keep" ].
+    try Fixtures::agree row: row model: (Fixtures::boolean value: hit) at: 2.
+    try Fixtures::agree row: row model: left at: 3.
+    try Fixtures::agree row: row model: right at: 4.
+  ].
+
+  replaces := try Fixtures::rows source: source name: "Rep" kinds: #( "text", "text", "text", "bool", "text" ) count: 12.
+  replaces forEach: [ :row |
+    old := (row args) at: 1.
+    valid := ((old isEmpty) not).
+    model := valid ifTrue: [ ((row args) at: 0) replace: old with: ((row args) at: 2) ] ifFalse: [ "keep" ].
+    try Fixtures::agree row: row model: (Fixtures::boolean value: valid) at: 3.
+    try Fixtures::agree row: row model: model at: 4.
+  ].
+
+  fields := try Fixtures::rows source: source name: "Fld" kinds: #( "text", "text", "bool", "int", "text" ) count: 10.
+  fields forEach: [ :row |
+    s := (row args) at: 0.
+    sep := (row args) at: 1.
+    try Suite::require that: ((s contains: "|") not) else: ((row key) append: ": | in payload").
+    parts := (sep isEmpty) ifTrue: [ List empty: Text ] ifFalse: [ s splitOn: sep ].
+    try Fixtures::agree row: row model: (Fixtures::boolean value: ((sep isEmpty) not)) at: 2.
+    try Fixtures::agree row: row model: (Text from: (parts count)) at: 3.
+    try Fixtures::agree row: row model: (parts join: "|") at: 4.
+  ].
+
+  finds := try Fixtures::rows source: source name: "SF" kinds: #( "int", "text", "text", "int", "text", "text", "int" ) count: 20.
+  readingPast := 0.
+  finds forEach: [ :row |
+    capacity := try Int parse: ((row args) at: 0).
+    needleCapacity := try Int parse: ((row args) at: 3).
+    try Suite::require that: ((#( 1, 3, 4, 6, 8 ) includes: capacity) & (#( 1, 2, 3, 4, 6 ) includes: needleCapacity))
+      else: ((row key) append: ": buffer size").
+    text := try buffer capacity: capacity text: ((row args) at: 1) garbage: ((row args) at: 2).
+    needle := try buffer capacity: needleCapacity text: ((row args) at: 4) garbage: ((row args) at: 5).
+    got := firstPlace text: (live buffer: text) needle: (live buffer: needle) start: 0.
+    try Fixtures::agree row: row model: (Text from: got) at: 6.
+    ;; Count rows where a reader that ignored either terminator would differ.
+    pastText := firstPlace text: text needle: (live buffer: needle) start: 0.
+    pastNeedle := firstPlace text: (live buffer: text) needle: needle start: 0.
+    ((pastText != got) | (pastNeedle != got)) ifTrue: [ readingPast := readingPast + 1 ].
+  ].
+  try Suite::require that: (readingPast >= 8) else: "fewer than 8 rows catch a reader that runs past 0X".
+  ret Ok { v: "115 search, count, cut, replace, field and Strings.Find fixtures agree with independent models" }.
+].
+
+;; --- UTF-8 splits ----------------------------------------------------------------------
+
+;; Strict UTF-8 as a classification: "Ok -1", "NeedMore n" when the octets end
+;; inside a sequence, "Malformed n" otherwise; n is where the valid prefix ends.
+classify data: Octets -> Text [
+  valid := (data utf8ValidLength).
+  (valid = (data count)) ifTrue: [ ret "Ok -1" ].
+  (data utf8Incomplete) ifTrue: [ ret "NeedMore " append: (Text from: valid) ].
+  ret "Malformed " append: (Text from: valid).
+].
+
+;; The one group of a declaration that Splits.ob must hold.
+declared pattern: Regex in: Text -> Result[Text] [
+  ret (pattern find: in)
+    ifSome: [ :m | Ok { v: ((m groups) at: 1) } ]
+    ifNone: [ Fail { err: (Suite::problem why: "Splits.ob lacks a declaration") } ].
+].
+
+integers words: List[Text] -> Result[List[i32]] [
+  out := List empty: i32.
+  words forEach: [ :w |
+    n := try Int parse: w.
+    out := out push: n.
+  ].
+  ret Ok { v: out }.
+].
+
+;; The last boundary at or before `k`. They ascend from 0.
+floorOf bounds: List[i32] k: i32 -> i32 [
+  ret (bounds select: [ :b | b <= k ]) inject: 0 into: [ :m :b | b ].
+].
+
+checkSplits stdlib: Path -> Result[Text] [
+  source := try Suite::readText root: stdlib relative: "tests/text/src/Splits.ob".
+  quoted := try declared pattern: "Payload = \x22((?:[^\x22\\]|\\.)*)\x22;"#regex in: source.
+  payload := try Fixtures::decode body: quoted.
+  sizeText := try declared pattern: "Size = (\d+);"#regex in: source.
+  size := try Int parse: sizeText.
+  scalarsText := try declared pattern: "Scalars = (\d+);"#regex in: source.
+  scalars := try Int parse: scalarsText.
+  listed := try declared pattern: "\(\* B: ([\d ]+) \*\)"#regex in: source.
+  bounds := try integers words: ("\s+"#regex split: listed).
+  stores := try integers words: (("bounds\[\d+\] := (\d+)"#regex findAll: source) collect: [ :m | (m groups) at: 1 ]).
+  data := Octets fromUtf8: payload.
+  try Suite::require that: (((payload size) = scalars) & ((data count) = size) & (stores = bounds))
+    else: "Payload, Size, Scalars and the stored bounds disagree".
+  i := 0.
+  [ i <= scalars ] whileTrue: [
+    prefix := Octets fromUtf8: (TextUtilities::slice text: payload from: 0 to: i).
+    try Suite::require that: ((bounds at: i) = (prefix count)) else: ("bound " append: (Text from: i)).
+    i := i + 1.
+  ].
+  codes := (payload codePoints).
+  wide := codes select: [ :c | c > 65535 ].
+  try Suite::require that: (((wide isEmpty) not) & (codes includes: 0) & (codes includes: 769))
+    else: "the payload needs a supplementary scalar, NUL and U+0301".
+
+  k := 0.
+  [ k <= size ] whileTrue: [
+    place := Text from: k.
+    floor := floorOf bounds: bounds k: k.
+    boundary := bounds includes: k.
+    head := data sliceFrom: 0 to: k.
+    tail := data sliceFrom: k to: size.
+    wantHead := boundary ifTrue: [ "Ok -1" ] ifFalse: [ "NeedMore " append: (Text from: floor) ].
+    wantTail := boundary ifTrue: [ "Ok -1" ] ifFalse: [ "Malformed 0" ].
+    try Suite::require that: (((classify data: head) = wantHead) & ((classify data: tail) = wantTail))
+      else: ("split at " append: place).
+    boundary ifTrue: [
+      index := ((bounds select: [ :b | b < k ]) count).
+      before := try Text fromUtf8: head.
+      after := try Text fromUtf8: tail.
+      try Suite::require that: ((before = (TextUtilities::slice text: payload from: 0 to: index))
+          & (after = (from text: payload at: index)))
+        else: ("decoded split at " append: place).
+    ].
+    k := k + 1.
+  ].
+  p := 0.
+  [ p < size ] whileTrue: [
+    bad := ((data sliceFrom: 0 to: p) append: (Octets fromU8: 255)) append: (data sliceFrom: p + 1 to: size).
+    want := "Malformed " append: (Text from: (floorOf bounds: bounds k: p)).
+    try Suite::require that: ((classify data: bad) = want) else: ("corrupted byte " append: (Text from: p)).
+    p := p + 1.
+  ].
+  ;; Builder: with limit k exactly the scalars ending at or below k fit.
+  k := 0.
+  [ k < (size + 2) ] whileTrue: [
+    fit := ((bounds select: [ :b | (b > 0) & (b <= k) ]) count).
+    try Suite::require that: ((bounds at: fit) = (floorOf bounds: bounds k: k))
+      else: ("builder limit " append: (Text from: k)).
+    k := k + 1.
+  ].
+  said := List empty: Text.
+  said := (said push: (Text from: size + 1)) push: "splits,".
+  said := (said push: (Text from: size)) push: "corrupted bytes and".
+  said := (said push: (Text from: size + 2)) push: "builder limits agree with strict UTF-8".
+  ret Ok { v: (said join: " ") }.
+].
+
+;; --- the encoded-size bound ------------------------------------------------------------
+
+boundDeclaration max: i64 -> Text [
+  ret ("MaxScalars = " append: (Text from: (scalarsFitting max: max))) append: ";".
+].
+
+checkBound stdlib: Path max: i64 -> Result[Text] [
+  source := try Suite::readText root: stdlib relative: "src/Text/Limits.ob".
+  declaration := boundDeclaration max: max.
+  try Suite::require that: ((source occurrencesOf: declaration) = 1) else: ("Limits.ob must declare " append: declaration).
+  ;; 4 * MaxScalars <= MAX < 4 * (MaxScalars + 1), without forming 2^63.
+  slack := max - ((scalarsFitting max: max) * 4).
+  try Suite::require that: ((slack >= 0) & (slack < 4)) else: "MaxScalars is not MAX DIV 4".
+  ret Ok { v: "MaxScalars is the largest scalar count whose four-byte encoding fits INTEGER" }.
+].
+
+;; --- the native client -------------------------------------------------------------------
+
+;; The client, unoptimized and with -O; neither may leave a live record.
+bothBuilds workspace: Suite::Workspace out: Text -> Result[i32] [
+  try Suite::buildAndRunClean workspace: workspace flags: (List empty: Text) out: out building: 10min running: 120s.
+  report text: (out append: " (unoptimized)").
+  try Suite::buildAndRunClean workspace: workspace flags: #( "-O" ) out: out building: 10min running: 120s.
+  report text: (out append: " -O").
+  ret Ok { v: 0 }.
+].
+
+;; A client may use a LineScanner, and may not reach into one.
+checkPrivate workspace: Suite::Workspace -> Result[Text] [
+  package := Suite::suiteName workspace: workspace.
+  try Suite::clearSources workspace: workspace package: package.
+  #( "ORD(Text.NextLine(scan, s))", "scan.cursor", "LEN(scan.source)" ) forEach: [ :expression |
+    try Suite::write workspace: workspace relative: (package append: "/src/Main.ob")
+      content: (("MODULE Main; IMPORT Text; PROCEDURE main*(): INTEGER; VAR scan: Text.LineScanner; s: STRING; BEGIN RETURN "
+        append: expression) append: " END main; END Main.\n").
+    (expression startsWith: "ORD")
+      ifTrue: [ try Suite::build workspace: workspace flags: (List empty: Text) out: "private-test" timeout: 5min ]
+      ifFalse: [ try Suite::refuse workspace: workspace diagnostics: #( "private record field" ) ].
+  ].
+  ret Ok { v: "LineScanner fields are private" }.
+].
+
+inside workspace: Suite::Workspace -> Result[Text] [
+  try Suite::addBoth workspace: workspace.
+  graph := try Suite::bindImports workspace: workspace requiring: #( "Text", "Main" ).
+  try Suite::requireSources graph: graph files: #( "Text/Affix.ob", "Text/Limits.ob", "Text/Replace.ob",
+    "Text/SplitLines.ob", "Text/Repeat.ob", "Text/Join.ob", "Text/Search.ob", "Text/Fields.ob",
+    "Text/Strings.ob", "Cases.ob", "Ownership.ob", "Searches.ob", "Splits.ob", "Main.ob" ).
+  (workspace compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: "passed, without a compiler" } ].
+  try bothBuilds workspace: workspace out: "text-test".
+  report text: "Native affix, line, repeat, join, ownership, split and search checks passed".
+
+  ;; Reduced limit: the same source with MaxScalars = 4.
+  try Suite::edit workspace: workspace
+    relative: ((Suite::stdlibName workspace: workspace) append: "/src/Text/Limits.ob")
+    from: (boundDeclaration max: 9223372036854775807) with: "MaxScalars = 4;".
+  try Suite::onlyMain workspace: workspace file: "limits/Limit.ob".
+  try bothBuilds workspace: workspace out: "limit-test".
+  report text: "Reduced MaxScalars: Repeat, Join, Builder, Encode and Decode share the 16-byte boundary".
+  try Suite::onlyMain workspace: workspace file: "limits/ReplaceLimit.ob".
+  try bothBuilds workspace: workspace out: "replace-limit-test".
+  report text: "Reduced MaxScalars: Replace meets the same boundary".
+  line := try checkPrivate workspace: workspace.
+  report text: line.
+  ret Ok { v: "passed" }.
+].
+
+;; --- entries ------------------------------------------------------------------------------
+
+export models stdlib: Path -> Result[Text] [
+  cases := try checkCases stdlib: stdlib.
+  report text: cases.
+  searches := try checkSearch stdlib: stdlib.
+  report text: searches.
+  splits := try checkSplits stdlib: stdlib.
+  report text: splits.
+  bound := try checkBound stdlib: stdlib max: 9223372036854775807.
+  report text: bound.
+  ret Ok { v: "passed" }.
+].
+
+export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
+  try models stdlib: stdlib.
+  w := try Suite::open stdlib: stdlib suite: "text" scratch: scratch gritpack: gritpack compiler: compiler.
+  ret Suite::close workspace: w outcome: (inside workspace: w).
+].

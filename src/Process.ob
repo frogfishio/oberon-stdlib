@@ -1,0 +1,52 @@
+MODULE Process;
+IMPORT H := Host.Process;
+
+CONST Ok* = 0; Missing* = 1; InvalidIndex* = 2; InvalidName* = 3;
+      Unrepresentable* = 4; Unsupported* = 5; Failed* = 6;
+
+(* The host reserves slot zero for the invocation, if present. *)
+PROCEDURE ArgumentCount*(): INTEGER;
+VAR count: INTEGER;
+BEGIN
+  count := H.ArgCount();
+  IF count > 0 THEN DEC(count) END;
+  RETURN count
+END ArgumentCount;
+
+PROCEDURE Lookup(index: INTEGER; VAR value: STRING): INTEGER;
+VAR status: INTEGER; text: STRING;
+BEGIN
+  status := H.Arg(index, text);
+  IF status = Ok THEN value := text END;
+  RETURN status
+END Lookup;
+
+PROCEDURE Argument*(index: INTEGER; VAR value: STRING): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF (index < 0) OR (index >= ArgumentCount()) THEN status := InvalidIndex
+  ELSE status := Lookup(index + 1, value)
+  END;
+  RETURN status
+END Argument;
+
+PROCEDURE ProgramName*(VAR value: STRING): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF H.ArgCount() = 0 THEN status := Missing ELSE status := Lookup(0, value) END;
+  RETURN status
+END ProgramName;
+
+PROCEDURE Environment*(name: STRING; VAR value: STRING): INTEGER;
+VAR status, i: INTEGER; text: STRING;
+BEGIN
+  i := 0;
+  WHILE (i < LEN(name)) & (name[i] # 0X) & (name[i] # "=") DO INC(i) END;
+  IF (i = 0) OR (i # LEN(name)) THEN status := InvalidName
+  ELSE
+    status := H.Environment(name, text);
+    IF status = Ok THEN value := text END
+  END;
+  RETURN status
+END Environment;
+END Process.

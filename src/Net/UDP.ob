@@ -1,0 +1,72 @@
+MODULE Net.UDP;
+IMPORT IP := Net.IP, IO, Bytes, S := Net.Status, H := Host.UDP;
+
+CONST Busy* = IO.Busy; WrongFamily* = 11; TooLarge* = 12;
+      (* Datagram-only extensions of the checked host ABI. *)
+      HostTruncated = 2; HostTooLarge = 12;
+
+TYPE Socket* = RECORD handle: H.Handle; family: INTEGER END;
+
+PROCEDURE Bind*(VAR socket: Socket; local: IP.Endpoint): INTEGER;
+VAR addr: IP.Address; data: IP.Octets; code, family: INTEGER;
+BEGIN
+  IP.EndpointAddress(local, addr); family := IP.Family(addr);
+  IP.ToOctets(addr, data);
+  code := S.FromHost(H.Bind(socket.handle, family, data, IP.Port(local)));
+  IF code = IO.Ok THEN socket.family := family END;
+  RETURN code
+END Bind;
+
+PROCEDURE Port*(VAR socket: Socket; VAR port: INTEGER): INTEGER;
+VAR code, value: INTEGER;
+BEGIN
+  code := S.FromHost(H.Port(socket.handle, value));
+  IF code = IO.Ok THEN
+    IF (value > 0) & (value <= 65535) THEN port := value ELSE code := IO.ProviderError END
+  END;
+  RETURN code
+END Port;
+
+(* One complete message or no progress. Empty sends still reach the host. *)
+PROCEDURE SendTo*(VAR socket: Socket; peer: IP.Endpoint; src: ARRAY OF BYTE;
+                  start, count: INTEGER): INTEGER;
+VAR addr: IP.Address; data: IP.Octets; code: INTEGER;
+BEGIN
+  IP.EndpointAddress(peer, addr);
+  IF ~Bytes.ValidRange(LEN(src), start, count) OR (IP.Port(peer) = 0) THEN code := IO.InvalidRange
+  ELSIF socket.family = 0 THEN code := IO.Closed
+  ELSIF socket.family # IP.Family(addr) THEN code := WrongFamily
+  ELSIF (count > 65527) OR ((socket.family = IP.IPv4) & (count > 65507)) THEN code := TooLarge
+  ELSE
+    IP.ToOctets(addr, data);
+    code := H.SendTo(socket.handle, data, IP.Port(peer), src, start, count);
+    IF code = HostTooLarge THEN code := TooLarge ELSE code := S.FromHost(code) END
+  END;
+  RETURN code
+END SendTo;
+
+PROCEDURE ReceiveFrom*(VAR socket: Socket; VAR dst: ARRAY OF BYTE;
+                       start, count: INTEGER; VAR peer: IP.Endpoint; VAR n: INTEGER): INTEGER;
+VAR addr: IP.Address; data: IP.Octets; code, port, copied: INTEGER;
+BEGIN
+  n := 0;
+  IF ~Bytes.ValidRange(LEN(dst), start, count) THEN code := IO.InvalidRange
+  ELSE
+    code := H.ReceiveFrom(socket.handle, dst, start, count, data, port, copied);
+    IF code = HostTruncated THEN code := IO.Truncated ELSE code := S.FromHost(code) END;
+    IF (code = IO.Ok) OR (code = IO.Truncated) THEN
+      IF (copied >= 0) & (copied <= count) & ((code = IO.Ok) OR (copied = count))
+          & IP.FromOctets(socket.family, data, addr) & IP.MakeEndpoint(addr, port, peer) THEN
+        n := copied
+      ELSE code := IO.ProviderError
+      END
+    ELSIF copied # 0 THEN code := IO.ProviderError
+    END
+  END;
+  RETURN code
+END ReceiveFrom;
+
+PROCEDURE Close*(VAR socket: Socket): INTEGER;
+BEGIN RETURN S.FromHost(H.Close(socket.handle)) END Close;
+
+END Net.UDP.

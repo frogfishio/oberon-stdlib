@@ -1,0 +1,10 @@
+[package]
+name = "@oberon/test-real-managed"
+version = "0.1.0"
+dialect = "oberon/07z"
+encoding = "source/utf8"
+description = "Managed STRING Text.ParseReal and Text.FromReal checks."
+files = ["src/**"]
+
+[dependencies]
+"@oberon/stdlib" = "=1.0.0-rc.3"

@@ -1,0 +1,25 @@
+MODULE Binary;
+IMPORT Bytes;
+
+CONST Ready* = 0; NeedMore* = 1; InvalidRange* = 2;
+
+(* Only the live interval is readable. Commit both outputs together on success. *)
+PROCEDURE TakeU16BE*(src: ARRAY OF BYTE; VAR remaining: Bytes.Range;
+                     VAR value: INTEGER): INTEGER;
+VAR status, pos: INTEGER;
+BEGIN
+  IF ~Bytes.ValidRange(LEN(src), remaining.start, remaining.count) THEN
+    status := InvalidRange
+  ELSIF remaining.count < 2 THEN status := NeedMore
+  ELSE
+    pos := remaining.start;
+    IF ReadU16BE(src, pos, value) THEN
+      remaining.start := pos;
+      remaining.count := remaining.count - 2;
+      status := Ready
+    ELSE status := InvalidRange
+    END
+  END;
+  RETURN status
+END TakeU16BE;
+END Binary.

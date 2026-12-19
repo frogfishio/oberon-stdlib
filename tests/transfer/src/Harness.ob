@@ -1,0 +1,104 @@
+MODULE Harness;
+IMPORT IO, Bytes, S := Script;
+
+(* Runs one generated vector through the scripted provider. Expected values
+   come from check.py. Requests are checked against the suffix rule computed
+   here from the script, independently of IO.Transfer. *)
+CONST Read* = 1; Write* = 2; Range* = 0; Whole* = 1; Max = 64;
+VAR status, count: ARRAY Max OF INTEGER; items: INTEGER;
+    a4: ARRAY 4 OF BYTE; a6: ARRAY 6 OF BYTE; a10: ARRAY 10 OF BYTE;
+    p: S.Provider;
+    ran*: INTEGER;
+
+PROCEDURE I*(st, k: INTEGER);
+BEGIN ASSERT(items < Max); status[items] := st; count[items] := k; INC(items) END I;
+
+PROCEDURE Guard(i: INTEGER): BYTE;
+BEGIN RETURN 0C0H + i END Guard;
+
+PROCEDURE Check(VAR a: ARRAY OF BYTE; direction, form, start, n0, xs, xn, xc, seed: INTEGER): BOOLEAN;
+VAR i, n, r, sum, rs, rc: INTEGER; ok, valid: BOOLEAN; part: Bytes.Range; want: BYTE;
+BEGIN
+  S.Reset(p);
+  FOR i := 0 TO items - 1 DO S.Add(p, status[i], count[i]) END;
+  FOR i := 0 TO LEN(a) - 1 DO a[i] := Guard(i) END;
+  valid := Bytes.ValidRange(LEN(a), start, n0);
+  IF (direction = Write) & valid THEN
+    FOR i := 0 TO n0 - 1 DO a[start + i] := S.Byte(i) END
+  END;
+  n := seed; part.start := start; part.count := n0;
+  IF direction = Read THEN
+    IF form = Range THEN r := S.ReadExactRange(p, a, part, n) ELSE r := S.ReadExact(p, a, n) END
+  ELSE
+    IF form = Range THEN r := S.WriteAllRange(p, a, part, n) ELSE r := S.WriteAll(p, a, n) END
+  END;
+  ok := (r = xs) & (n = xn) & (S.Calls(p) = xc) & (S.Consumed(p) = xc);
+  sum := 0;
+  FOR i := 0 TO xc - 1 DO
+    S.Request(p, i, rs, rc);
+    ok := ok & (rs = start + sum) & (rc = n0 - sum);
+    IF status[i] = IO.Ok THEN INC(sum, count[i]) END
+  END;
+  FOR i := 0 TO LEN(a) - 1 DO
+    IF valid & (i >= start) & (i < start + n0) & ((direction = Write) OR (i < start + xn)) THEN
+      want := S.Byte(i - start)
+    ELSE want := Guard(i)
+    END;
+    ok := ok & (a[i] = want)
+  END;
+  IF direction = Write THEN
+    ok := ok & (S.Accepted(p) = xn);
+    FOR i := 0 TO S.Accepted(p) - 1 DO ok := ok & (S.Sunk(p, i) = S.Byte(i)) END
+  END;
+  RETURN ok
+END Check;
+
+PROCEDURE Seeded(direction, form, length, start, n0, xs, xn, xc, seed: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  IF length = 4 THEN ok := Check(a4, direction, form, start, n0, xs, xn, xc, seed)
+  ELSIF length = 6 THEN ok := Check(a6, direction, form, start, n0, xs, xn, xc, seed)
+  ELSE ASSERT(length = 10); ok := Check(a10, direction, form, start, n0, xs, xn, xc, seed)
+  END;
+  RETURN ok
+END Seeded;
+
+(* Every vector starts with n = 77 and again with n = -1. *)
+PROCEDURE R(direction, form, length, start, n0, xs, xn, xc: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ASSERT((form = Range) OR ((start = 0) & (n0 = length)));
+  ok := Seeded(direction, form, length, start, n0, xs, xn, xc, 77)
+        & Seeded(direction, form, length, start, n0, xs, xn, xc, -1);
+  items := 0; INC(ran);
+  RETURN ok
+END R;
+
+(* Status by position in check.py's NAMES list, so the encoding does not
+   depend on the numeric values in IO. Position 11 is an unknown code. *)
+PROCEDURE Status(i: INTEGER): INTEGER;
+VAR s: INTEGER;
+BEGIN
+  CASE i OF
+    0: s := IO.Ok | 1: s := IO.End | 2: s := IO.Truncated | 3: s := IO.WouldBlock
+  | 4: s := IO.NoSpace | 5: s := IO.Closed | 6: s := IO.Failed | 7: s := IO.InvalidRange
+  | 8: s := IO.NoProgress | 9: s := IO.ProviderError | 10: s := IO.Busy | 11: s := 99
+  END;
+  RETURN s
+END Status;
+
+(* Up to seven script items per word, one byte each: status * 16 + count + 4.
+   A zero byte ends the word. *)
+PROCEDURE Unpack(word: INTEGER);
+BEGIN
+  WHILE word # 0 DO
+    I(Status(word MOD 256 DIV 16), word MOD 16 - 4); word := word DIV 256
+  END
+END Unpack;
+
+PROCEDURE V*(direction, form, length, start, n0, xs, xn, xc, s1, s2: INTEGER): BOOLEAN;
+BEGIN
+  Unpack(s1); Unpack(s2);
+  RETURN R(direction, form, length, start, n0, Status(xs), xn, xc)
+END V;
+END Harness.

@@ -1,0 +1,116 @@
+MODULE Ownership;
+(* Scanner state, copies, retention and larger inputs. *)
+IMPORT Text;
+
+PROCEDURE Expect(VAR scan: Text.LineScanner; expected: STRING);
+VAR line: STRING;
+BEGIN
+  line := "keep";
+  ASSERT(Text.NextLine(scan, line)); ASSERT(line = expected)
+END Expect;
+
+PROCEDURE Exhausted(VAR scan: Text.LineScanner);
+VAR line: STRING;
+BEGIN
+  line := "keep";
+  ASSERT(~Text.NextLine(scan, line)); ASSERT(line = "keep");
+  ASSERT(~Text.NextLine(scan, line)); ASSERT(line = "keep")
+END Exhausted;
+
+PROCEDURE Scanners*;
+VAR scan, copy, fresh: Text.LineScanner; source, first, line: STRING;
+BEGIN
+  (* A zero record is exhausted. *)
+  Exhausted(fresh);
+  source := "one\r\ntwo\nthree";
+  Text.Lines(source, scan);
+  Expect(scan, "one");
+  copy := scan;
+  Expect(scan, "two"); Expect(scan, "three"); Exhausted(scan);
+  (* The copy advances independently over the same immutable source. *)
+  Expect(copy, "two");
+  (* Replacing the caller's variable does not affect the retained source. *)
+  source := "changed";
+  Expect(copy, "three"); Exhausted(copy);
+  (* Restart replaces any active scan. *)
+  Text.Lines("a\nb", scan); Expect(scan, "a");
+  Text.Lines("x", scan); Expect(scan, "x"); Exhausted(scan);
+  (* ResetLines abandons a scan. Lines already returned survive. *)
+  Text.Lines("kept\nlost", scan);
+  line := "";
+  ASSERT(Text.NextLine(scan, line)); first := line;
+  Text.ResetLines(scan); Exhausted(scan);
+  ASSERT(first = "kept");
+  (* Empty input yields no line, unlike Fields which yields one empty field. *)
+  Text.Lines("", scan); Exhausted(scan)
+END Scanners;
+
+PROCEDURE Large*;
+VAR scan: Text.LineScanner; doc, line, row, result, rule: STRING;
+    items: ARRAY 1000 OF STRING; i, n, total: INTEGER;
+BEGIN
+  (* 10,000 CRLF lines of "🙂" plus the index parity. *)
+  ASSERT(Text.Repeat("🙂a\r\n🙂b\n", 5000, doc));
+  ASSERT(LEN(doc) = 5000 * 7);
+  Text.Lines(doc, scan); n := 0;
+  WHILE Text.NextLine(scan, line) DO
+    IF ODD(n) THEN ASSERT(line = "🙂b") ELSE ASSERT(line = "🙂a") END;
+    INC(n)
+  END;
+  ASSERT(n = 10000);
+  (* Repeat doubles balanced halves. Check odd and even counts. *)
+  FOR i := 0 TO 70 DO
+    ASSERT(Text.Repeat("xy", i, row)); ASSERT(LEN(row) = 2 * i);
+    ASSERT(Text.Count(row, "xy") = i)
+  END;
+  ASSERT(Text.Repeat("ab", 100001, rule));
+  ASSERT((LEN(rule) = 200002) & (Text.Count(rule, "ab") = 100001));
+  ASSERT(Text.EndsWith(rule, "abab") & Text.StartsWith(rule, "abab"));
+  (* Join 1,000 items, then use a prefix count. *)
+  total := 0;
+  FOR i := 0 TO LEN(items) - 1 DO items[i] := Text.FromInt(i); total := total + LEN(items[i]) END;
+  ASSERT(Text.Join(items, LEN(items), ",", result));
+  ASSERT(LEN(result) = total + LEN(items) - 1);
+  ASSERT(Text.StartsWith(result, "0,1,2,") & Text.EndsWith(result, ",998,999"));
+  ASSERT(Text.Count(result, ",") = LEN(items) - 1);
+  ASSERT(Text.Join(items, 3, "", result)); ASSERT(result = "012");
+  (* Join aliasing: the output may be one of the borrowed items. *)
+  items[0] := "a"; items[1] := "b";
+  ASSERT(Text.Join(items, 2, "+", items[0])); ASSERT(items[0] = "a+b");
+  ASSERT(items[1] = "b");
+  (* Repeat aliasing: the output may be the input variable. *)
+  row := "ab";
+  ASSERT(Text.Repeat(row, 3, row)); ASSERT(row = "ababab");
+  ASSERT(~Text.Repeat(row, -1, row)); ASSERT(row = "ababab")
+END Large;
+
+(* Before/after caller examples from TEXT-EVERYDAY.md compiled as code. *)
+PROCEDURE Examples*;
+VAR scan: Text.LineScanner; doc, line, name, base, indent, csv, rest: STRING;
+    parts: ARRAY 3 OF STRING; n: INTEGER;
+BEGIN
+  doc := "name=café\r\nport=443\n";
+  n := 0;
+  Text.Lines(doc, scan);
+  WHILE Text.NextLine(scan, line) DO
+    INC(n);
+    IF n = 1 THEN ASSERT(line = "name=café") ELSE ASSERT(line = "port=443") END
+  END;
+  ASSERT(n = 2);
+  IF Text.RemovePrefix("--verbose", "--", name) THEN ASSERT(name = "verbose") ELSE ASSERT(FALSE) END;
+  base := "Main.ob";
+  IF Text.RemoveSuffix(base, ".ob", rest) THEN base := rest END;
+  ASSERT(base = "Main");
+  ASSERT(Text.Repeat("  ", 3, indent)); ASSERT(indent = "      ");
+  parts[0] := "id"; parts[1] := "name"; parts[2] := "é🙂";
+  ASSERT(Text.Join(parts, LEN(parts), ",", csv)); ASSERT(csv = "id,name,é🙂");
+  (* Left padding to a scalar width composes from Repeat. A negative count
+     means the value is already wide enough and leaves the fill unchanged. *)
+  name := "42"; indent := "";
+  IF Text.Repeat(" ", 5 - LEN(name), indent) THEN name := indent + name END;
+  ASSERT(name = "   42");
+  name := "123456"; indent := "";
+  IF Text.Repeat(" ", 5 - LEN(name), indent) THEN name := indent + name END;
+  ASSERT(name = "123456")
+END Examples;
+END Ownership.

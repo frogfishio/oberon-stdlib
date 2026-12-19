@@ -1,0 +1,116 @@
+MODULE FileCases;
+IMPORT IO, Bytes, F := IO.Files, T := IO.Transfer, Fr := Frame;
+
+(* File provider cases shared by the real and the fault-injecting host.
+   Fixtures come from check.py: stream holds 11 22 33 ... AA. *)
+PROCEDURE Byte*(k: INTEGER): BYTE;
+BEGIN RETURN (k + 1) * 17 MOD 256 END Byte;
+
+PROCEDURE Seed*(VAR a: ARRAY OF BYTE);
+VAR i: INTEGER;
+BEGIN FOR i := 0 TO LEN(a) - 1 DO a[i] := 0C0H + i END END Seed;
+
+PROCEDURE Holds*(a: ARRAY OF BYTE; start, count, first: INTEGER): BOOLEAN;
+VAR i: INTEGER; ok: BOOLEAN;
+BEGIN
+  ok := TRUE;
+  FOR i := 0 TO LEN(a) - 1 DO
+    IF (i >= start) & (i < start + count) THEN ok := ok & (a[i] = Byte(first + i - start))
+    ELSE ok := ok & (a[i] = 0C0H + i)
+    END
+  END;
+  RETURN ok
+END Holds;
+
+PROCEDURE Reads*;
+VAR f: F.File; a4: ARRAY 4 OF BYTE; a6: ARRAY 6 OF BYTE; part: Bytes.Range; n, at: INTEGER;
+BEGIN
+  ASSERT(F.OpenRead(f, "stream") = IO.Ok);
+  Seed(a4); n := 77; ASSERT(F.ReadExact(f, a4, n) = IO.Ok); ASSERT(n = 4);
+  ASSERT(Holds(a4, 0, 4, 0));
+  Seed(a6); part.start := 1; part.count := 4;
+  ASSERT(F.ReadExactRange(f, a6, part, n) = IO.Ok); ASSERT(n = 4); ASSERT(Holds(a6, 1, 4, 4));
+  part.start := 6; part.count := 0; n := 77;
+  ASSERT(F.ReadExactRange(f, a6, part, n) = IO.Ok); ASSERT(n = 0);
+  part.start := 5; part.count := 2; n := 77;
+  ASSERT(F.ReadExactRange(f, a6, part, n) = IO.InvalidRange); ASSERT(n = 0);
+  ASSERT(F.Position(f, at)); ASSERT(at = 8);
+  Seed(a4); ASSERT(F.ReadExact(f, a4, n) = IO.Truncated); ASSERT(n = 2);
+  ASSERT(Holds(a4, 0, 2, 8));
+  ASSERT(F.ReadExact(f, a4, n) = IO.End); ASSERT(n = 0);
+  ASSERT(F.ReadExact(f, a4, n) = IO.End); ASSERT(n = 0);
+  ASSERT(F.Close(f) = IO.Ok)
+END Reads;
+
+PROCEDURE Writes*;
+VAR f: F.File; a4: ARRAY 4 OF BYTE; a6: ARRAY 6 OF BYTE; t: T.State; part: Bytes.Range;
+    n, i, at: INTEGER;
+BEGIN
+  FOR i := 0 TO 3 DO a4[i] := Byte(i) END;
+  FOR i := 0 TO 5 DO a6[i] := Byte(i) END;
+  ASSERT(F.OpenTruncate(f, "written") = IO.Ok);
+  n := 77; ASSERT(F.WriteAll(f, a4, n) = IO.Ok); ASSERT(n = 4);
+  (* The concrete IO.Files.WriteAllRange agrees on the same request. *)
+  part.start := 0; part.count := 4; n := 77;
+  ASSERT(F.WriteAllRange(f, a4, part, n) = IO.Ok); ASSERT(n = 4);
+  ASSERT(F.Position(f, at)); ASSERT(at = 8);
+  ASSERT(F.Close(f) = IO.Ok);
+  ASSERT(F.OpenTruncate(f, "range") = IO.Ok);
+  part.start := 0; part.count := 6;
+  ASSERT(T.Begin(t, T.Write, LEN(a6), part) = IO.Ok);
+  ASSERT(F.WriteTransfer(f, a6, t, n) = IO.Ok); ASSERT(n = 6); ASSERT(~T.Active(t));
+  ASSERT(F.Close(f) = IO.Ok)
+END Writes;
+
+PROCEDURE Modes*;
+VAR f, g: F.File; a4: ARRAY 4 OF BYTE; n: INTEGER;
+BEGIN
+  ASSERT(F.OpenRead(f, "stream") = IO.Ok);
+  n := 77; ASSERT(F.WriteAll(f, a4, n) = IO.Failed); ASSERT(n = 0);
+  ASSERT(F.Reason(f) = F.WrongMode);
+  g := f; ASSERT(F.Close(f) = IO.Ok);
+  n := 77; ASSERT(F.ReadExact(g, a4, n) = IO.Closed); ASSERT(n = 0);
+  ASSERT(F.Reason(g) = F.Inactive);
+  n := 77; ASSERT(F.ReadExact(f, a4, n) = IO.Closed); ASSERT(n = 0)
+END Modes;
+
+PROCEDURE Pump(VAR f: F.File; VAR r: Fr.Reader; VAR size: INTEGER): INTEGER;
+VAR start, count, got, status: INTEGER;
+BEGIN
+  Fr.Begin(r); Fr.Resume(r);
+  WHILE Fr.Next(r, start, count) DO
+    status := F.ReadSome(f, r.data, start, count, got);
+    Fr.Step(r, status, got)
+  END;
+  RETURN Fr.Finish(r, size)
+END Pump;
+
+(* A07 over files with the unchanged Frame consumer. *)
+PROCEDURE Frames*;
+VAR f: F.File; r: Fr.Reader; cut, size, status: INTEGER; name: STRING;
+BEGIN
+  FOR cut := 0 TO 5 DO
+    IF cut = 0 THEN name := "frame-0" ELSIF cut = 1 THEN name := "frame-1"
+    ELSIF cut = 2 THEN name := "frame-2" ELSIF cut = 3 THEN name := "frame-3"
+    ELSIF cut = 4 THEN name := "frame-4" ELSE name := "frame-5"
+    END;
+    ASSERT(F.OpenRead(f, name) = IO.Ok);
+    status := Pump(f, r, size);
+    IF cut = 0 THEN ASSERT(status = IO.End)
+    ELSIF cut < 5 THEN ASSERT(status = IO.Truncated)
+    ELSE
+      ASSERT((status = IO.Ok) & (size = 3));
+      ASSERT((r.data[2] = 41H) & (r.data[3] = 42H) & (r.data[4] = 43H))
+    END;
+    ASSERT(F.Close(f) = IO.Ok)
+  END;
+  ASSERT(F.OpenRead(f, "two-frames") = IO.Ok);
+  ASSERT(Pump(f, r, size) = IO.Ok); ASSERT(size = 3);
+  ASSERT(Pump(f, r, size) = IO.Ok); ASSERT(size = 3);
+  ASSERT(Pump(f, r, size) = IO.End);
+  ASSERT(F.Close(f) = IO.Ok)
+END Frames;
+
+PROCEDURE Run*;
+BEGIN Reads; Writes; Modes; Frames END Run;
+END FileCases.

@@ -1,0 +1,45 @@
+MODULE Meter;
+(* Comparison counter for the disposable instrumented library copy only.
+   check.py wraps the expression of each seam body (Same, Less), the
+   element test of the Strings extent scan and of the Bytes ScanByte loop in these identity functions.
+   Never part of the shipped library. *)
+
+VAR same, less, extent, scan: INTEGER;
+  lastSame*, lastLess*, lastExtent*, lastScan*: INTEGER;
+
+PROCEDURE Same*(b: BOOLEAN): BOOLEAN;
+BEGIN INC(same) RETURN b
+END Same;
+
+PROCEDURE Less*(b: BOOLEAN): BOOLEAN;
+BEGIN INC(less) RETURN b
+END Less;
+
+PROCEDURE Extent*(b: BOOLEAN): BOOLEAN;
+BEGIN INC(extent) RETURN b
+END Extent;
+
+(* The single-byte fast path (Bytes ScanByte, m = 1). *)
+PROCEDURE Scan*(b: BOOLEAN): BOOLEAN;
+BEGIN INC(scan) RETURN b
+END Scan;
+
+(* For loops whose comparison is not a single BOOLEAN expression
+   (the B17 CompareSpans evidence run only). *)
+PROCEDURE Tick*;
+BEGIN INC(same)
+END Tick;
+
+PROCEDURE Reset*;
+BEGIN same := 0; less := 0; extent := 0; scan := 0
+END Reset;
+
+PROCEDURE Stop*;
+BEGIN lastSame := same; lastLess := less; lastExtent := extent; lastScan := scan
+END Stop;
+
+PROCEDURE Total*(): INTEGER;
+BEGIN RETURN lastSame + lastLess + lastExtent + lastScan
+END Total;
+
+END Meter.

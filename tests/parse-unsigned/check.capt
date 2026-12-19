@@ -1,0 +1,61 @@
+;; Build a heap-free Text.Unsigned client against the independent oracle, as
+;; tests/parse-unsigned/check.py does. Text.Unsigned imports compiler-provided
+;; SYSTEM.
+;;
+;; The U table from CONVERSIONS-TESTS.md must agree with Oberon::ParseOracle,
+;; the port of tests/parse/oracle.py. Oracle.ob and Fit.ob are then written
+;; into the client by Oberon::UnsignedVectors (tests/parse-unsigned/vectors,
+;; the port of unsigned_vectors.py, shared with parse-unsigned-text and
+;; host-free), every import is bound,
+;; and, given a compiler, the client is built with --heap none, unoptimized
+;; and with -O, and run.
+;;
+;;   models stdlib: P     the U table and every generated case against the
+;;                        oracle; reads only. check.py runs the same checks
+;;                        only on its way to a compiler.
+;;   native stdlib: P scratch: S gritpack: G [compiler: C]
+;;                        the vectors generated, every import bound, and, given
+;;                        C, the client built and run
+module Oberon::ParseUnsignedCheck.
+
+use Oberon::Suite.
+use Oberon::UnsignedVectors.
+
+mode flags: List[Text] -> Text [
+  (flags isEmpty) ifTrue: [ ret "unoptimized" ].
+  ret ("['" append: (flags join: "', '")) append: "']".
+].
+
+inside workspace: Suite::Workspace -> Result[Text] [
+  try Suite::addBoth workspace: workspace.
+  count := try UnsignedVectors::generate workspace: workspace package: (Suite::suiteName workspace: workspace).
+  report text: (("Generated " append: (Text from: count)) append: " named unsigned inputs").
+  try Suite::initialise workspace: workspace.
+  graph := try Suite::capture workspace: workspace.
+  names := Suite::resolvedNames graph: graph.
+  missing := #( "Text.Unsigned", "Text.Parse", "Bytes", "SYSTEM" ) reject: [ :n | names includes: n ].
+  try Suite::require that: (missing isEmpty) else: ("Gritpack did not resolve " append: (missing join: ", ")).
+  (workspace compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: "passed, without a compiler" } ].
+  modes := ((List empty: List[Text]) push: (List empty: Text)) push: #( "-O" ).
+  modes forEach: [ :flags |
+    try Suite::buildAndRun workspace: workspace flags: (flags inject: #( "--heap", "none" ) into: [ :a :f | a push: f ])
+      out: "unsigned-client" building: 600s running: 600s.
+    report text: ("Heap-free Text.Unsigned passed " append: (mode flags: flags)).
+  ].
+  ret Ok { v: "passed" }.
+].
+
+;; --- entries ------------------------------------------------------------------------------
+
+export models stdlib: Path -> Result[Text] [
+  out := try UnsignedVectors::lines of: 0.
+  all := try UnsignedVectors::cases of: 0.
+  report text: ((((("The U table agrees with the oracle; " append: (Text from: (all count)))
+    append: " named unsigned inputs, ") append: (Text from: (out count))) append: " generated lines")).
+  ret Ok { v: "passed" }.
+].
+
+export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
+  w := try Suite::open stdlib: stdlib suite: "parse-unsigned" scratch: scratch gritpack: gritpack compiler: compiler.
+  ret Suite::close workspace: w outcome: (inside workspace: w).
+].

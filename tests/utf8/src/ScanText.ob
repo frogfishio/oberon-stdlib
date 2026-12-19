@@ -1,0 +1,118 @@
+MODULE Main;
+IMPORT Text, U := Text.UTF8, Bytes;
+
+PROCEDURE Replacements;
+VAR result, source: STRING; i: INTEGER;
+BEGIN
+  result := "keep";
+  ASSERT(~Text.Replace("abc", "", "x", result)); ASSERT(result = "keep");
+  ASSERT(Text.Replace("aaa", "aa", "aaaa", result)); ASSERT(result = "aaaaa");
+  ASSERT(Text.Replace("a=b", "=", "", result)); ASSERT(result = "ab");
+  ASSERT(Text.Replace("a=b", "z", "", result)); ASSERT(result = "a=b");
+  ASSERT(~Text.Replace("a=b", "", "", result)); ASSERT(result = "a=b");
+  ASSERT(Text.Replace("", "a", "b", result)); ASSERT(result = "");
+  ASSERT(Text.Replace("aaaa", "aa", "", result)); ASSERT(result = "");
+  ASSERT(Text.Replace("a🙂b🙂c🙂d", "🙂", "é\0", result));
+  ASSERT(result = "aé\0bé\0cé\0d");
+  ASSERT(Text.Replace("a\0b", "\0", "\0", result)); ASSERT(result = "a\0b");
+  source := "🙂,";
+  FOR i := 1 TO 12 DO source := source + source END;
+  ASSERT(Text.Replace(source, ",", ",,", result));
+  ASSERT((LEN(result) = 12288) & (Text.Count(result, "🙂,,") = 4096))
+END Replacements;
+
+PROCEDURE ExpectField(VAR scan: Text.Scanner; expected: STRING);
+VAR item: STRING;
+BEGIN
+  item := "keep";
+  ASSERT(Text.NextField(scan, item)); ASSERT(item = expected)
+END ExpectField;
+
+PROCEDURE Exhausted(VAR scan: Text.Scanner);
+VAR item: STRING;
+BEGIN
+  item := "keep";
+  ASSERT(~Text.NextField(scan, item)); ASSERT(item = "keep");
+  ASSERT(~Text.NextField(scan, item)); ASSERT(item = "keep")
+END Exhausted;
+
+PROCEDURE FieldBoundaries;
+VAR scan: Text.Scanner;
+BEGIN
+  Exhausted(scan);
+  ASSERT(~Text.Fields("unused", "", scan)); Exhausted(scan);
+  ASSERT(Text.Fields("a,,b,", ",", scan));
+  ExpectField(scan, "a"); ExpectField(scan, ""); ExpectField(scan, "b");
+  ASSERT(~Text.Fields("new", "", scan));
+  ExpectField(scan, ""); Exhausted(scan);
+  ASSERT(Text.Fields("", ",", scan)); ExpectField(scan, ""); Exhausted(scan);
+  ASSERT(Text.Fields("é::🙂::::", "::", scan));
+  ExpectField(scan, "é"); ExpectField(scan, "🙂"); ExpectField(scan, "");
+  ExpectField(scan, ""); Exhausted(scan);
+  ASSERT(Text.Fields("a🙂é🙂éb", "🙂é", scan));
+  ExpectField(scan, "a"); ExpectField(scan, ""); ExpectField(scan, "b"); Exhausted(scan);
+  ASSERT(Text.Fields("aaa", "aa", scan));
+  ExpectField(scan, ""); ExpectField(scan, "a"); Exhausted(scan);
+  ASSERT(Text.Fields("a\0🙂\0", "\0", scan));
+  ExpectField(scan, "a"); ExpectField(scan, "🙂"); ExpectField(scan, ""); Exhausted(scan)
+END FieldBoundaries;
+
+PROCEDURE ScanOwnership;
+VAR scan, copy: Text.Scanner; source, sep, saved: STRING;
+BEGIN
+  source := "a,b,c"; sep := ",";
+  ASSERT(Text.Fields(source, sep, scan)); ExpectField(scan, "a");
+  copy := scan; source := ""; sep := "";
+  ASSERT(~Text.Fields("other", "", scan));
+  ExpectField(scan, "b"); ExpectField(copy, "b");
+  ExpectField(scan, "c"); Exhausted(scan); ExpectField(copy, "c"); Exhausted(copy);
+  ASSERT(Text.Fields("first|second", "|", scan));
+  ASSERT(Text.NextField(scan, saved)); copy := scan;
+  Text.Reset(scan); Text.Reset(scan); Exhausted(scan);
+  ExpectField(copy, "second"); Exhausted(copy);
+  ASSERT(Text.Fields("old:lost", ":", scan)); ExpectField(scan, "old");
+  ASSERT(Text.Fields("new", "longer", scan)); ExpectField(scan, "new");
+  Exhausted(scan); ASSERT(saved = "first"); saved := ""
+END ScanOwnership;
+
+PROCEDURE SavedField(): STRING;
+VAR scratch: ARRAY 9 OF BYTE; live: Bytes.Range; scan: Text.Scanner;
+    line, item, saved: STRING; at, status: INTEGER;
+BEGIN
+  scratch := Text.Encode("token=a=b");
+  live.start := 0; live.count := 9;
+  status := Text.DecodeField(scratch, live, line, at); ASSERT(status = U.Ok);
+  ASSERT(Text.Fields(line, "=", scan)); ExpectField(scan, "token");
+  ASSERT(Text.Cut(line, "=", item, saved)); saved := Text.Trim(saved);
+  Text.Reset(scan); line := ""; item := "";
+  scratch[0] := 120; scratch[1] := 61; scratch[2] := 121; live.count := 3;
+  status := Text.DecodeField(scratch, live, line, at); ASSERT(status = U.Ok);
+  ASSERT(Text.Fields(line, "=", scan)); line := "";
+  ExpectField(scan, "x"); ExpectField(scan, "y"); Exhausted(scan);
+  RETURN saved
+END SavedField;
+
+PROCEDURE ManyFields(n: INTEGER);
+VAR scan: Text.Scanner; source, block, item: STRING; remaining, i: INTEGER;
+BEGIN
+  source := ""; block := "🙂,"; remaining := n;
+  WHILE remaining > 0 DO
+    IF ODD(remaining) THEN source := source + block END;
+    remaining := remaining DIV 2;
+    IF remaining > 0 THEN block := block + block END
+  END;
+  ASSERT(Text.Fields(source, ",", scan)); source := ""; block := "";
+  FOR i := 1 TO n DO
+    ASSERT(Text.NextField(scan, item)); ASSERT(item = "🙂")
+  END;
+  ASSERT(Text.NextField(scan, item)); ASSERT(item = "");
+  Exhausted(scan)
+END ManyFields;
+
+PROCEDURE ScanText;
+BEGIN
+  Replacements; FieldBoundaries; ScanOwnership;
+  ASSERT(SavedField() = "a=b");
+  ManyFields(1000); ManyFields(10000); ManyFields(100000)
+END ScanText;
+END Main.

@@ -1,0 +1,10 @@
+[package]
+name = "@oberon/test-lines"
+version = "0.1.0"
+dialect = "oberon/07z"
+encoding = "source/utf8"
+description = "Public-client checks for streaming byte lines and retained UTF-8 text."
+files = ["src/**"]
+
+[dependencies]
+"@oberon/stdlib" = "=1.0.0-rc.3"

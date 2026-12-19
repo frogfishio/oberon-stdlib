@@ -1,0 +1,18 @@
+MODULE Main;
+IMPORT Path;
+PROCEDURE main*(): INTEGER;
+VAR out: STRING;
+BEGIN
+  out := "keep";
+  ASSERT(Path.Join(Path.POSIX,"a","bcd",out) = Path.TooLarge);
+  ASSERT(Path.Relative(Path.POSIX,"/a/b","/",out) = Path.TooLarge);
+  ASSERT(Path.Clean(Path.Windows,"//s/x",out) = Path.TooLarge);
+  ASSERT(Path.Base(Path.POSIX,"abcde",out) = Path.TooLarge);
+  ASSERT(Path.Dir(Path.POSIX,"abcde/f",out) = Path.TooLarge);
+  ASSERT(Path.Extension(Path.POSIX,"a.long",out) = Path.TooLarge);
+  ASSERT(out = "keep");
+  ASSERT((Path.Join(Path.POSIX,"a","bc",out) = Path.Ok) & (out = "a/bc"));
+  ASSERT((Path.Clean(Path.POSIX,"abcde/../x",out) = Path.Ok) & (out = "x"));
+  RETURN 0
+END main;
+END Main.

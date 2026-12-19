@@ -1,0 +1,57 @@
+MODULE Text.Parse;
+
+(* Match exactly lowercase ASCII true or false. Return -1 after the word. *)
+PROCEDURE Expected(truth: BOOLEAN; index: INTEGER): INTEGER;
+VAR code: INTEGER;
+BEGIN
+  code := -1;
+  IF truth THEN
+    IF index = 0 THEN code := 116
+    ELSIF index = 1 THEN code := 114
+    ELSIF index = 2 THEN code := 117
+    ELSIF index = 3 THEN code := 101
+    END
+  ELSE
+    IF index = 0 THEN code := 102
+    ELSIF index = 1 THEN code := 97
+    ELSIF index = 2 THEN code := 108
+    ELSIF index = 3 THEN code := 115
+    ELSIF index = 4 THEN code := 101
+    END
+  END;
+  RETURN code
+END Expected;
+
+PROCEDURE BooleanSpan(src: ARRAY OF BYTE; start, limit: INTEGER;
+                      VAR value: BOOLEAN; VAR errorAt: INTEGER): INTEGER;
+VAR i, status: INTEGER; truth: BOOLEAN;
+BEGIN
+  truth := (start < limit) & (src[start] = 116);
+  i := start;
+  WHILE (i < limit) & (src[i] = Expected(truth, i - start)) DO INC(i) END;
+  IF (i = limit) & (Expected(truth, i - start) = -1) THEN
+    value := truth; errorAt := -1; status := Ok
+  ELSE errorAt := i; status := InvalidBoolean
+  END;
+  RETURN status
+END BooleanSpan;
+
+PROCEDURE BooleanBytes*(src: ARRAY OF BYTE; VAR value: BOOLEAN; VAR errorAt: INTEGER): INTEGER;
+BEGIN
+  RETURN BooleanSpan(src, 0, LEN(src), value, errorAt)
+END BooleanBytes;
+
+(* Only the CHAR form treats zero as a terminator. *)
+PROCEDURE Boolean*(src: ARRAY OF CHAR; VAR value: BOOLEAN; VAR errorAt: INTEGER): INTEGER;
+VAR i, status: INTEGER; truth: BOOLEAN;
+BEGIN
+  truth := (LEN(src) > 0) & (src[0] = 74X);
+  i := 0;
+  WHILE (i < LEN(src)) & (ORD(src[i]) = Expected(truth, i)) DO INC(i) END;
+  IF ((i = LEN(src)) OR (src[i] = 0X)) & (Expected(truth, i) = -1) THEN
+    value := truth; errorAt := -1; status := Ok
+  ELSE errorAt := i; status := InvalidBoolean
+  END;
+  RETURN status
+END Boolean;
+END Text.Parse.

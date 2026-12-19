@@ -1,0 +1,31 @@
+MODULE Main;
+(* A heap-free client: signed zeros, quadrants and exact values. *)
+IMPORT Math;
+VAR zero, inf, nan, pi: REAL;
+
+PROCEDURE Negative(x: REAL): BOOLEAN;
+BEGIN RETURN (x < 0.0) OR (x = 0.0) & (1.0 / x < 0.0) END Negative;
+
+PROCEDURE main*(): INTEGER;
+VAR distance: REAL;
+BEGIN
+  zero := 0.0; inf := 1.0 / zero; nan := zero / zero;
+  pi := Math.Atan2(0.0, -1.0);
+  ASSERT(pi = 3.141592653589793);
+  ASSERT(Math.Atan2(-0.0, -1.0) = -pi);
+  ASSERT(Negative(Math.Atan2(-0.0, 1.0))); ASSERT(~Negative(Math.Atan2(0.0, 1.0)));
+  ASSERT(Math.Atan2(1.0, 1.0) = pi / 4.0); ASSERT(Math.Atan2(1.0, -1.0) = 3.0 * pi / 4.0);
+  ASSERT(Math.Atan2(-1.0, -1.0) = -3.0 * pi / 4.0); ASSERT(Math.Atan2(-1.0, 1.0) = -pi / 4.0);
+  distance := Math.Sqrt(3.0 * 3.0 + 4.0 * 4.0); ASSERT(distance = 5.0);
+  ASSERT(Negative(Math.Sqrt(-0.0))); ASSERT(Math.Sqrt(-1.0) # Math.Sqrt(-1.0));
+  ASSERT(Math.Exp(0.0) = 1.0); ASSERT(Math.Exp(-inf) = 0.0); ASSERT(Math.Exp(inf) = inf);
+  ASSERT(Math.Log(1.0) = 0.0); ASSERT(Math.Log(0.0) = -inf); ASSERT(Math.Log(-1.0) # Math.Log(-1.0));
+  ASSERT(Math.Pow(2.0, 10.0) = 1024.0); ASSERT(Math.Pow(nan, 0.0) = 1.0);
+  ASSERT(Math.Pow(-8.0, 1.0 / 3.0) # Math.Pow(-8.0, 1.0 / 3.0));
+  ASSERT(Math.Pow(-0.0, -3.0) = -inf);
+  ASSERT(Negative(Math.Sin(-0.0))); ASSERT(Math.Cos(-0.0) = 1.0); ASSERT(Negative(Math.Tan(-0.0)));
+  ASSERT(Math.Sin(inf) # Math.Sin(inf)); ASSERT(Math.Cos(nan) # Math.Cos(nan));
+  ASSERT(Math.Sin(-1.0E300) = -Math.Sin(1.0E300)); ASSERT(Math.Cos(-1.0E300) = Math.Cos(1.0E300));
+  RETURN 0
+END main;
+END Main.

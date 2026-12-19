@@ -1,0 +1,29 @@
+MODULE Binary;
+IMPORT Bytes;
+
+PROCEDURE ReadU8*(src: ARRAY OF BYTE; VAR pos: INTEGER; VAR value: INTEGER): BOOLEAN;
+BEGIN RETURN ReadWord(src, pos, value, 1, FALSE, FALSE)
+END ReadU8;
+
+PROCEDURE TakeU8*(src: ARRAY OF BYTE; VAR remaining: Bytes.Range; VAR value: INTEGER): INTEGER;
+BEGIN RETURN TakeWord(src, remaining, value, 1, FALSE, FALSE)
+END TakeU8;
+
+PROCEDURE WriteU8*(VAR dst: ARRAY OF BYTE; VAR pos: INTEGER; value: INTEGER): BOOLEAN;
+BEGIN
+  RETURN (value >= 0) & (value <= 255) & Store(dst, pos, value, 1, FALSE)
+END WriteU8;
+
+PROCEDURE ReadI8*(src: ARRAY OF BYTE; VAR pos: INTEGER; VAR value: INTEGER): BOOLEAN;
+BEGIN RETURN ReadWord(src, pos, value, 1, FALSE, TRUE)
+END ReadI8;
+
+PROCEDURE TakeI8*(src: ARRAY OF BYTE; VAR remaining: Bytes.Range; VAR value: INTEGER): INTEGER;
+BEGIN RETURN TakeWord(src, remaining, value, 1, FALSE, TRUE)
+END TakeI8;
+
+PROCEDURE WriteI8*(VAR dst: ARRAY OF BYTE; VAR pos: INTEGER; value: INTEGER): BOOLEAN;
+BEGIN
+  RETURN (value >= -128) & (value <= 127) & Store(dst, pos, value, 1, FALSE)
+END WriteI8;
+END Binary.

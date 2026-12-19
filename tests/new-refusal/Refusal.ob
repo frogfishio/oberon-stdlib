@@ -1,0 +1,10 @@
+MODULE Refusal;
+VAR remaining: INTEGER;
+PROCEDURE On*(n: INTEGER);
+BEGIN remaining := n END On;
+PROCEDURE Now*(): BOOLEAN;
+VAR refuse: BOOLEAN;
+BEGIN
+  IF remaining > 0 THEN DEC(remaining); refuse := remaining = 0 END
+RETURN refuse END Now;
+END Refusal.

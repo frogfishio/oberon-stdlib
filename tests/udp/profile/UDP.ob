@@ -1,0 +1,109 @@
+MODULE Host.UDP;
+(* Test-only loopback transport. Each of two slots holds exactly two messages. *)
+CONST HostOk = 0; HostTruncated = 2; HostAgain = 3; HostClosed = 5;
+      HostFailed = 6; HostBusy = 8; HostTooLarge = 12;
+TYPE Handle* = RECORD id: INTEGER END;
+     Message = RECORD
+       peer: ARRAY 16 OF BYTE;
+       port, length: INTEGER;
+       data: ARRAY 32 OF BYTE
+     END;
+     Slot = RECORD
+       id, family, port, head, size: INTEGER;
+       address: ARRAY 16 OF BYTE;
+       queue: ARRAY 2 OF Message
+     END;
+VAR slots: ARRAY 2 OF Slot; serial: INTEGER;
+
+PROCEDURE Lookup(h: Handle): INTEGER;
+VAR i: INTEGER;
+BEGIN
+  i := 0;
+  WHILE (i < 2) & ((h.id = 0) OR (slots[i].id # h.id)) DO INC(i) END;
+  RETURN i
+END Lookup;
+
+PROCEDURE Bind*(VAR h: Handle; family: INTEGER; address: ARRAY OF BYTE; port: INTEGER): INTEGER;
+VAR i, j, code: INTEGER;
+BEGIN
+  code := HostBusy;
+  IF Lookup(h) = 2 THEN
+    i := 0;
+    WHILE (i < 2) & (slots[i].id # 0) DO INC(i) END;
+    IF i < 2 THEN
+      INC(serial); h.id := serial; slots[i].id := serial;
+      slots[i].family := family;
+      IF port = 0 THEN port := 31000 + serial END;
+      slots[i].port := port; slots[i].head := 0; slots[i].size := 0;
+      FOR j := 0 TO 15 DO slots[i].address[j] := address[j] END;
+      code := HostOk
+    END
+  END;
+  RETURN code
+END Bind;
+
+PROCEDURE Port*(VAR h: Handle; VAR port: INTEGER): INTEGER;
+VAR i, code: INTEGER;
+BEGIN
+  i := Lookup(h); code := HostClosed;
+  IF i < 2 THEN port := slots[i].port; code := HostOk END;
+  RETURN code
+END Port;
+
+PROCEDURE Matches(i, family: INTEGER; address: ARRAY OF BYTE; port: INTEGER): BOOLEAN;
+VAR j: INTEGER;
+BEGIN
+  j := 0;
+  WHILE (j < 16) & (address[j] = slots[i].address[j]) DO INC(j) END;
+  RETURN (j = 16) & (slots[i].id # 0) & (slots[i].family = family) & (slots[i].port = port)
+END Matches;
+
+PROCEDURE SendTo*(VAR h: Handle; address: ARRAY OF BYTE; port: INTEGER;
+                  src: ARRAY OF BYTE; start, count: INTEGER): INTEGER;
+VAR i, j, k, tail, code: INTEGER;
+BEGIN
+  i := Lookup(h); code := HostClosed;
+  IF i < 2 THEN
+    j := 0;
+    WHILE (j < 2) & ~Matches(j, slots[i].family, address, port) DO INC(j) END;
+    IF j = 2 THEN code := HostFailed
+    ELSIF count > 32 THEN code := HostTooLarge
+    ELSIF slots[j].size = 2 THEN code := HostAgain
+    ELSE
+      tail := (slots[j].head + slots[j].size) MOD 2;
+      slots[j].queue[tail].length := count; slots[j].queue[tail].port := slots[i].port;
+      FOR k := 0 TO 15 DO slots[j].queue[tail].peer[k] := slots[i].address[k] END;
+      FOR k := 0 TO count - 1 DO slots[j].queue[tail].data[k] := src[start + k] END;
+      INC(slots[j].size); code := HostOk
+    END
+  END;
+  RETURN code
+END SendTo;
+
+PROCEDURE ReceiveFrom*(VAR h: Handle; VAR dst: ARRAY OF BYTE; start, count: INTEGER;
+                       VAR address: ARRAY OF BYTE; VAR port, n: INTEGER): INTEGER;
+VAR i, j, pos, code: INTEGER;
+BEGIN
+  i := Lookup(h); n := 0; code := HostClosed;
+  IF i < 2 THEN
+    IF slots[i].size = 0 THEN code := HostAgain
+    ELSE
+      pos := slots[i].head; port := slots[i].queue[pos].port;
+      FOR j := 0 TO 15 DO address[j] := slots[i].queue[pos].peer[j] END;
+      n := slots[i].queue[pos].length; code := HostOk;
+      IF n > count THEN n := count; code := HostTruncated END;
+      FOR j := 0 TO n - 1 DO dst[start + j] := slots[i].queue[pos].data[j] END;
+      slots[i].head := 1 - pos; DEC(slots[i].size)
+    END
+  END;
+  RETURN code
+END ReceiveFrom;
+
+PROCEDURE Close*(VAR h: Handle): INTEGER;
+VAR i, code: INTEGER;
+BEGIN
+  i := Lookup(h); code := HostClosed;
+  IF i < 2 THEN slots[i].id := 0; h.id := 0; code := HostOk END;
+  RETURN code
+END Close;
+END Host.UDP.

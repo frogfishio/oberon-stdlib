@@ -1,0 +1,62 @@
+MODULE Main;
+IMPORT Host, IO, C := IO.Console, P := Process, T := Host.Console, A := Host.Process, Text;
+
+PROCEDURE GreetingCase(scenario: STRING);
+VAR code, reads: INTEGER; expected, error: STRING;
+BEGIN
+  A.Reset; A.Add("greet",P.Ok);
+  code := 0; reads := 1; expected := "Hello, world!\n"; error := "";
+  IF scenario = "empty" THEN A.SetEnv("",P.Ok); expected := "Hello, !\n"
+  ELSIF scenario = "unicode" THEN A.SetEnv("café 🙂",P.Ok); expected := "Hello, café 🙂!\n"
+  ELSIF scenario = "invalid" THEN
+    A.SetEnv("secret",P.Unrepresentable); code := 1; expected := ""; error := "cannot read name\n"
+  ELSIF scenario = "full" THEN
+    T.Offer(C.Stdout,IO.NoSpace,0); code := 1; expected := ""; error := "cannot write greeting\n"
+  ELSIF scenario # "default" THEN
+    reads := 0; A.SetEnv("secret",P.Failed);
+    IF scenario = "operand" THEN A.Add("",P.Ok); expected := "Hello, !\n"
+    ELSIF scenario = "dash" THEN A.Add("--",P.Ok); expected := "Hello, --!\n"
+    ELSIF scenario = "space" THEN A.Add("a b",P.Ok); expected := "Hello, a b!\n"
+    ELSE
+      ASSERT((scenario = "usage") OR (scenario = "diagnostic"));
+      A.Add("a",P.Ok); A.Add("b",P.Ok); expected := ""; code := 64;
+      IF scenario = "diagnostic" THEN T.Offer(C.Stderr,IO.Failed,0)
+      ELSE error := "usage: greet [NAME]\n"
+      END
+    END
+  END;
+  ASSERT(Greeting() = code); ASSERT(A.Lookups() = reads);
+  ASSERT(T.Matches(C.Stdout,Text.Encode(expected)));
+  ASSERT(T.Matches(C.Stderr,Text.Encode(error)))
+END GreetingCase;
+
+PROCEDURE main*(): INTEGER;
+VAR scenario: STRING; code: INTEGER;
+BEGIN
+  scenario := Host.Arg(1); code := 0;
+  IF scenario = "text" THEN Output
+  ELSIF scenario = "input" THEN Input
+  ELSIF scenario = "pending" THEN Pending
+  ELSIF scenario = "lines" THEN Lines
+  ELSIF scenario = "ranges" THEN Ranges
+  ELSIF scenario = "selector" THEN Selector
+  ELSIF (scenario = "lf") OR (scenario = "closed") OR (scenario = "broken") THEN Stop(scenario)
+  ELSIF scenario = "zero" THEN Fault(IO.Ok,0,IO.NoProgress)
+  ELSIF scenario = "negative" THEN Fault(IO.Ok,-1,IO.ProviderError)
+  ELSIF scenario = "excess" THEN Fault(IO.Ok,4,IO.ProviderError)
+  ELSIF scenario = "direction" THEN Fault(IO.End,0,IO.ProviderError)
+  ELSIF scenario = "mixed" THEN Fault(IO.Failed,1,IO.ProviderError)
+  ELSIF Text.StartsWith(scenario,"dump-") OR (scenario = "limit") OR (scenario = "excess-byte") THEN Hex(scenario)
+  ELSIF scenario = "process" THEN Arguments; Environment
+  ELSIF scenario = "exit" THEN
+    IF Host.Arg(2) = "1" THEN code := 1
+    ELSIF Host.Arg(2) = "2" THEN code := 2
+    ELSIF Host.Arg(2) = "42" THEN code := 42
+    ELSIF Host.Arg(2) = "64" THEN code := 64
+    END
+  ELSE GreetingCase(scenario)
+  END;
+  Host.Write(Text.Encode("completed"));
+  RETURN code
+END main;
+END Main.

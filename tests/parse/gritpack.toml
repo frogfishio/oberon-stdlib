@@ -1,0 +1,10 @@
+[package]
+name = "@oberon/test-parse"
+version = "0.1.0"
+dialect = "oberon/07z"
+encoding = "source/utf8"
+description = "Public-client checks for decimal and Boolean field parsing."
+files = ["src/**"]
+
+[dependencies]
+"@oberon/stdlib" = "=1.0.0-rc.3"

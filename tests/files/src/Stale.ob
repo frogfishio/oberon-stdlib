@@ -1,0 +1,240 @@
+MODULE Main;
+IMPORT IO, F := IO.Files, L := IO.Files.Lines, Bytes, Text;
+
+(* Portable lifetime cases. The fixture run additionally proves that the
+   replacement reused the retired native slot (see Faults.ob). *)
+PROCEDURE Same(VAR report: F.Report; status, stage, reason, close, cleanup, publication: INTEGER);
+BEGIN
+  ASSERT((report.stage = stage) & (report.reason = reason) & (report.closeReason = close));
+  ASSERT((report.cleanupReason = cleanup) & (report.publication = publication));
+  ASSERT(report.errorAt = -1); ASSERT(status >= 0)
+END Same;
+
+PROCEDURE Preset(VAR report: F.Report);
+BEGIN
+  report.stage := 77; report.reason := 77; report.closeReason := 77;
+  report.cleanupReason := 77; report.publication := 77; report.errorAt := 77
+END Preset;
+
+PROCEDURE StaleFiles*;
+VAR f, alias, g: F.File; data: ARRAY 4 OF BYTE; n, at: INTEGER;
+BEGIN
+  (* A stale reader copy cannot reach the reopened file. *)
+  ASSERT(F.OpenRead(f, "abc") = IO.Ok); alias := f;
+  ASSERT(F.Close(f) = IO.Ok);
+  ASSERT(F.OpenRead(g, "other") = IO.Ok);
+  data[0] := 7; n := 9;
+  ASSERT(F.ReadSome(alias, data, 0, 1, n) = IO.Closed);
+  ASSERT((n = 0) & (data[0] = 7) & (F.Reason(alias) = F.Inactive));
+  ASSERT(F.Close(alias) = IO.Closed); ASSERT(F.Reason(alias) = F.Inactive);
+  ASSERT(F.ReadSome(g, data, 0, 4, n) = IO.Ok); ASSERT((n = 1) & (data[0] = 122));
+  ASSERT(F.Reason(g) = F.None); ASSERT(F.Close(g) = IO.Ok);
+  (* Reopening the same variable gives a fresh identity. *)
+  ASSERT(F.OpenRead(f, "abc") = IO.Ok); alias := f;
+  ASSERT(F.Close(f) = IO.Ok); ASSERT(F.OpenRead(f, "abc") = IO.Ok);
+  ASSERT(F.ReadSome(alias, data, 0, 1, n) = IO.Closed);
+  ASSERT(F.Position(f, at) & (at = 0));
+  ASSERT((F.ReadSome(f, data, 0, 1, n) = IO.Ok) & (data[0] = 97));
+  ASSERT(F.Close(alias) = IO.Closed);
+  ASSERT((F.ReadSome(f, data, 0, 1, n) = IO.Ok) & (data[0] = 98));
+  ASSERT(F.Close(f) = IO.Ok);
+  (* A stale writer copy cannot write into a file opened in its slot. *)
+  ASSERT(F.Create(f, "stale-old") = IO.Ok); alias := f;
+  ASSERT(F.Close(alias) = IO.Ok); ASSERT(F.Close(f) = IO.Closed);
+  ASSERT(F.OpenTruncate(g, "stale-new") = IO.Ok);
+  data[0] := 88;
+  ASSERT(F.WriteSome(alias, data, 0, 1, n) = IO.Closed); ASSERT(n = 0);
+  ASSERT(F.WriteSome(f, data, 0, 1, n) = IO.Closed); ASSERT(n = 0);
+  ASSERT(~F.Position(alias, at) & (at = 0));
+  data[0] := 110;
+  ASSERT((F.WriteSome(g, data, 0, 1, n) = IO.Ok) & (n = 1));
+  ASSERT(F.Close(f) = IO.Closed); ASSERT(F.Close(g) = IO.Ok)
+END StaleFiles;
+
+PROCEDURE StaleLines*;
+VAR r, alias, s: L.Reader; line: STRING;
+BEGIN
+  ASSERT(L.Open(r, "three") = IO.Ok); alias := r;
+  ASSERT(L.NextText(r, line) & (line = "a"));
+  ASSERT(L.Close(r) = IO.Ok);
+  ASSERT(L.Open(s, "three") = IO.Ok);
+  line := "keep";
+  ASSERT(~L.NextText(alias, line) & (line = "keep"));
+  ASSERT((L.Status(alias) = L.Inactive) & (L.FileReason(alias) = F.Inactive));
+  ASSERT(L.Close(alias) = IO.Closed);
+  ASSERT(L.NextText(s, line) & (line = "a") & (L.Number(s) = 1));
+  ASSERT(L.Close(s) = IO.Ok)
+END StaleLines;
+
+PROCEDURE Positions*;
+VAR f, g: F.File; data: ARRAY 4 OF BYTE; n, at: INTEGER; part: Bytes.Range;
+BEGIN
+  at := 5;
+  ASSERT(~F.Position(f, at) & (at = 5));
+  ASSERT(F.OpenRead(f, "abc") = IO.Ok);
+  ASSERT(F.Position(f, at) & (at = 0));
+  ASSERT((F.ReadSome(f, data, 1, 2, n) = IO.Ok) & (n = 2));
+  ASSERT(F.Position(f, at) & (at = 2));
+  ASSERT(F.ReadSome(f, data, 0, 0, n) = IO.Ok);
+  ASSERT(F.ReadSome(f, data, 0, 9, n) = IO.InvalidRange);
+  ASSERT(F.Position(f, at) & (at = 2));
+  ASSERT((F.ReadSome(f, data, 0, 4, n) = IO.Ok) & (n = 1));
+  ASSERT(F.ReadSome(f, data, 0, 4, n) = IO.End);
+  ASSERT(F.Position(f, at) & (at = 3));
+  ASSERT(F.Close(f) = IO.Ok); at := 9;
+  ASSERT(~F.Position(f, at) & (at = 9));
+  ASSERT(F.OpenTruncate(f, "positioned") = IO.Ok);
+  data[0] := 49; data[1] := 50; data[2] := 51; part.start := 0; part.count := 3;
+  ASSERT((F.WriteAllRange(f, data, part, n) = IO.Ok) & (n = 3));
+  ASSERT(F.Position(f, at) & (at = 3));
+  (* The kernel selects the end for every append. Never guess it. *)
+  ASSERT(F.OpenAppend(g, "positioned") = IO.Ok);
+  ASSERT(~F.Position(g, at) & (at = 3));
+  ASSERT((F.WriteSome(g, data, 0, 1, n) = IO.Ok) & (n = 1));
+  ASSERT(~F.Position(g, at) & (at = 3));
+  ASSERT(F.Reason(g) = F.None);
+  ASSERT((F.Close(f) = IO.Ok) & (F.Close(g) = IO.Ok))
+END Positions;
+
+PROCEDURE Staged*;
+VAR r, alias, other: F.Replacement; f, g, stale: F.File; report: F.Report;
+    data: ARRAY 4 OF BYTE; part: Bytes.Range; n, at, status: INTEGER; value: BYTES;
+BEGIN
+  data[0] := 115; data[1] := 116; data[2] := 103; data[3] := 33;
+  part.start := 0; part.count := 4;
+  (* Inactive handles. *)
+  Preset(report); status := F.FinishReplace(r, report);
+  ASSERT(status = IO.Closed); Same(report, status, F.Validate, F.Inactive, F.None, F.None, F.NotPublished);
+  Preset(report); status := F.CancelReplace(r, report);
+  ASSERT(status = IO.Closed); Same(report, status, F.Validate, F.Inactive, F.None, F.None, F.NotPublished);
+  (* Invalid path before host effects. *)
+  Preset(report); status := F.BeginReplace(r, f, "x\0y", report);
+  ASSERT(status = IO.Failed); Same(report, status, F.Validate, F.InvalidPath, F.None, F.None, F.NotPublished);
+  ASSERT(F.Reason(f) = F.InvalidPath);
+  (* Missing parent: nothing is created. *)
+  Preset(report); status := F.BeginReplace(r, f, "missing/target", report);
+  ASSERT(status = IO.Failed); Same(report, status, F.Open, F.Missing, F.None, F.None, F.NotPublished);
+  (* Successful streaming publication in two writes. *)
+  Preset(report); status := F.BeginReplace(r, f, "staged", report);
+  ASSERT(status = IO.Ok); Same(report, status, F.None, F.None, F.None, F.None, F.NotPublished);
+  (* Busy: neither the live replacement nor the live writer is disturbed. *)
+  Preset(report); status := F.BeginReplace(r, g, "other-staged", report);
+  ASSERT(status = IO.Failed); Same(report, status, F.Validate, F.Busy, F.None, F.None, F.NotPublished);
+  Preset(report); status := F.BeginReplace(other, f, "other-staged", report);
+  ASSERT(status = IO.Failed); Same(report, status, F.Validate, F.Busy, F.None, F.None, F.NotPublished);
+  ASSERT((F.ReadSome(f, data, 0, 1, n) = IO.Failed) & (F.Reason(f) = F.WrongMode));
+  part.count := 2;
+  ASSERT((F.WriteAllRange(f, data, part, n) = IO.Ok) & (n = 2));
+  part.start := 2;
+  ASSERT((F.WriteAllRange(f, data, part, n) = IO.Ok) & (n = 2));
+  ASSERT(F.Position(f, at) & (at = 4));
+  ASSERT(F.ReadAll("staged", 10, value, report) = IO.Failed);
+  ASSERT(report.reason = F.Missing);
+  alias := r; stale := f;
+  Preset(report); status := F.FinishReplace(r, report);
+  ASSERT(status = IO.Ok); Same(report, status, F.None, F.None, F.None, F.None, F.Published);
+  ASSERT(F.ReadAll("staged", 4, value, report) = IO.Ok);
+  ASSERT(value = Text.Encode("stg!"));
+  (* Every copy is retired, including the writer. *)
+  ASSERT(F.WriteSome(stale, data, 0, 1, n) = IO.Closed);
+  ASSERT(F.WriteSome(f, data, 0, 1, n) = IO.Closed);
+  ASSERT(F.Close(f) = IO.Closed);
+  Preset(report); status := F.FinishReplace(alias, report);
+  ASSERT(status = IO.Closed); Same(report, status, F.Validate, F.Inactive, F.None, F.None, F.NotPublished);
+  (* A new replacement in the same variables ignores the old copies. *)
+  ASSERT(F.BeginReplace(r, f, "staged", report) = IO.Ok);
+  ASSERT(F.CancelReplace(alias, report) = IO.Closed);
+  ASSERT(F.WriteSome(stale, data, 0, 1, n) = IO.Closed);
+  part.start := 0; part.count := 1;
+  ASSERT((F.WriteAllRange(f, data, part, n) = IO.Ok) & (n = 1));
+  (* The writer may be closed first. A clean close still allows publishing. *)
+  ASSERT(F.Close(f) = IO.Ok);
+  Preset(report); status := F.FinishReplace(r, report);
+  ASSERT(status = IO.Ok); Same(report, status, F.None, F.None, F.None, F.None, F.Published);
+  ASSERT(F.ReadAll("staged", 1, value, report) = IO.Ok); ASSERT(value = Text.Encode("s"));
+  (* Cancel leaves the destination and removes the owned stage. *)
+  ASSERT(F.BeginReplace(r, f, "staged", report) = IO.Ok);
+  ASSERT((F.WriteAllRange(f, data, part, n) = IO.Ok) & (n = 1));
+  Preset(report); status := F.CancelReplace(r, report);
+  ASSERT(status = IO.Ok); Same(report, status, F.None, F.None, F.None, F.None, F.NotPublished);
+  ASSERT(F.WriteSome(f, data, 0, 1, n) = IO.Closed);
+  ASSERT(F.FinishReplace(r, report) = IO.Closed);
+  ASSERT(F.ReadAll("staged", 1, value, report) = IO.Ok); ASSERT(value = Text.Encode("s"));
+  (* An empty staged file publishes an empty destination. *)
+  ASSERT(F.BeginReplace(r, f, "staged-empty", report) = IO.Ok);
+  ASSERT(F.FinishReplace(r, report) = IO.Ok);
+  ASSERT((F.ReadAll("staged-empty", 0, value, report) = IO.Ok) & (LEN(value) = 0))
+END Staged;
+
+(* Busy refusal is non-destructive (FILES-OPERATIONS.md, Acquisition). r is
+   a live replacement whose writer has made progress, stale is a retired copy
+   whose identity was followed by owner, a live reader. Refuse performs only
+   refusals and observations. Faults.ob proves that it makes no host call. *)
+PROCEDURE Refuse(VAR r: F.Replacement; VAR writer, stale, owner: F.File);
+VAR fresh, copy: F.File; spare: F.Replacement; report: F.Report;
+    status, at, held, mark: INTEGER;
+BEGIN
+  ASSERT(F.Position(writer, at) & F.Position(owner, held));
+  ASSERT((F.Reason(writer) = F.None) & (F.Reason(owner) = F.None) & (F.Reason(stale) = F.Inactive));
+  copy := writer;
+  (* Live ticket, fresh second File: that File records Busy itself. *)
+  Preset(report); status := F.BeginReplace(r, fresh, "busy-other", report);
+  ASSERT(status = IO.Failed); Same(report, status, F.Validate, F.Busy, F.None, F.None, F.NotPublished);
+  ASSERT(F.Reason(fresh) = F.Busy); mark := 7; ASSERT(~F.Position(fresh, mark) & (mark = 7));
+  ASSERT((F.Reason(writer) = F.None) & F.Position(writer, mark) & (mark = at));
+  (* Live ticket, stale second File: Busy stays on the stale variable and
+     never reaches the owner that followed it. *)
+  Preset(report); status := F.BeginReplace(r, stale, "busy-other", report);
+  ASSERT(status = IO.Failed); Same(report, status, F.Validate, F.Busy, F.None, F.None, F.NotPublished);
+  ASSERT(F.Reason(stale) = F.Busy);
+  ASSERT((F.Reason(owner) = F.None) & F.Position(owner, mark) & (mark = held));
+  (* Fresh Replacement, live reader: the reader's shared state shows Busy.
+     Identity and position are kept and the Replacement stays inactive. *)
+  Preset(report); status := F.BeginReplace(spare, owner, "busy-other", report);
+  ASSERT(status = IO.Failed); Same(report, status, F.Validate, F.Busy, F.None, F.None, F.NotPublished);
+  ASSERT((F.Reason(owner) = F.Busy) & F.Position(owner, mark) & (mark = held));
+  Preset(report); status := F.FinishReplace(spare, report);
+  ASSERT(status = IO.Closed); Same(report, status, F.Validate, F.Inactive, F.None, F.None, F.NotPublished);
+  (* Fresh Replacement, the live staged writer: every copy sees Busy. The
+     original ticket is neither retired nor poisoned. *)
+  Preset(report); status := F.BeginReplace(spare, writer, "busy-other", report);
+  ASSERT(status = IO.Failed); Same(report, status, F.Validate, F.Busy, F.None, F.None, F.NotPublished);
+  ASSERT((F.Reason(writer) = F.Busy) & (F.Reason(copy) = F.Busy));
+  ASSERT(F.Position(copy, mark) & (mark = at));
+  Preset(report); status := F.CancelReplace(spare, report);
+  ASSERT(status = IO.Closed); Same(report, status, F.Validate, F.Inactive, F.None, F.None, F.NotPublished);
+  (* Both live. *)
+  Preset(report); status := F.BeginReplace(r, writer, "busy-other", report);
+  ASSERT(status = IO.Failed); Same(report, status, F.Validate, F.Busy, F.None, F.None, F.NotPublished);
+  ASSERT((F.Reason(copy) = F.Busy) & F.Position(writer, mark) & (mark = at))
+END Refuse;
+
+PROCEDURE Busy*;
+VAR r, alias: F.Replacement; writer, copy, stale, owner: F.File; report: F.Report;
+    data, got: ARRAY 4 OF BYTE; part: Bytes.Range; n, at, status: INTEGER; value: BYTES;
+BEGIN
+  ASSERT(F.OpenRead(owner, "abc") = IO.Ok); stale := owner;
+  ASSERT(F.Close(owner) = IO.Ok); ASSERT(F.OpenRead(owner, "other") = IO.Ok);
+  ASSERT(F.BeginReplace(r, writer, "busy", report) = IO.Ok); copy := writer; alias := r;
+  data[0] := 97; data[1] := 98; data[2] := 99; data[3] := 100;
+  part.start := 0; part.count := 2;
+  ASSERT((F.WriteAllRange(writer, data, part, n) = IO.Ok) & (n = 2));
+  Refuse(r, writer, stale, owner);
+  (* The refused calls left the writer, its progress and the reader usable. *)
+  part.start := 2;
+  ASSERT((F.WriteAllRange(copy, data, part, n) = IO.Ok) & (n = 2));
+  ASSERT((F.Reason(writer) = F.None) & F.Position(writer, at) & (at = 4));
+  ASSERT((F.ReadSome(owner, got, 0, 4, n) = IO.Ok) & (n = 1) & (got[0] = 122));
+  ASSERT(F.Reason(owner) = F.None);
+  Preset(report); status := F.FinishReplace(r, report);
+  ASSERT(status = IO.Ok); Same(report, status, F.None, F.None, F.None, F.None, F.Published);
+  ASSERT(F.ReadAll("busy", 4, value, report) = IO.Ok); ASSERT(value = Text.Encode("abcd"));
+  (* The ticket ended exactly once. Every later attempt is inactive. *)
+  Preset(report); status := F.CancelReplace(alias, report);
+  ASSERT(status = IO.Closed); Same(report, status, F.Validate, F.Inactive, F.None, F.None, F.NotPublished);
+  Preset(report); status := F.FinishReplace(r, report);
+  ASSERT(status = IO.Closed); Same(report, status, F.Validate, F.Inactive, F.None, F.None, F.NotPublished);
+  ASSERT(F.WriteSome(copy, data, 0, 1, n) = IO.Closed); ASSERT(F.Close(writer) = IO.Closed);
+  ASSERT(F.Close(owner) = IO.Ok)
+END Busy;
+END Main.

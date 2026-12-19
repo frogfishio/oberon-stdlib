@@ -1,0 +1,195 @@
+MODULE IO.Files.Lines;
+IMPORT IO, F := IO.Files, L := IO.Lines, LT := IO.Lines.Text, Bytes;
+
+CONST MaxLineBytes* = 4096; ReadSize = 512;
+      Inactive* = 0; Start* = 1; Ready* = 2; TooLong* = 3; InvalidUTF8* = 4;
+      End* = 5; NumberOverflow* = 6; ReadError* = 7; WouldBlock* = 8;
+
+(* The entire scanner belongs to the acquisition, including read-ahead.
+   A copy never contains a pointer that could become stale on close. *)
+TYPE Reader* = RECORD id, reason: INTEGER END;
+     Entry = POINTER TO State;
+     State = RECORD
+       id, status, number, at, transfer, reason, cause: INTEGER;
+       file: F.File;
+       final: BOOLEAN;
+       scan: L.Scanner;
+       pending: Bytes.Range;
+       chunk: ARRAY ReadSize OF BYTE;
+       scratch: ARRAY MaxLineBytes OF BYTE;
+       even, odd: Entry
+     END;
+VAR roots: ARRAY 32 OF Entry; last: INTEGER;
+
+(* Each root consumes five low identity bits. Each subsequent edge
+   consumes one more, so distinct positive 63-bit ids can share at most
+   58 edges. Entries are the index nodes. No capacity limit or tombstones. *)
+PROCEDURE Lookup(r: Reader): Entry;
+VAR p: Entry; key: INTEGER;
+BEGIN
+  p := roots[r.id MOD LEN(roots)]; key := r.id DIV LEN(roots);
+  WHILE (p # NIL) & (p.id # r.id) DO
+    IF ODD(key) THEN p := p.odd ELSE p := p.even END;
+    key := key DIV 2
+  END;
+  RETURN p
+END Lookup;
+
+PROCEDURE Insert(VAR link: Entry; key: INTEGER; p: Entry);
+BEGIN
+  IF link = NIL THEN link := p
+  ELSIF ODD(key) THEN Insert(link.odd, key DIV 2, p)
+  ELSE Insert(link.even, key DIV 2, p)
+  END
+END Insert;
+
+(* Any descendant has the prefix needed at this position. Detach a leaf
+   before moving it up so no surviving entry or payload changes identity. *)
+PROCEDURE DetachLeaf(VAR link: Entry): Entry;
+VAR leaf: Entry;
+BEGIN
+  IF link.even # NIL THEN leaf := DetachLeaf(link.even)
+  ELSIF link.odd # NIL THEN leaf := DetachLeaf(link.odd)
+  ELSE leaf := link; link := NIL
+  END;
+  RETURN leaf
+END DetachLeaf;
+
+PROCEDURE RemoveEntry(VAR link: Entry; key, id: INTEGER): Entry;
+VAR p, leaf: Entry;
+BEGIN
+  p := link;
+  IF p # NIL THEN
+    IF p.id = id THEN
+      leaf := DetachLeaf(link);
+      IF leaf # p THEN
+        leaf.even := p.even; leaf.odd := p.odd; link := leaf
+      END
+    ELSIF ODD(key) THEN p := RemoveEntry(p.odd, key DIV 2, id)
+    ELSE p := RemoveEntry(p.even, key DIV 2, id)
+    END
+  END;
+  RETURN p
+END RemoveEntry;
+
+PROCEDURE Status*(VAR r: Reader): INTEGER;
+VAR p: Entry; status: INTEGER;
+BEGIN
+  p := Lookup(r); status := Inactive;
+  IF p # NIL THEN status := p.status END;
+  RETURN status
+END Status;
+
+PROCEDURE Number*(VAR r: Reader): INTEGER;
+VAR p: Entry; n: INTEGER;
+BEGIN
+  p := Lookup(r); n := 0;
+  IF p # NIL THEN n := p.number END;
+  RETURN n
+END Number;
+
+PROCEDURE ErrorAt*(VAR r: Reader): INTEGER;
+VAR p: Entry; at: INTEGER;
+BEGIN
+  p := Lookup(r); at := -1;
+  IF p # NIL THEN at := p.at END;
+  RETURN at
+END ErrorAt;
+
+PROCEDURE ReadStatus*(VAR r: Reader): INTEGER;
+VAR p: Entry; status: INTEGER;
+BEGIN
+  p := Lookup(r); status := IO.Ok;
+  IF p # NIL THEN status := p.transfer END;
+  RETURN status
+END ReadStatus;
+
+PROCEDURE FileReason*(VAR r: Reader): INTEGER;
+VAR p: Entry; reason: INTEGER;
+BEGIN
+  p := Lookup(r);
+  IF p # NIL THEN reason := p.reason
+  ELSIF r.id # 0 THEN reason := F.Inactive
+  ELSE reason := r.reason
+  END;
+  RETURN reason
+END FileReason;
+
+PROCEDURE Open*(VAR r: Reader; path: STRING): INTEGER;
+VAR p: Entry; status: INTEGER;
+BEGIN
+  p := Lookup(r); status := IO.Failed;
+  IF p # NIL THEN p.reason := F.Busy
+  ELSE
+    r.id := 0;
+    IF last = 9223372036854775807 THEN r.reason := F.Other
+    ELSE
+      NEW(p);
+      IF p = NIL THEN r.reason := F.NoMemory
+      ELSE
+        status := F.OpenRead(p.file, path);
+        IF status = IO.Ok THEN
+          INC(last); r.id := last; p.id := last; r.reason := F.None;
+          L.Reset(p.scan); p.at := -1; p.status := Start;
+          Insert(roots[last MOD LEN(roots)], last DIV LEN(roots), p)
+        ELSE r.reason := F.Reason(p.file); FREE(p)
+        END
+      END
+    END
+  END;
+  RETURN status
+END Open;
+
+PROCEDURE Close*(VAR r: Reader): INTEGER;
+VAR p: Entry; status: INTEGER;
+BEGIN
+  p := RemoveEntry(roots[r.id MOD LEN(roots)], r.id DIV LEN(roots), r.id);
+  r.id := 0;
+  IF p = NIL THEN r.reason := F.Inactive; status := IO.Closed
+  ELSE
+    status := F.Close(p.file); r.reason := F.Reason(p.file);
+    FREE(p)
+  END;
+  RETURN status
+END Close;
+
+(* Only a confirmed EOF can publish a final unterminated line. A failed
+   read leaves a partial line private and latches the original reason. *)
+PROCEDURE Refill(p: Entry);
+VAR status, n: INTEGER;
+BEGIN
+  status := F.ReadSome(p.file, p.chunk, 0, ReadSize, n);
+  IF status = IO.Ok THEN p.pending.start := 0; p.pending.count := n
+  ELSIF status = IO.End THEN p.final := TRUE
+  ELSE
+    p.transfer := status; p.reason := F.Reason(p.file); p.cause := p.reason;
+    IF status = IO.WouldBlock THEN p.status := WouldBlock ELSE p.status := ReadError END
+  END
+END Refill;
+
+PROCEDURE NextText*(VAR r: Reader; VAR value: STRING): BOOLEAN;
+VAR p: Entry; line: L.Line; event: INTEGER;
+BEGIN
+  p := Lookup(r);
+  IF p = NIL THEN r.id := 0; r.reason := F.Inactive
+  ELSIF p.status = ReadError THEN p.reason := p.cause
+  ELSIF (p.status = End) OR (p.status = NumberOverflow) THEN p.reason := F.None
+  ELSE
+    p.status := Start; p.transfer := IO.Ok; p.reason := F.None; p.at := -1;
+    REPEAT
+      event := LT.NextText(p.scan, p.chunk, p.pending, p.final, p.scratch, line, value, p.at);
+      IF event = L.NeedInput THEN Refill(p)
+      ELSIF event = L.End THEN p.status := End; p.transfer := IO.End
+      ELSIF event = L.NumberOverflow THEN p.status := NumberOverflow
+      ELSE
+        p.number := line.number;
+        IF event = L.Ready THEN p.status := Ready
+        ELSIF event = L.TooLong THEN p.status := TooLong
+        ELSE ASSERT(event = LT.InvalidUTF8); p.status := InvalidUTF8
+        END
+      END
+    UNTIL p.status # Start
+  END;
+  RETURN (p # NIL) & (p.status = Ready)
+END NextText;
+END IO.Files.Lines.

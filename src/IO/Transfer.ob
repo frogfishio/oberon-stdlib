@@ -1,0 +1,175 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+MODULE IO.Transfer;
+IMPORT IO, Bytes;
+
+(* One exact-transfer algorithm shared by every provider. A provider module
+   drives it with its own ReadSome or WriteSome between Next and Step:
+
+     Transfer.Resume(t, Transfer.Read, LEN(dst));
+     WHILE Transfer.Next(t, start, count) DO
+       status := ReadSome(provider, dst, start, count, got);
+       Transfer.Step(t, status, got)
+     END;
+     RETURN Transfer.Finish(t, n)
+
+   State holds coordinates and counters only. It stores no array, provider or
+   procedure, so no borrowed view outlives a call. All statuses are IO
+   statuses. Directions are local to this module. *)
+
+CONST None = 0; Read* = 1; Write* = 2;
+      Unlimited = 9223372036854775807;
+
+TYPE State* = RECORD
+  direction, size, start, count: INTEGER;  (* the validated request *)
+  done: INTEGER;      (* confirmed progress over every round *)
+  base: INTEGER;      (* done when the current round began *)
+  limit, left: INTEGER;  (* provider calls per round, and left in this one *)
+  want: INTEGER;      (* count offered by the last Next, 0 when none *)
+  status: INTEGER;    (* Ok, a resumable suspension or a latched stop *)
+  round: INTEGER      (* Ok, or InvalidRange for a refused Resume *)
+END;
+
+(* A suspension leaves the suffix intact and the provider may later succeed. *)
+PROCEDURE Suspended(status: INTEGER): BOOLEAN;
+BEGIN
+  RETURN (status = IO.WouldBlock) OR (status = IO.NoSpace)
+         OR (status = IO.Busy) OR (status = IO.InvalidRange)
+END Suspended;
+
+PROCEDURE Begin*(VAR t: State; direction, size: INTEGER; part: Bytes.Range): INTEGER;
+VAR result: INTEGER;
+BEGIN
+  t.direction := None; t.size := 0; t.start := 0; t.count := 0;
+  t.done := 0; t.base := 0; t.limit := Unlimited; t.left := 0; t.want := 0;
+  t.round := IO.Ok;
+  IF ((direction = Read) OR (direction = Write))
+     & Bytes.ValidRange(size, part.start, part.count) THEN
+    t.direction := direction; t.size := size;
+    t.start := part.start; t.count := part.count;
+    t.status := IO.Ok; result := IO.Ok
+  ELSE t.status := IO.InvalidRange; result := IO.InvalidRange
+  END;
+  RETURN result
+END Begin;
+
+(* Bound the provider calls of each later round. FALSE leaves t unchanged. *)
+PROCEDURE Limit*(VAR t: State; calls: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := calls > 0;
+  IF ok THEN t.limit := calls END;
+  RETURN ok
+END Limit;
+
+(* Start a round on the array the request was validated against. A refused
+   round reports InvalidRange and leaves the transfer as it was. *)
+PROCEDURE Resume*(VAR t: State; direction, size: INTEGER);
+BEGIN
+  t.base := t.done; t.left := t.limit; t.want := 0;
+  IF (t.direction = None) OR (direction # t.direction) OR (size # t.size) THEN
+    t.round := IO.InvalidRange
+  ELSE
+    t.round := IO.Ok;
+    IF Suspended(t.status) THEN t.status := IO.Ok END
+  END
+END Resume;
+
+(* Offer the untransferred suffix. Never offers an accepted byte again. *)
+PROCEDURE Next*(VAR t: State; VAR start, count: INTEGER): BOOLEAN;
+VAR more: BOOLEAN;
+BEGIN
+  more := (t.round = IO.Ok) & (t.status = IO.Ok) & (t.done < t.count) & (t.left > 0);
+  IF more THEN
+    start := t.start + t.done; count := t.count - t.done; t.want := count
+  END;
+  RETURN more
+END Next;
+
+(* Validate one response to a positive read or write offer. Shared with IO.Relay. *)
+PROCEDURE Outcome*(direction, offered, status, n: INTEGER): INTEGER;
+VAR allowed: BOOLEAN; result: INTEGER;
+BEGIN
+  IF (direction # Read) & (direction # Write) THEN result := IO.ProviderError
+  ELSE
+    allowed := (status = IO.Ok) OR (status = IO.WouldBlock) OR (status = IO.Busy)
+               OR (status = IO.Closed) OR (status = IO.Failed)
+               OR (status = IO.InvalidRange) OR (status = IO.NoProgress)
+               OR (status = IO.ProviderError)
+               OR ((status = IO.End) & (direction = Read))
+               OR ((status = IO.NoSpace) & (direction = Write));
+    IF (offered <= 0) OR ~allowed OR (n < 0) OR (n > offered) OR ((status # IO.Ok) & (n # 0)) THEN
+      result := IO.ProviderError
+    ELSIF (status = IO.Ok) & (n = 0) THEN result := IO.NoProgress
+    ELSE result := status
+    END;
+  END
+RETURN result
+END Outcome;
+
+(* Consume one provider outcome for the suffix offered by Next. Only a
+   validated count advances. A Step without an offered request is a contract
+   fault: it latches ProviderError over Ok or a suspension, because a
+   suspension is resumable rather than a stop. A latched stop is kept. *)
+PROCEDURE Step*(VAR t: State; status, n: INTEGER);
+BEGIN
+  IF t.want = 0 THEN
+    IF (t.status = IO.Ok) OR Suspended(t.status) THEN t.status := IO.ProviderError END
+  ELSE
+    t.status := Outcome(t.direction, t.want, status, n);
+    IF t.status = IO.Ok THEN t.done := t.done + n END;
+    t.want := 0; DEC(t.left)
+  END
+END Step;
+
+(* End the round. n is the progress confirmed since Resume, and a repeated
+   Finish reports 0. Busy with the suffix pending has two causes: the round
+   used its call limit, or the provider reported Busy with budget left.
+   Neither the status nor n identifies the cause. A pump that needs it keeps
+   the last provider result. *)
+PROCEDURE Finish*(VAR t: State; VAR n: INTEGER): INTEGER;
+VAR result: INTEGER;
+BEGIN
+  n := 0;
+  IF t.round # IO.Ok THEN result := t.round
+  ELSE
+    n := t.done - t.base;
+    IF t.status = IO.Ok THEN
+      IF t.done = t.count THEN result := IO.Ok ELSE result := IO.Busy END
+    ELSIF (t.status = IO.End) & (t.done > 0) THEN result := IO.Truncated
+    ELSE result := t.status
+    END
+  END;
+  t.base := t.done; t.want := 0;
+  RETURN result
+END Finish;
+
+(* Abandon the suffix of an unfinished transfer. Later rounds report Closed
+   without a provider call. Confirmed progress and Rest stay readable. *)
+PROCEDURE Cancel*(VAR t: State): BOOLEAN;
+VAR cancelled: BOOLEAN;
+BEGIN
+  cancelled := (t.direction # None) & (t.done < t.count)
+               & ((t.status = IO.Ok) OR Suspended(t.status));
+  IF cancelled THEN t.status := IO.Closed; t.want := 0 END;
+  RETURN cancelled
+END Cancel;
+
+(* TRUE while a later round can still make progress. *)
+PROCEDURE Active*(t: State): BOOLEAN;
+BEGIN
+  RETURN (t.direction # None) & (t.done < t.count)
+         & ((t.status = IO.Ok) OR Suspended(t.status))
+END Active;
+
+(* Confirmed progress over all rounds. *)
+PROCEDURE Done*(t: State): INTEGER;
+BEGIN RETURN t.done END Done;
+
+(* The untransferred suffix in the coordinates of the original array. *)
+PROCEDURE Rest*(t: State; VAR part: Bytes.Range);
+BEGIN
+  part.start := t.start + t.done; part.count := t.count - t.done
+END Rest;
+END IO.Transfer.

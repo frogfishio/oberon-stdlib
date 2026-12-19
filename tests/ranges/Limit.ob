@@ -1,0 +1,14 @@
+MODULE Main;
+IMPORT M := Bytes.Managed, Bytes;
+PROCEDURE main*(): INTEGER;
+VAR src: ARRAY 8 OF BYTE; part: Bytes.Range; value: BYTES;
+BEGIN
+  src[3] := 255; part.start := 2; part.count := 2;
+  ASSERT(M.FreezeRange(src, 6, part, value) = M.Ok);
+  part.count := 3;
+  ASSERT(M.FreezeRange(src, 6, part, value) = M.TooLarge);
+  ASSERT(M.FreezeRange(src, 4, part, value) = M.InvalidRange);
+  ASSERT((LEN(value) = 2) & (value[1] = 255))
+RETURN 0
+END main;
+END Main.

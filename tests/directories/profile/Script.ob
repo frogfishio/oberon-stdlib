@@ -1,0 +1,137 @@
+MODULE Host.Directories;
+IMPORT Text;
+
+TYPE Handle* = RECORD node, pos, depth, child: INTEGER END;
+VAR live, peak, opens, steps, closes, order, fault, inspected: INTEGER;
+
+PROCEDURE Configure*(mode: INTEGER);
+BEGIN
+  ASSERT(live = 0); fault := mode; peak := 0; opens := 0; steps := 0;
+  closes := 0; order := 0; inspected := 0
+END Configure;
+PROCEDURE Live*(): INTEGER;
+BEGIN RETURN live END Live;
+PROCEDURE Peak*(): INTEGER;
+BEGIN RETURN peak END Peak;
+PROCEDURE Opens*(): INTEGER;
+BEGIN RETURN opens END Opens;
+PROCEDURE Steps*(): INTEGER;
+BEGIN RETURN steps END Steps;
+PROCEDURE Closes*(): INTEGER;
+BEGIN RETURN closes END Closes;
+PROCEDURE Order*(): INTEGER;
+BEGIN RETURN order END Order;
+PROCEDURE Inspected*(): INTEGER;
+BEGIN RETURN inspected END Inspected;
+
+PROCEDURE Separator*(): CHAR;
+BEGIN RETURN "/" END Separator;
+PROCEDURE IsSeparator*(ch: CHAR): BOOLEAN;
+BEGIN RETURN ch = "/" END IsSeparator;
+PROCEDURE Create*(path: STRING): INTEGER;
+VAR why: INTEGER;
+BEGIN
+  IF path = "denied" THEN why := 5 ELSE why := 4 END;
+  RETURN why
+END Create;
+PROCEDURE Inspect*(path: STRING; VAR kind, size: INTEGER): INTEGER;
+VAR why: INTEGER;
+BEGIN
+  INC(inspected); kind := 1; size := 1;
+  IF path = "denied" THEN why := 5 ELSIF path = "large" THEN why := 10 ELSE why := 3 END;
+  RETURN why
+END Inspect;
+
+PROCEDURE Start(VAR h: Handle; node, depth: INTEGER);
+BEGIN
+  h.node := node; h.pos := 0; h.depth := depth;
+  INC(live); INC(opens); IF live > peak THEN peak := live END
+END Start;
+
+PROCEDURE Open*(VAR h: Handle; path: STRING): INTEGER;
+VAR node, why: INTEGER;
+BEGIN
+  why := 0;
+  IF path = "tree" THEN node := 1 ELSIF path = "empty" THEN node := 5
+  ELSIF path = "unicode" THEN node := 6 ELSIF path = "one" THEN node := 8
+  ELSIF path = "deep" THEN node := 9 ELSIF path = "wide" THEN node := 10
+  ELSE why := 3
+  END;
+  IF why = 0 THEN Start(h,node,1) END;
+  RETURN why
+END Open;
+
+PROCEDURE OpenChild*(VAR h, parent: Handle): INTEGER;
+VAR why: INTEGER;
+BEGIN
+  why := 0;
+  IF fault = 1 THEN why := 3 ELSIF fault = 2 THEN why := 5
+  ELSIF fault = 3 THEN why := 12
+  ELSE ASSERT(parent.child > 0); Start(h,parent.child,parent.depth+1)
+  END;
+  RETURN why
+END OpenChild;
+
+PROCEDURE Next*(VAR h: Handle; VAR name: STRING; VAR ended: BOOLEAN): INTEGER;
+VAR i, why: INTEGER;
+BEGIN
+  INC(steps); INC(h.pos); i := h.pos - 2; ended := FALSE; why := 0; h.child := 0;
+  IF i = -1 THEN name := "."
+  ELSIF i = 0 THEN name := ".."
+  ELSIF fault = 4 THEN why := 5
+  ELSIF fault = 5 THEN name := ""
+  ELSIF fault = 6 THEN name := "a/b"
+  ELSIF h.node = 1 THEN
+    IF i = 1 THEN name := "src"; h.child := 2
+    ELSIF i = 2 THEN name := "build"; h.child := 4
+    ELSIF i = 3 THEN name := "README"
+    ELSIF i = 4 THEN name := ".env"
+    ELSIF i = 5 THEN name := "broken"
+    ELSE ended := TRUE
+    END
+  ELSIF h.node = 2 THEN
+    IF i = 1 THEN name := "a.ob"
+    ELSIF i = 2 THEN name := "lib"; h.child := 3
+    ELSIF i = 3 THEN name := "back"
+    ELSE ended := TRUE
+    END
+  ELSIF h.node = 10 THEN
+    IF i <= 10000 THEN name := Text.FromInt(i) ELSE ended := TRUE END
+  ELSIF (i > 1) OR (h.node = 5) THEN ended := TRUE
+  ELSIF h.node = 3 THEN name := "b.ob"
+  ELSIF h.node = 4 THEN name := "generated.ob"
+  ELSIF h.node = 6 THEN name := "é"; h.child := 7
+  ELSIF h.node = 7 THEN name := "🙂"
+  ELSIF h.node = 8 THEN name := "child"; h.child := 5
+  ELSE name := "x"; IF h.depth < 10000 THEN h.child := 9 END
+  END;
+  RETURN why
+END Next;
+
+PROCEDURE Kind*(VAR h: Handle; VAR kind: INTEGER): INTEGER;
+VAR why: INTEGER;
+BEGIN
+  INC(inspected); why := 0;
+  IF fault = 7 THEN why := 5
+  ELSIF h.child # 0 THEN kind := 2
+  ELSIF ((h.node = 1) & (h.pos = 7)) OR ((h.node = 2) & (h.pos = 5)) THEN kind := 3
+  ELSE kind := 1
+  END;
+  RETURN why
+END Kind;
+
+PROCEDURE Close*(VAR h: Handle): INTEGER;
+VAR why: INTEGER;
+BEGIN
+  ASSERT((live > 0) & (h.node > 0)); DEC(live); INC(closes);
+  IF closes <= 3 THEN order := order * 10 + h.node END;
+  why := 0;
+  IF (fault = 8) & (closes = 1) THEN why := 5
+  ELSIF (fault = 8) & (closes = 2) THEN why := 13
+  ELSIF (fault = 9) & (h.node = 3) THEN why := 13
+  ELSIF fault = 4 THEN why := 13
+  END;
+  h.node := 0;
+  RETURN why
+END Close;
+END Host.Directories.

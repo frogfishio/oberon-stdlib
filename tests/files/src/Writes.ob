@@ -1,0 +1,122 @@
+MODULE Main;
+IMPORT IO, F := IO.Files, Bytes, Text;
+
+EXTERN "C" PROCEDURE Writes(limit, budget, fault: INTEGER) ["fixture_writes"];
+EXTERN "C" PROCEDURE Pid(): INTEGER ["fixture_pid"];
+
+PROCEDURE Transfers;
+VAR f: F.File; src: ARRAY 6 OF BYTE; part: Bytes.Range;
+    sent, status, fault: INTEGER;
+BEGIN
+  src := Text.Encode("[abcd]"); part.start := 1; part.count := 4;
+  ASSERT(F.Create(f, "short") = IO.Ok); Writes(-1, -1, 0);
+  ASSERT((F.WriteAllRange(f, src, part, sent) = IO.Ok) & (sent = 4));
+  ASSERT((Calls(3) = 3) & (part.start = 1) & (part.count = 4));
+  part.count := 9223372036854775807;
+  ASSERT(F.WriteAllRange(f, src, part, sent) = IO.InvalidRange);
+  ASSERT((sent = 0) & (Calls(3) = 3)); part.count := 4;
+  ASSERT(F.Close(f) = IO.Ok); Contents("short", Text.Encode("abcd"));
+  ASSERT(F.Create(f, "partial") = IO.Ok); Writes(2, 2, 0);
+  ASSERT(F.WriteAllRange(f, src, part, sent) = IO.NoSpace);
+  ASSERT((sent = 2) & (Calls(3) = 2) & (F.Reason(f) = F.StorageFull));
+  Contents("partial", Text.Encode("ab"));
+  part.start := part.start + sent; part.count := part.count - sent;
+  Writes(0, -1, 0);
+  ASSERT((F.WriteAllRange(f, src, part, sent) = IO.Ok) & (sent = 2));
+  ASSERT(F.Close(f) = IO.Ok); Contents("partial", Text.Encode("abcd"));
+  FOR fault := 1 TO 3 DO
+    ASSERT(F.OpenTruncate(f, "fault") = IO.Ok); Writes(0, -1, fault);
+    status := F.WriteAllRange(f, src, part, sent);
+    IF fault = 1 THEN ASSERT(status = IO.NoProgress) ELSE ASSERT(status = IO.ProviderError) END;
+    ASSERT((sent = 0) & (F.Reason(f) = F.Other));
+    ASSERT(F.WriteSome(f, src, 0, 1, sent) = status);
+    ASSERT((sent = 0) & (Calls(3) = 1)); ASSERT(F.Close(f) = IO.Ok)
+  END;
+  ASSERT(F.OpenTruncate(f, "fault") = IO.Ok); Writes(0, -1, 0);
+  ASSERT(F.WriteAllRange(f, src, part, sent) = IO.Ok); Config(0, 0, 1);
+  ASSERT((F.Close(f) = IO.Failed) & (F.Reason(f) = F.Other));
+  ASSERT((F.Close(f) = IO.Closed) & (sent = 2)); Config(0, 0, 0)
+END Transfers;
+
+PROCEDURE Replacements;
+VAR report: F.Report; old, value, empty: BYTES; f: F.File; collision: STRING;
+    n, i: INTEGER; data: ARRAY 3 OF BYTE;
+BEGIN
+  old := Text.Encode("old"); value := Text.Encode("new");
+  ASSERT(F.Replace("abc\0tail", value, report) = IO.Failed);
+  ASSERT((report.stage = F.Validate) & (report.reason = F.InvalidPath));
+  Writes(0, -1, 4);
+  ASSERT(F.Replace("target", value, report) = IO.Failed);
+  ASSERT((report.stage = F.Open) & (report.reason = F.Unsupported));
+  ASSERT((report.publication = F.NotPublished) & (Calls(3) = 0));
+  Contents("target", old);
+  FOR i := 0 TO 2 DO
+    Writes(1, i, 0);
+    ASSERT(F.Replace("target", value, report) = IO.NoSpace);
+    ASSERT((report.stage = F.Write) & (report.reason = F.StorageFull));
+    ASSERT((report.publication = F.NotPublished) & (Calls(4) = 0) & (Calls(5) = 1));
+    Contents("target", old)
+  END;
+  Writes(1, -1, 0); Config(0, 0, 1);
+  ASSERT(F.Replace("target", value, report) = IO.Failed);
+  ASSERT((report.stage = F.Closing) & (report.reason = F.Other) & (report.closeReason = F.Other));
+  ASSERT((Calls(4) = 0) & (Calls(5) = 1) & (report.publication = F.NotPublished));
+  Writes(1, 1, 7);
+  ASSERT(F.Replace("leak/target", value, report) = IO.NoSpace);
+  ASSERT((report.stage = F.Write) & (report.reason = F.StorageFull));
+  ASSERT((report.closeReason = F.Other) & (report.cleanupReason = F.Denied));
+  ASSERT((Calls(4) = 0) & (Calls(5) = 1) & (report.publication = F.NotPublished));
+  Config(0, 0, 0); Contents("target", old);
+  Writes(1, -1, 5);
+  ASSERT(F.Replace("target", value, report) = IO.Failed);
+  ASSERT((report.stage = F.Publish) & (report.publication = F.NotPublished));
+  ASSERT((Calls(4) = 1) & (Calls(5) = 1)); Contents("target", old);
+  Writes(1, -1, 6);
+  ASSERT(F.Replace("target", value, report) = IO.Failed);
+  ASSERT((report.stage = F.Publish) & (report.publication = F.Unknown));
+  ASSERT((Calls(4) = 1) & (Calls(5) = 1)); ASSERT(report.cleanupReason = F.Missing); Contents("target", value);
+  Writes(3, -1, 0);
+  ASSERT(F.OpenRead(f, "target") = IO.Ok);
+  value := Text.Encode("a\0🙂");
+  FOR i := 1 TO 8 DO value := value + value END;
+  ASSERT(F.Replace("target", value, report) = IO.Ok);
+  ASSERT((report.publication = F.Published) & (report.stage = F.None));
+  ASSERT((report.reason = F.None) & (report.closeReason = F.None) & (report.cleanupReason = F.None));
+  ASSERT((Calls(4) = 1) & (Calls(5) = 0) & (Calls(3) = 513));
+  ASSERT((F.ReadSome(f, data, 0, 3, n) = IO.Ok) & (BYTES(data) = Text.Encode("new")));
+  ASSERT(F.Close(f) = IO.Ok); Contents("target", value);
+  ASSERT(F.Replace("absent", empty, report) = IO.Ok); Contents("absent", empty);
+  ASSERT(F.Create(f, "link") = IO.Failed); ASSERT(F.Reason(f) = F.Exists);
+  ASSERT(F.Replace("link", old, report) = IO.Ok); Contents("link", old);
+  Contents("abc", Text.Encode("abc"));
+  collision := "collision/.ob-stage-" + Text.FromInt(Pid()) + "-0";
+  ASSERT(F.Create(f, collision) = IO.Ok); ASSERT(F.Close(f) = IO.Ok);
+  ASSERT(F.Replace("collision/target", value, report) = IO.Ok);
+  Contents(collision, empty); Contents("collision/target", value);
+  ASSERT(Calls(6) = 0)
+END Replacements;
+
+PROCEDURE TextFailures;
+VAR report: F.Report; value: STRING;
+BEGIN
+  value := "keep"; Config(1, 0, 1);
+  ASSERT(F.ReadText("invalid", 8, value, report) = IO.Failed);
+  ASSERT((report.stage = F.Closing) & (report.closeReason = F.Other));
+  ASSERT((report.errorAt = -1) & (value = "keep"));
+  Config(1, 0, 0);
+  ASSERT(F.ReadText("document", 12, value, report) = IO.Ok);
+  ASSERT(value = "café🙂\0\r\n");
+  Writes(1, 2, 0);
+  ASSERT(F.WriteText("document", "🙂", report) = IO.NoSpace);
+  ASSERT((report.stage = F.Write) & (report.reason = F.StorageFull));
+  ASSERT((report.publication = F.NotPublished) & (Calls(4) = 0));
+  ASSERT((Calls(5) = 1) & (report.cleanupReason = F.None));
+  Config(0, 0, 0); Writes(0, -1, 0);
+  Contents("document", Text.Encode(value))
+END TextFailures;
+
+PROCEDURE WriteCases;
+BEGIN
+  Writes(0, -1, 0); Modes; Transfers; Replacements
+END WriteCases;
+END Main.

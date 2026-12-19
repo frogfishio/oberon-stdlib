@@ -1,0 +1,27 @@
+MODULE IO.Lines.Text;
+IMPORT Bytes, Text, U := Text.UTF8, L := IO.Lines;
+
+(* Managed decoding over the heap-free byte scanner. A separate module, so
+   that clients of IO.Lines alone can be built with --heap none. *)
+CONST InvalidUTF8* = 7;
+
+(* One framing step. Only L.Ready changes value. The byte scanner owns
+   delimiter handling, line numbers, pending suffixes and discard state. *)
+PROCEDURE NextText*(VAR scan: L.Scanner; src: ARRAY OF BYTE; VAR pending: Bytes.Range;
+                    final: BOOLEAN; VAR scratch: ARRAY OF BYTE; VAR line: L.Line;
+                    VAR value: STRING; VAR errorAt: INTEGER): INTEGER;
+VAR status, decoded: INTEGER;
+BEGIN
+  status := L.Next(scan, src, pending, final, scratch, line);
+  errorAt := -1;
+  IF status = L.Ready THEN
+    decoded := Text.DecodeField(scratch, line.part, value, errorAt);
+    IF decoded # U.Ok THEN
+      ASSERT((decoded = U.Malformed) OR (decoded = U.NeedMore));
+      status := InvalidUTF8
+    END
+  ELSIF status = L.TooLong THEN errorAt := LEN(scratch)
+  END;
+  RETURN status
+END NextText;
+END IO.Lines.Text.

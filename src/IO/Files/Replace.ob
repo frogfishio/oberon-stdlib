@@ -1,0 +1,154 @@
+MODULE IO.Files;
+IMPORT IO, Bytes, M := Bytes.Managed, H := Host.Files;
+
+(* A Replacement owns one exclusive private staging entry beside the
+   destination plus its write-only File. Publication (Install) is a single
+   atomic rename: readers see the old or the new complete file. It is not a
+   durability promise. Every Report field is overwritten on every return. *)
+
+PROCEDURE Clear(VAR report: Report; publication: INTEGER);
+BEGIN
+  report.stage := None; report.reason := None; report.closeReason := None;
+  report.cleanupReason := None; report.publication := publication; report.errorAt := -1
+END Clear;
+
+PROCEDURE Fail(VAR report: Report; stage, reason: INTEGER);
+BEGIN report.stage := stage; report.reason := reason END Fail;
+
+PROCEDURE FindStage(r: Replacement): Pending;
+VAR q: Pending;
+BEGIN
+  q := pending;
+  WHILE (q # NIL) & (q.id # r.id) DO q := q.next END;
+  RETURN q
+END FindStage;
+
+(* Unlink q, closing its writer if the caller has not. Records the outcome
+   of whichever close retired the writer. *)
+PROCEDURE Retire(VAR r: Replacement; q: Pending);
+VAR prev: Pending; f: File; status: INTEGER;
+BEGIN
+  r.id := 0;
+  IF pending = q THEN pending := q.next
+  ELSE
+    prev := pending;
+    WHILE prev.next # q DO prev := prev.next END;
+    prev.next := q.next
+  END;
+  IF ~q.closed THEN f.id := q.file; status := Close(f) END;
+  ASSERT(q.closed)
+END Retire;
+
+PROCEDURE BeginReplace*(VAR r: Replacement; VAR f: File; path: STRING;
+                        VAR report: Report): INTEGER;
+VAR p: Entry; q: Pending; status: INTEGER;
+BEGIN
+  Clear(report, NotPublished); status := IO.Failed;
+  p := Lookup(f); q := FindStage(r);
+  IF (q # NIL) OR (p # NIL) THEN
+    (* Busy is checked before the path and touches no host state. A live
+       ticket or File keeps its identity and progress. The other variable
+       is left inactive, and f reports Busy either way (see Refuse). *)
+    Fail(report, Validate, Busy); Refuse(f, p);
+    IF q = NIL THEN r.id := 0 END
+  ELSE
+    r.id := 0; f.id := 0;
+    IF ~ValidPath(path) THEN Fail(report, Validate, InvalidPath)
+    ELSIF last >= MaxId - 1 THEN Fail(report, Open, Other)
+    ELSE
+      NEW(p);
+      IF p # NIL THEN NEW(q) END;
+      IF q = NIL THEN report.reason := NoMemory
+      ELSE report.reason := H.CreateStage(q.ticket, p.handle, path)
+      END;
+      IF report.reason # None THEN report.stage := Open; FREE(p); FREE(q)
+      ELSE
+        Attach(f, p, Truncate); p.staged := q; q.file := p.id;
+        INC(last); q.id := last; r.id := last; q.failStatus := IO.Ok;
+        q.next := pending; pending := q; status := IO.Ok
+      END
+    END;
+    f.reason := report.reason
+  END;
+  RETURN status
+END BeginReplace;
+
+(* Precedence: first failed write, then writer close, then installation.
+   Only an unpublished stage is cleaned up, and only by the host's proof of
+   ownership. An Unknown outcome is never retried or undone. *)
+PROCEDURE FinishReplace*(VAR r: Replacement; VAR report: Report): INTEGER;
+VAR q: Pending; status, publication: INTEGER;
+BEGIN
+  Clear(report, NotPublished); q := FindStage(r);
+  IF q = NIL THEN r.id := 0; Fail(report, Validate, Inactive); status := IO.Closed
+  ELSE
+    Retire(r, q); report.closeReason := q.closeReason;
+    IF q.failStatus # IO.Ok THEN
+      status := q.failStatus; Fail(report, Write, q.failReason);
+      IF report.reason = None THEN report.reason := Other END
+    ELSIF q.closeReason # None THEN status := IO.Failed; Fail(report, Closing, q.closeReason)
+    ELSE
+      publication := NotApplicable;
+      report.reason := H.Install(q.ticket, publication);
+      IF (publication = Published) & (report.reason = None) THEN
+        status := IO.Ok; report.publication := Published
+      ELSE
+        status := IO.Failed; report.stage := Publish;
+        (* Contradictory host results cannot prove the target untouched. *)
+        IF publication = NotPublished THEN report.publication := NotPublished
+        ELSE report.publication := Unknown
+        END;
+        IF report.reason = None THEN report.reason := Other END
+      END
+    END;
+    IF report.publication # Published THEN report.cleanupReason := H.Cleanup(q.ticket) END;
+    FREE(q)
+  END;
+  RETURN status
+END FinishReplace;
+
+PROCEDURE CancelReplace*(VAR r: Replacement; VAR report: Report): INTEGER;
+VAR q: Pending; status: INTEGER;
+BEGIN
+  Clear(report, NotPublished); q := FindStage(r);
+  IF q = NIL THEN r.id := 0; Fail(report, Validate, Inactive); status := IO.Closed
+  ELSE
+    Retire(r, q); report.closeReason := q.closeReason;
+    report.cleanupReason := H.Cleanup(q.ticket); status := IO.Failed;
+    IF q.closeReason # None THEN Fail(report, Closing, q.closeReason)
+    ELSIF report.cleanupReason # None THEN Fail(report, Cleanup, report.cleanupReason)
+    ELSE status := IO.Ok
+    END;
+    FREE(q)
+  END;
+  RETURN status
+END CancelReplace;
+
+PROCEDURE WritePayload(VAR f: File; value: BYTES): INTEGER;
+VAR chunk: ARRAY 512 OF BYTE; part, source: Bytes.Range; pos, sent, status: INTEGER;
+BEGIN
+  part.start := 0; pos := 0; status := IO.Ok;
+  WHILE (pos < LEN(value)) & (status = IO.Ok) DO
+    part.count := LEN(value) - pos;
+    IF part.count > LEN(chunk) THEN part.count := LEN(chunk) END;
+    source.start := pos; source.count := part.count;
+    ASSERT(M.CopyFrom(value, source, chunk, 0));
+    status := WriteAllRange(f, chunk, part, sent);
+    pos := pos + sent
+  END;
+  RETURN status
+END WritePayload;
+
+(* The staged writer records its first failure, so FinishReplace reports a
+   failed payload write as primary without publishing. *)
+PROCEDURE Replace*(path: STRING; value: BYTES; VAR report: Report): INTEGER;
+VAR r: Replacement; f: File; status: INTEGER;
+BEGIN
+  status := BeginReplace(r, f, path, report);
+  IF status = IO.Ok THEN
+    status := WritePayload(f, value);
+    status := FinishReplace(r, report)
+  END;
+  RETURN status
+END Replace;
+END IO.Files.

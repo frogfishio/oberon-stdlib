@@ -1,0 +1,243 @@
+MODULE Check;
+(* Heap-free assertions for explicit-base conversions. Expected texts,
+   statuses, positions and values come from oracle.py via generated calls.
+   Nothing here computes an expected answer from the library. *)
+IMPORT P := Text.Parse, F := Text.Format, Fmt := IO.Fmt, Bytes, Fit;
+
+CONST Min = -9223372036854775807 - 1; Max = 9223372036854775807;
+      Size = 1200; Offset = 3; Fill = 255;
+
+VAR text, canon: ARRAY Size OF BYTE; n, cn: INTEGER;
+
+PROCEDURE Unpack(VAR dst: ARRAY OF BYTE; VAR used: INTEGER; count, w: INTEGER);
+VAR i: INTEGER;
+BEGIN
+  FOR i := 1 TO count DO dst[used] := w MOD 256; w := w DIV 256; INC(used) END
+END Unpack;
+
+PROCEDURE Words(VAR dst: ARRAY OF BYTE; VAR used: INTEGER; count,
+                w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10: INTEGER);
+VAR w: ARRAY 11 OF INTEGER; i, k: INTEGER;
+BEGIN
+  w[0] := w0; w[1] := w1; w[2] := w2; w[3] := w3; w[4] := w4; w[5] := w5;
+  w[6] := w6; w[7] := w7; w[8] := w8; w[9] := w9; w[10] := w10;
+  FOR i := 0 TO 10 DO
+    IF count > 7 THEN k := 7 ELSE k := count END;
+    Unpack(dst, used, k, w[i]); count := count - k
+  END;
+  ASSERT(count = 0)
+END Words;
+
+(* Input text, seven bytes per little-endian word. *)
+PROCEDURE T*(count, w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10: INTEGER);
+BEGIN
+  n := 0; Words(text, n, count, w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10)
+END T;
+
+PROCEDURE Append*(count, w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10: INTEGER);
+BEGIN Words(text, n, count, w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10)
+END Append;
+
+PROCEDURE Zeros*(count: INTEGER);
+VAR i: INTEGER;
+BEGIN FOR i := 1 TO count DO text[n] := 48; INC(n) END
+END Zeros;
+
+(* Canonical spelling expected from the formatters. *)
+PROCEDURE K*(count, w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10: INTEGER);
+BEGIN
+  cn := 0; Words(canon, cn, count, w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10)
+END K;
+
+PROCEDURE SetText*(src: ARRAY OF BYTE; count: INTEGER);
+VAR i: INTEGER;
+BEGIN FOR i := 0 TO count - 1 DO text[i] := src[i] END; n := count
+END SetText;
+
+PROCEDURE SetCanon*(src: ARRAY OF BYTE; count: INTEGER);
+VAR i: INTEGER;
+BEGIN FOR i := 0 TO count - 1 DO canon[i] := src[i] END; cn := count
+END SetCanon;
+
+PROCEDURE Upper*;
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO n - 1 DO
+    IF (text[i] >= 97) & (text[i] <= 122) THEN text[i] := text[i] - 32 END
+  END
+END Upper;
+
+(* Keep the sign, then insert count zeros before the digits. *)
+PROCEDURE Pad*(count: INTEGER);
+VAR i, first: INTEGER;
+BEGIN
+  first := 0;
+  IF (n > 0) & ((text[0] = 43) OR (text[0] = 45)) THEN first := 1 END;
+  FOR i := n - 1 TO first BY -1 DO text[i + count] := text[i] END;
+  FOR i := first TO first + count - 1 DO text[i] := 48 END;
+  n := n + count
+END Pad;
+
+PROCEDURE Plus*;
+VAR i: INTEGER;
+BEGIN
+  FOR i := n - 1 TO 0 BY -1 DO text[i + 1] := text[i] END;
+  text[0] := 43; INC(n)
+END Plus;
+
+PROCEDURE Same(status, at, value, expected, offset, answer, shift: INTEGER);
+BEGIN
+  ASSERT(status = expected);
+  ASSERT(value = answer);
+  IF offset < 0 THEN ASSERT(at = -1) ELSE ASSERT(at = offset + shift) END
+END Same;
+
+PROCEDURE HasZero(): BOOLEAN;
+VAR i: INTEGER; found: BOOLEAN;
+BEGIN
+  found := FALSE;
+  FOR i := 0 TO n - 1 DO IF text[i] = 0 THEN found := TRUE END END;
+  RETURN found
+END HasZero;
+
+(* Parse text with every signed reader. answer is the expected value, or 77
+   when the value must be preserved. *)
+PROCEDURE Signed*(base, expected, offset, answer: INTEGER);
+VAR src: ARRAY Size + 8 OF BYTE; chars: ARRAY Size + 8 OF CHAR; part: Bytes.Range;
+    i, status, at, value: INTEGER;
+BEGIN
+  IF expected # P.Ok THEN ASSERT(answer = 77) END;
+  src[0] := Fill; src[1] := 45; src[2] := 49;
+  FOR i := 0 TO n - 1 DO src[Offset + i] := text[i]; chars[i] := CHR(text[i]) END;
+  FOR i := Offset + n TO LEN(src) - 1 DO src[i] := 49 END;
+  chars[n] := 0X; chars[n + 1] := 37X;
+
+  part.start := Offset; part.count := n; value := 77; at := 88;
+  status := P.IntegerBaseField(src, part, base, value, at);
+  Same(status, at, value, expected, offset, answer, Offset);
+  ASSERT((part.start = Offset) & (part.count = n));
+
+  IF (n > 0) & (n <= Fit.Max) THEN
+    value := 77; at := 88;
+    status := Fit.ParseExact(text, n, base, value, at);
+    Same(status, at, value, expected, offset, answer, 0)
+  END;
+  IF ~HasZero() THEN
+    value := 77; at := 88;
+    status := P.IntegerBase(chars, base, value, at);
+    Same(status, at, value, expected, offset, answer, 0)
+  END;
+
+  IF base = 10 THEN
+    value := 77; at := 88;
+    status := P.IntegerField(src, part, value, at);
+    Same(status, at, value, expected, offset, answer, Offset);
+    value := 77; at := 88;
+    status := P.IntegerBytesPrefix(text, n, value, at);
+    Same(status, at, value, expected, offset, answer, 0);
+    IF (n > 0) & (n <= Fit.Max) THEN
+      value := 77; at := 88;
+      status := Fit.DecimalExact(text, n, value, at);
+      Same(status, at, value, expected, offset, answer, 0)
+    END;
+    IF ~HasZero() THEN
+      value := 77; at := 88;
+      status := P.Integer(chars, value, at);
+      Same(status, at, value, expected, offset, answer, 0)
+    END
+  END
+END Signed;
+
+PROCEDURE SameCanon(out: ARRAY OF BYTE; count: INTEGER);
+VAR i: INTEGER;
+BEGIN
+  ASSERT(count = cn);
+  FOR i := 0 TO cn - 1 DO ASSERT(out[i] = canon[i]) END
+END SameCanon;
+
+PROCEDURE Refuses(value, base: INTEGER);
+VAR out: ARRAY 80 OF BYTE; chars: ARRAY 80 OF CHAR; i: INTEGER;
+BEGIN
+  FOR i := 0 TO 79 DO out[i] := Fill; chars[i] := 5AX END;
+  ASSERT(F.IntegerBaseBytes(out, value, base) = -1);
+  ASSERT(F.IntegerBase(chars, value, base) = -1);
+  FOR i := 0 TO 79 DO ASSERT(out[i] = Fill); ASSERT(chars[i] = 5AX) END
+END Refuses;
+
+(* Every formatter must emit canon for value in base. *)
+PROCEDURE Format*(value, base: INTEGER);
+VAR out: ARRAY 80 OF BYTE; chars: ARRAY 80 OF CHAR; i, count: INTEGER;
+BEGIN
+  FOR i := 0 TO 79 DO out[i] := Fill; chars[i] := 5AX END;
+  count := F.IntegerBaseBytes(out, value, base);
+  SameCanon(out, count);
+  FOR i := cn TO 79 DO ASSERT(out[i] = Fill) END;
+  count := F.IntegerBase(chars, value, base);
+  ASSERT(count = cn); ASSERT(chars[cn] = 0X);
+  FOR i := 0 TO cn - 1 DO ASSERT(ORD(chars[i]) = canon[i]) END;
+  FOR i := cn + 1 TO 79 DO ASSERT(chars[i] = 5AX) END;
+
+  (* Exact capacity, then one unit short. *)
+  count := Fit.FormatExact(value, base, cn, out);
+  SameCanon(out, count);
+  IF cn > 1 THEN
+    count := Fit.FormatExact(value, base, cn - 1, out);
+    ASSERT(count = -1);
+    FOR i := 0 TO cn - 2 DO ASSERT(out[i] = Fit.Sentinel) END
+  END;
+  count := Fit.FormatCharsExact(value, base, cn + 1, chars);
+  ASSERT(count = cn); ASSERT(chars[cn] = 0X);
+  FOR i := 0 TO cn - 1 DO ASSERT(ORD(chars[i]) = canon[i]) END;
+  count := Fit.FormatCharsExact(value, base, cn, chars);
+  ASSERT(count = -1);
+  FOR i := 0 TO cn - 1 DO ASSERT(ORD(chars[i]) = Fit.Sentinel) END;
+
+  IF base = 10 THEN
+    FOR i := 0 TO 79 DO out[i] := Fill END;
+    count := Fmt.Decimal(out, value);
+    SameCanon(out, count);
+    count := F.Integer(chars, value);
+    ASSERT((count = cn) & (chars[cn] = 0X))
+  END;
+  Refuses(value, Min); Refuses(value, -1); Refuses(value, 0);
+  Refuses(value, 1); Refuses(value, 37); Refuses(value, Max)
+END Format;
+
+(* Text and canon both hold the canonical spelling of value. *)
+PROCEDURE Ok*(value, base: INTEGER);
+BEGIN
+  SetText(canon, cn);
+  Format(value, base);
+  Signed(base, P.Ok, -1, value)
+END Ok;
+
+PROCEDURE Field*(start, count, base, expected: INTEGER);
+VAR src: ARRAY 4 OF BYTE; part: Bytes.Range; status, value, at: INTEGER;
+BEGIN
+  part.start := start; part.count := count; value := 77; at := 88;
+  status := P.IntegerBaseField(src, part, base, value, at);
+  ASSERT((status = expected) & (at = -1) & (value = 77));
+  ASSERT((part.start = start) & (part.count = count))
+END Field;
+
+PROCEDURE Base*(base: INTEGER);
+VAR bytes: ARRAY 2 OF BYTE; chars: ARRAY 3 OF CHAR; part: Bytes.Range;
+    value, at: INTEGER;
+BEGIN
+  bytes[0] := 49; bytes[1] := 48; chars[0] := 31X; chars[1] := 30X; chars[2] := 0X;
+  value := 77; at := 88;
+  ASSERT(P.IntegerBaseBytes(bytes, base, value, at) = P.InvalidBase);
+  ASSERT((value = 77) & (at = -1));
+  at := 88;
+  ASSERT(P.IntegerBase(chars, base, value, at) = P.InvalidBase);
+  ASSERT((value = 77) & (at = -1));
+  part.start := 0; part.count := 0; at := 88;
+  ASSERT(P.IntegerBaseField(bytes, part, base, value, at) = P.InvalidBase);
+  ASSERT((value = 77) & (at = -1));
+  Refuses(5, base)
+END Base;
+
+PROCEDURE Length*(): INTEGER;
+BEGIN RETURN n
+END Length;
+END Check.

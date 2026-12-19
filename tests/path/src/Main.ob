@@ -1,0 +1,139 @@
+MODULE Main;
+IMPORT Path;
+CONST P = Path.POSIX; W = Path.Windows;
+
+PROCEDURE Check(f: INTEGER; s: STRING; kind: INTEGER; expected: STRING);
+VAR k: INTEGER; out, again, dir, base: STRING;
+BEGIN
+  k := -1; out := "keep";
+  ASSERT((Path.Kind(f,s,k) = Path.Ok) & (k = kind));
+  ASSERT((Path.Clean(f,s,out) = Path.Ok) & (out = expected));
+  ASSERT((Path.Clean(f,out,again) = Path.Ok) & (again = out));
+  ASSERT((Path.Dir(f,s,dir) = Path.Ok) & (Path.Base(f,s,base) = Path.Ok));
+  ASSERT((Path.Join(f,dir,base,again) = Path.Ok) & (again = out))
+END Check;
+
+PROCEDURE Reject(f: INTEGER; s: STRING; error: INTEGER);
+VAR k: INTEGER; out: STRING;
+BEGIN
+  k := -1; out := "keep";
+  ASSERT((Path.Kind(f,s,k) = error) & (k = -1));
+  ASSERT((Path.Clean(f,s,out) = error) & (out = "keep"));
+  ASSERT((Path.Dir(f,s,out) = error) & (out = "keep"));
+  ASSERT((Path.Base(f,s,out) = error) & (out = "keep"));
+  ASSERT((Path.Extension(f,s,out) = error) & (out = "keep"));
+  ASSERT((Path.Join(f,s,"/x",out) = error) & (out = "keep"));
+  ASSERT((Path.Relative(f,"",s,out) = error) & (out = "keep"))
+END Reject;
+
+PROCEDURE Roots;
+BEGIN
+  Check(P,"",Path.Plain,"."); Check(W,"",Path.Plain,".");
+  Check(P,"/",Path.PosixRoot,"/"); Check(P,"//",Path.PosixDoubleRoot,"//");
+  Check(P,"///",Path.PosixRoot,"/");
+  Check(P,"//host///a/../b/",Path.PosixDoubleRoot,"//host/b");
+  Check(P,"/../../a/./b/../",Path.PosixRoot,"/a");
+  Check(P,"../../a/../b",Path.Plain,"../../b");
+  Check(P,"a/../../b",Path.Plain,"../b"); Check(P,"a/..",Path.Plain,".");
+  Check(P,"C:\dir\file.txt"::raw,Path.Plain,"C:\dir\file.txt"::raw);
+  Check(W,"C:logs",Path.DriveRelative,"C:logs");
+  Check(W,"/logs",Path.CurrentRoot,"\logs"::raw);
+  Check(W,"C:/logs",Path.DriveRoot,"C:\logs"::raw);
+  Check(W,"C:",Path.DriveRelative,"C:."); Check(W,"C:foo/..",Path.DriveRelative,"C:.");
+  Check(W,"C:../a",Path.DriveRelative,"C:..\a"::raw);
+  Check(W,"d:/a\\b/../c/"::raw,Path.DriveRoot,"d:\a\c"::raw);
+  Check(W,"/../x",Path.CurrentRoot,"\x"::raw);
+  Check(W,"C:/../../x",Path.DriveRoot,"C:\x"::raw);
+  Check(W,"//srv/share",Path.ShareRoot,"\\\\srv\\share\\");
+  Check(W,"\\srv\share\..\..\x"::raw,Path.ShareRoot,"\\srv\share\x"::raw);
+  Reject(W,"//srv",Path.InvalidPath); Reject(W,"//srv/",Path.InvalidPath);
+  Reject(W,"//srv//share",Path.InvalidPath); Reject(W,"///srv/share",Path.InvalidPath);
+  Reject(W,"//srv/../x",Path.InvalidPath);
+  Reject(W,"\\?\C:\x"::raw,Path.Unsupported); Reject(W,"\\.\pipe\x"::raw,Path.Unsupported);
+  Reject(W,"//?/UNC/srv/share",Path.Unsupported);
+  Reject(W,"1:abc",Path.InvalidPath); Reject(W,"C:dir:x",Path.InvalidPath);
+  Reject(W,"dir/name:stream",Path.InvalidPath);
+  Check(P,"1:abc",Path.Plain,"1:abc"); Check(P,"C:dir:x",Path.Plain,"C:dir:x");
+  Check(P,"dir/name:stream",Path.Plain,"dir/name:stream");
+  Reject(P,"a\0/b",Path.InvalidPath); Reject(W,"a.b\0c",Path.InvalidPath);
+  Reject(W,"//?/a\0",Path.InvalidPath); Reject(-1,"a\0",Path.InvalidFlavor)
+END Roots;
+
+PROCEDURE Join(f: INTEGER; a,b,want: STRING; status: INTEGER);
+VAR out: STRING;
+BEGIN
+  out := "keep"; ASSERT(Path.Join(f,a,b,out) = status); ASSERT(out = want)
+END Join;
+
+PROCEDURE Inspect(f: INTEGER; s,base,dir,ext: STRING);
+VAR out: STRING;
+BEGIN
+  out := "keep"; ASSERT((Path.Base(f,s,out) = Path.Ok) & (out = base));
+  out := "keep"; ASSERT((Path.Dir(f,s,out) = Path.Ok) & (out = dir));
+  out := "keep"; ASSERT((Path.Extension(f,s,out) = Path.Ok) & (out = ext))
+END Inspect;
+
+PROCEDURE Names;
+VAR f: INTEGER;
+BEGIN
+  Join(P,"/srv/app","settings.toml","/srv/app/settings.toml",Path.Ok);
+  Join(P,"/srv/app","../outside","/srv/outside",Path.Ok);
+  Join(P,"","a//b","a/b",Path.Ok); Join(P,"a//b","","a/b",Path.Ok);
+  Join(P,"","",".",Path.Ok);
+  Join(P,"/srv","/etc","keep",Path.AnchoredChild); Join(P,"/srv","//host","keep",Path.AnchoredChild);
+  Join(W,"C:/base","C:x","keep",Path.AnchoredChild);
+  Join(W,"C:/base","D:/x","keep",Path.AnchoredChild);
+  Join(W,"C:/base","/x","keep",Path.AnchoredChild);
+  Join(W,"C:/base","//srv/share/x","keep",Path.AnchoredChild);
+  Join(W,"C:","build","C:build",Path.Ok); Join(W,"C:/","build","C:\build"::raw,Path.Ok);
+  Join(W,"//srv/share/dir","../../out","\\srv\share\out"::raw,Path.Ok);
+  Inspect(P,"/","","/",""); Inspect(P,"//","","//","");
+  Inspect(W,"C:/","","C:\\",""); Inspect(W,"//srv/share","","\\\\srv\\share\\","");
+  Inspect(W,"C:","","C:.",""); Inspect(P,"a/b/../c/","c","a","");
+  Inspect(P,"a/b/..","a",".",""); Inspect(P,"..","..",".","");
+  Inspect(P,"../..","..","..",""); Inspect(P,"../x","x","..","");
+  Inspect(W,"C:report.txt","report.txt","C:.",".txt");
+  Inspect(W,"C:/report.txt","report.txt","C:\\",".txt");
+  Inspect(P,"C:\dir\file.txt"::raw,"C:\dir\file.txt"::raw,".",".txt");
+  Inspect(P,".env",".env",".",""); Inspect(P,"..env","..env",".","");
+  Inspect(P,"name.","name.",".",""); Inspect(P,"...","...",".","");
+  Inspect(P,"dir.old/file","file","dir.old","");
+  FOR f := P TO W DO
+    Inspect(f,"",".",".",""); Inspect(f,".env.local",".env.local",".",".local");
+    Inspect(f,"a..b","a..b",".",".b"); Inspect(f,"archive.tar.gz","archive.tar.gz",".",".gz");
+    Inspect(f,"café.OB","café.OB",".",".OB")
+  END;
+  Inspect(P,"a/ é /🙂.txt","🙂.txt","a/ é ",".txt");
+  Inspect(P,"a/ é /🙂.txt","🙂.txt","a/ é ",".txt")
+END Names;
+
+PROCEDURE Rel(f: INTEGER; a,b,want: STRING; status: INTEGER);
+VAR out, path, target: STRING; k: INTEGER;
+BEGIN
+  out := "keep"; ASSERT(Path.Relative(f,a,b,out) = status); ASSERT(out = want);
+  IF status = Path.Ok THEN
+    ASSERT((Path.Kind(f,out,k) = Path.Ok) & (k = Path.Plain));
+    ASSERT(Path.Join(f,a,out,path) = Path.Ok);
+    ASSERT((Path.Clean(f,b,target) = Path.Ok) & (path = target))
+  END
+END Rel;
+
+PROCEDURE Links;
+BEGIN
+  Rel(P,"/docs/api","/docs/img/logo.svg","../img/logo.svg",Path.Ok);
+  Rel(P,"/a/b","/a/b/.",".",Path.Ok); Rel(P,"/a/b","/a","..",Path.Ok);
+  Rel(P,"/a/b","/","../..",Path.Ok); Rel(P,"/a/b","/a/b/c","c",Path.Ok);
+  Rel(P,"/a/b","/a/beta","../beta",Path.Ok);
+  Rel(W,"C:\App\src"::raw,"C:/App/lib/a.ob","..\lib\a.ob"::raw,Path.Ok);
+  Rel(W,"//srv/share/a","//srv/share/b","..\b"::raw,Path.Ok);
+  Rel(W,"//srv/share","//Srv/share","keep",Path.DifferentRoot);
+  Rel(W,"//srv/share","//srv/Share","keep",Path.DifferentRoot);
+  Rel(W,"C:/a","D:/a","keep",Path.DifferentRoot); Rel(W,"C:/a","c:/a","keep",Path.DifferentRoot);
+  Rel(P,"/","//","keep",Path.DifferentRoot); Rel(W,"C:x","C:/x","keep",Path.NotQualified);
+  Rel(W,"C:/x","/x","keep",Path.NotQualified); Rel(P,"","/x","keep",Path.NotQualified);
+  Rel(P,"/x","x","keep",Path.NotQualified)
+END Links;
+
+PROCEDURE main*(): INTEGER;
+BEGIN Roots; Names; Links; Properties; RETURN 0 END main;
+END Main.

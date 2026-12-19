@@ -1,0 +1,50 @@
+MODULE Main;
+IMPORT Binary, Bytes;
+
+PROCEDURE Wide;
+VAR src: ARRAY 10 OF BYTE; part: Bytes.Range; i, j, pos, value: INTEGER;
+BEGIN
+  FOR i := 0 TO 9 DO src[i] := 255 END;
+  part.start := 1; value := 42;
+  FOR i := 0 TO 3 DO
+    part.count := i;
+    ASSERT(Binary.TakeU32BE(src, part, value) = Binary.NeedMore);
+    ASSERT((part.start = 1) & (part.count = i) & (value = 42))
+  END;
+  part.count := Max;
+  ASSERT(Binary.TakeU32BE(src, part, value) = Binary.InvalidRange);
+  ASSERT((part.start = 1) & (part.count = Max) & (value = 42));
+  part.start := Max; part.count := 1;
+  ASSERT(Binary.TakeU32BE(src, part, value) = Binary.InvalidRange);
+  part.start := -1; part.count := 0;
+  ASSERT(Binary.TakeU32BE(src, part, value) = Binary.InvalidRange);
+  part.start := 1; part.count := -1;
+  ASSERT(Binary.TakeU32BE(src, part, value) = Binary.InvalidRange);
+  ASSERT((part.start = 1) & (part.count = -1) & (value = 42));
+
+  FOR i := 7 TO 10 DO
+    pos := i;
+    ASSERT(~Binary.ReadU32BE(src, pos, value) & (value = 42) & (pos = i));
+    ASSERT(~Binary.WriteU32BE(src, pos, 0) & (pos = i))
+  END;
+  pos := 5;
+  ASSERT(~Binary.WriteU32BE(src, pos, -1));
+  ASSERT(~Binary.WriteU32BE(src, pos, 4294967296) & (pos = 5));
+  FOR j := 0 TO 9 DO ASSERT(src[j] = 255) END;
+  ASSERT(Binary.WriteU32BE(src, pos, 16909060) & (pos = 9));
+  FOR j := 1 TO 4 DO ASSERT(src[4+j] = j) END;
+  ASSERT((src[4] = 255) & (src[9] = 255));
+  pos := 5;
+  ASSERT(Binary.ReadU32BE(src, pos, value) & (value = 16909060) & (pos = 9));
+  part.start := 1; part.count := 9;
+  ASSERT(Binary.TakeU32BE(src, part, value) = Binary.Ready);
+  ASSERT((value = 4294967295) & (part.start = 5) & (part.count = 5));
+  ASSERT(Binary.TakeU32BE(src, part, value) = Binary.Ready);
+  ASSERT((value = 16909060) & (part.start = 9) & (part.count = 1));
+  pos := 6;
+  ASSERT(Binary.WriteU32BE(src, pos, 4294967295) & (pos = 10));
+  part.start := 6; part.count := 4;
+  ASSERT(Binary.TakeU32BE(src, part, value) = Binary.Ready);
+  ASSERT((value = 4294967295) & (part.start = 10) & (part.count = 0))
+END Wide;
+END Main.

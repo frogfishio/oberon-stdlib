@@ -1,0 +1,49 @@
+MODULE Main;
+IMPORT IO, F := IO.Files, Text;
+
+PROCEDURE Contents(path: STRING; expected: BYTES);
+VAR value: BYTES; report: F.Report;
+BEGIN
+  ASSERT(F.ReadAll(path, LEN(expected), value, report) = IO.Ok);
+  ASSERT(value = expected)
+END Contents;
+
+PROCEDURE Modes;
+VAR f, g, alias: F.File; data: ARRAY 4 OF BYTE; n: INTEGER;
+BEGIN
+  data[0] := 97; data[1] := 98; data[2] := 99; data[3] := 100;
+  ASSERT(F.WriteSome(f, data, -1, 1, n) = IO.InvalidRange); ASSERT(n = 0);
+  ASSERT(F.WriteSome(f, data, 4, 0, n) = IO.Ok); ASSERT(n = 0);
+  ASSERT(F.WriteSome(f, data, 0, 1, n) = IO.Closed); ASSERT(n = 0);
+  ASSERT((F.Create(f, "") = IO.Failed) & (F.Reason(f) = F.InvalidPath));
+  ASSERT((F.OpenTruncate(f, "abc\0extra") = IO.Failed) & (F.Reason(f) = F.InvalidPath));
+  ASSERT((F.OpenTruncate(f, "pipe") = IO.Failed) & (F.Reason(f) = F.Unsupported));
+  ASSERT((F.OpenAppend(f, "missing/child") = IO.Failed) & (F.Reason(f) = F.Missing));
+  ASSERT((F.Create(f, "abc") = IO.Failed) & (F.Reason(f) = F.Exists));
+  ASSERT(F.OpenRead(f, "abc") = IO.Ok);
+  ASSERT(F.WriteSome(f, data, 0, 1, n) = IO.Failed);
+  ASSERT((n = 0) & (F.Reason(f) = F.WrongMode));
+  ASSERT((F.OpenTruncate(f, "other") = IO.Failed) & (F.Reason(f) = F.Busy));
+  ASSERT((F.ReadSome(f, data, 0, 1, n) = IO.Ok) & (data[0] = 97));
+  ASSERT(F.Close(f) = IO.Ok);
+  ASSERT(F.Create(f, "created") = IO.Ok); alias := f;
+  ASSERT((F.WriteSome(f, data, 0, 4, n) = IO.Ok) & (n = 4));
+  ASSERT(F.Close(f) = IO.Ok);
+  ASSERT(F.OpenTruncate(f, "created") = IO.Ok);
+  ASSERT(F.WriteSome(alias, data, 0, 1, n) = IO.Closed);
+  ASSERT(F.Close(alias) = IO.Closed);
+  ASSERT(F.Close(f) = IO.Ok); Contents("created", Text.Encode(""));
+  ASSERT(F.OpenTruncate(f, "new-truncate") = IO.Ok); ASSERT(F.Close(f) = IO.Ok);
+  ASSERT(F.OpenAppend(f, "appended") = IO.Ok);
+  ASSERT(F.ReadSome(f, data, 0, 1, n) = IO.Failed);
+  ASSERT((n = 0) & (F.Reason(f) = F.WrongMode) & (data[0] = 97));
+  ASSERT(F.WriteSome(f, data, 0, 1, n) = IO.Ok);
+  ASSERT(F.OpenAppend(g, "appended") = IO.Ok);
+  ASSERT(F.WriteSome(g, data, 1, 1, n) = IO.Ok);
+  ASSERT(F.WriteSome(f, data, 2, 1, n) = IO.Ok);
+  ASSERT(F.WriteSome(g, data, 3, 1, n) = IO.Ok);
+  ASSERT((F.Close(f) = IO.Ok) & (F.Close(g) = IO.Ok));
+  Contents("appended", Text.Encode("abcd"))
+END Modes;
+
+END Main.

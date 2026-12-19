@@ -1,0 +1,63 @@
+MODULE Main;
+IMPORT A := Arena, P := Path, IO, F := IO.Files, L := IO.Files.Lines,
+       D := IO.Directories, Refusal;
+
+PROCEDURE main*(): INTEGER;
+VAR h, live: A.Handle; block: A.Block; n: INTEGER; s: STRING;
+    f: F.File; reader: L.Reader; ticket: F.Replacement; report: F.Report;
+    c: D.Cursor; entry: D.Entry; limits: D.Limits;
+BEGIN
+  ASSERT(A.Open(live, 1) = A.Ok);
+  ASSERT(A.Alloc(live, 1, block) = A.Ok);
+  FOR n := 1 TO 4 DO
+    Refusal.On(n);
+    ASSERT(A.Open(h, 12288) = A.NoMemory);
+    ASSERT(A.Capacity(h) = -1);
+    ASSERT(A.Fill(live, block, 0, 1, 42) = A.Ok);
+    ASSERT(A.Open(h, 1) = A.Ok); ASSERT(A.Release(h) = A.Ok)
+  END;
+  ASSERT(A.Release(live) = A.Ok);
+
+  s := "untouched";
+  FOR n := 1 TO 6 DO
+    Refusal.On(n);
+    ASSERT(P.Relative(P.POSIX, "/a/b", "/c/d", s) = P.NoMemory);
+    ASSERT(s = "untouched")
+  END;
+  Refusal.On(2); ASSERT(P.Clean(P.POSIX, "../..", s) = P.NoMemory);
+  Refusal.On(2); ASSERT(P.Join(P.POSIX, "a", "b", s) = P.NoMemory);
+  ASSERT(s = "untouched");
+  ASSERT(P.Relative(P.POSIX, "/a/b", "/c/d", s) = P.Ok);
+  ASSERT(s = "../../c/d");
+
+  Refusal.On(1);
+  ASSERT(F.OpenTruncate(f, "original") = IO.Failed);
+  ASSERT(F.Reason(f) = F.NoMemory); ASSERT(F.Close(f) = IO.Closed);
+  FOR n := 1 TO 2 DO
+    Refusal.On(n);
+    ASSERT(F.BeginReplace(ticket, f, "original", report) = IO.Failed);
+    ASSERT((report.reason = F.NoMemory) & (report.stage = F.Open));
+    ASSERT(report.publication = F.NotPublished);
+    ASSERT(F.Reason(f) = F.NoMemory);
+    ASSERT(F.Close(f) = IO.Closed);
+    Refusal.On(n);
+    ASSERT(L.Open(reader, "original") = IO.Failed);
+    ASSERT(L.FileReason(reader) = F.NoMemory);
+    ASSERT(L.Close(reader) = IO.Closed);
+    Refusal.On(n);
+    ASSERT(D.Open(c, "tree") = IO.Failed);
+    ASSERT(D.Reason(c) = D.NoMemory); ASSERT(D.Close(c) = IO.Closed)
+  END;
+  ASSERT(F.BeginReplace(ticket, f, "original", report) = IO.Ok);
+  ASSERT(F.CancelReplace(ticket, report) = IO.Ok);
+  ASSERT(L.Open(reader, "original") = IO.Ok); ASSERT(L.Close(reader) = IO.Ok);
+  limits.maxDepth := 2; limits.maxEntries := 10; limits.maxPathBytes := 100;
+  ASSERT(D.Walk(c, "tree", limits) = IO.Ok);
+  ASSERT(D.Next(c, entry)); ASSERT(entry.name = "child");
+  Refusal.On(1); ASSERT(~D.Next(c, entry));
+  ASSERT((D.Status(c) = IO.Failed) & (D.Reason(c) = D.NoMemory));
+  ASSERT(~D.Next(c, entry)); ASSERT(entry.name = "child");
+  ASSERT(D.Close(c) = IO.Ok);
+  ASSERT(D.Open(c, "tree") = IO.Ok); ASSERT(D.Close(c) = IO.Ok)
+RETURN 0 END main;
+END Main.

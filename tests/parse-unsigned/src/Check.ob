@@ -1,0 +1,159 @@
+MODULE Check;
+(* Heap-free assertions for Text.Unsigned. Expected texts, statuses,
+   positions and words come from ../parse/oracle.py via generated calls. *)
+IMPORT U := Text.Unsigned, P := Text.Parse, Bytes, Fit, SYSTEM;
+
+CONST Min = -9223372036854775807 - 1; Max = 9223372036854775807;
+      Size = 1200; Offset = 5; Fill = 255;
+
+VAR text, canon: ARRAY Size OF BYTE; n, cn: INTEGER; seed: UINT64;
+
+PROCEDURE Unpack(VAR dst: ARRAY OF BYTE; VAR used: INTEGER; count, w: INTEGER);
+VAR i: INTEGER;
+BEGIN
+  FOR i := 1 TO count DO dst[used] := w MOD 256; w := w DIV 256; INC(used) END
+END Unpack;
+
+PROCEDURE Words(VAR dst: ARRAY OF BYTE; VAR used: INTEGER; count,
+                w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10: INTEGER);
+VAR w: ARRAY 11 OF INTEGER; i, k: INTEGER;
+BEGIN
+  w[0] := w0; w[1] := w1; w[2] := w2; w[3] := w3; w[4] := w4; w[5] := w5;
+  w[6] := w6; w[7] := w7; w[8] := w8; w[9] := w9; w[10] := w10;
+  FOR i := 0 TO 10 DO
+    IF count > 7 THEN k := 7 ELSE k := count END;
+    Unpack(dst, used, k, w[i]); count := count - k
+  END;
+  ASSERT(count = 0)
+END Words;
+
+PROCEDURE T*(count, w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10: INTEGER);
+BEGIN n := 0; Words(text, n, count, w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10)
+END T;
+
+PROCEDURE Append*(count, w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10: INTEGER);
+BEGIN Words(text, n, count, w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10)
+END Append;
+
+PROCEDURE K*(count, w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10: INTEGER);
+BEGIN cn := 0; Words(canon, cn, count, w0, w1, w2, w3, w4, w5, w6, w7, w8, w9, w10)
+END K;
+
+PROCEDURE SetText*(src: ARRAY OF BYTE; count: INTEGER);
+VAR i: INTEGER;
+BEGIN FOR i := 0 TO count - 1 DO text[i] := src[i] END; n := count
+END SetText;
+
+PROCEDURE SetCanon*(src: ARRAY OF BYTE; count: INTEGER);
+VAR i: INTEGER;
+BEGIN FOR i := 0 TO count - 1 DO canon[i] := src[i] END; cn := count
+END SetCanon;
+
+PROCEDURE Upper*;
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO n - 1 DO
+    IF (text[i] >= 97) & (text[i] <= 122) THEN text[i] := text[i] - 32 END
+  END
+END Upper;
+
+PROCEDURE Pad*(count: INTEGER);
+VAR i: INTEGER;
+BEGIN
+  FOR i := n - 1 TO 0 BY -1 DO text[i + count] := text[i] END;
+  FOR i := 0 TO count - 1 DO text[i] := 48 END;
+  n := n + count
+END Pad;
+
+PROCEDURE Sign*(unit: INTEGER);
+VAR i: INTEGER;
+BEGIN
+  FOR i := n - 1 TO 0 BY -1 DO text[i + 1] := text[i] END;
+  text[0] := unit; INC(n)
+END Sign;
+
+PROCEDURE Same(status, at: INTEGER; value: UINT64; expected, offset: INTEGER;
+               answer: UINT64; shift: INTEGER);
+BEGIN
+  ASSERT(status = expected);
+  IF status = P.Ok THEN ASSERT(value = answer) ELSE ASSERT(value = seed) END;
+  IF offset < 0 THEN ASSERT(at = -1) ELSE ASSERT(at = offset + shift) END
+END Same;
+
+(* Parse text at offset zero of its own buffer (stale tail after n) and at a
+   nonzero offset behind guard bytes that would be valid input. *)
+PROCEDURE Unsigned*(base, expected, offset: INTEGER; answer: UINT64);
+VAR src: ARRAY Size + 16 OF BYTE; part: Bytes.Range; i, status, at: INTEGER;
+    value: UINT64;
+BEGIN
+  src[0] := Fill; src[1] := 45; src[2] := 49; src[3] := 43; src[4] := 48;
+  FOR i := 0 TO n - 1 DO src[Offset + i] := text[i] END;
+  FOR i := Offset + n TO LEN(src) - 1 DO src[i] := 49 END;
+
+  part.start := Offset; part.count := n; value := seed; at := 88;
+  status := U.ParseField(src, part, base, value, at);
+  Same(status, at, value, expected, offset, answer, Offset);
+  ASSERT((part.start = Offset) & (part.count = n));
+
+  IF n < Size THEN text[n] := 49 END;
+  part.start := 0; part.count := n; value := seed; at := 88;
+  status := U.ParseField(text, part, base, value, at);
+  Same(status, at, value, expected, offset, answer, 0)
+END Unsigned;
+
+PROCEDURE Refuses(value: UINT64; base: INTEGER);
+VAR out: ARRAY 80 OF BYTE; i: INTEGER;
+BEGIN
+  FOR i := 0 TO 79 DO out[i] := Fill END;
+  ASSERT(U.FormatBytes(out, value, base) = -1);
+  FOR i := 0 TO 79 DO ASSERT(out[i] = Fill) END
+END Refuses;
+
+PROCEDURE SameCanon(out: ARRAY OF BYTE; count: INTEGER);
+VAR i: INTEGER;
+BEGIN
+  ASSERT(count = cn);
+  FOR i := 0 TO cn - 1 DO ASSERT(out[i] = canon[i]) END
+END SameCanon;
+
+PROCEDURE Format*(value: UINT64; base: INTEGER);
+VAR out: ARRAY 80 OF BYTE; i, count: INTEGER;
+BEGIN
+  FOR i := 0 TO 79 DO out[i] := Fill END;
+  count := U.FormatBytes(out, value, base);
+  SameCanon(out, count);
+  FOR i := cn TO 79 DO ASSERT(out[i] = Fill) END;
+  count := Fit.FormatExact(value, base, cn, out);
+  SameCanon(out, count);
+  IF cn > 1 THEN
+    count := Fit.FormatExact(value, base, cn - 1, out);
+    ASSERT(count = -1);
+    FOR i := 0 TO cn - 2 DO ASSERT(out[i] = Fit.Sentinel) END
+  END;
+  Refuses(value, Min); Refuses(value, -1); Refuses(value, 0);
+  Refuses(value, 1); Refuses(value, 37); Refuses(value, Max)
+END Format;
+
+PROCEDURE Ok*(value: UINT64; base: INTEGER);
+BEGIN
+  SetText(canon, cn);
+  Format(value, base);
+  Unsigned(base, P.Ok, -1, value)
+END Ok;
+
+PROCEDURE Fail*(base, expected, offset: INTEGER);
+BEGIN Unsigned(base, expected, offset, seed)
+END Fail;
+
+PROCEDURE Field*(start, count, base, expected: INTEGER);
+VAR src: ARRAY 4 OF BYTE; part: Bytes.Range; status, at: INTEGER; value: UINT64;
+BEGIN
+  part.start := start; part.count := count; value := seed; at := 88;
+  status := U.ParseField(src, part, base, value, at);
+  ASSERT((status = expected) & (at = -1) & (value = seed));
+  ASSERT((part.start = start) & (part.count = count))
+END Field;
+
+BEGIN
+  seed := SYSTEM.VAL(UINT64, 77)
+END Check.

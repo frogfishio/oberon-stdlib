@@ -1,0 +1,276 @@
+MODULE IO.Files;
+IMPORT IO, Bytes, H := Host.Files;
+
+CONST None* = 0; InvalidPath* = 1; InvalidLimit* = 2; Missing* = 3; Exists* = 4;
+      Denied* = 5; IsDirectory* = 6; WrongMode* = 7; Busy* = 8; Inactive* = 9;
+      TooLarge* = 10; StorageFull* = 11; Unsupported* = 12; Other* = 13; NoMemory* = 15;
+      Reading = 0; Exclusive = 1; Truncate = 2; Appending = 3;
+      MaxId = 9223372036854775807;
+
+(* Only the live registries own pointers. File and Replacement copies hold
+   non-recycled identities, so even a stale copy can be queried safely after
+   FREE and descriptor reuse. A staged writer points to its pending
+   replacement, which outlives it: Finish and Cancel close the writer first. *)
+TYPE File* = RECORD id, reason: INTEGER END;
+     Replacement* = RECORD id: INTEGER END;
+     Pending = POINTER TO Staging;
+     Staging = RECORD
+       id, file, closeReason, failStatus, failReason: INTEGER;
+       closed: BOOLEAN;
+       ticket: H.Stage;
+       next: Pending
+     END;
+     Entry = POINTER TO State;
+     State = RECORD
+       id, reason, terminal, cause, position: INTEGER;
+       writable, appending, positioned: BOOLEAN;
+       staged: Pending;
+       handle: H.Handle;
+       even, odd: Entry
+     END;
+VAR roots: ARRAY 32 OF Entry; pending: Pending; last: INTEGER;
+
+(* Each root consumes five low identity bits. Each subsequent edge
+   consumes one more, so distinct positive 63-bit ids can share at most
+   58 edges. Entries are the index nodes. No capacity limit or tombstones. *)
+PROCEDURE Lookup(f: File): Entry;
+VAR p: Entry; key: INTEGER;
+BEGIN
+  p := roots[f.id MOD LEN(roots)]; key := f.id DIV LEN(roots);
+  WHILE (p # NIL) & (p.id # f.id) DO
+    IF ODD(key) THEN p := p.odd ELSE p := p.even END;
+    key := key DIV 2
+  END;
+  RETURN p
+END Lookup;
+
+PROCEDURE Insert(VAR link: Entry; key: INTEGER; p: Entry);
+BEGIN
+  IF link = NIL THEN link := p
+  ELSIF ODD(key) THEN Insert(link.odd, key DIV 2, p)
+  ELSE Insert(link.even, key DIV 2, p)
+  END
+END Insert;
+
+(* Any descendant has the prefix needed at this position. Detach a leaf
+   before moving it up so no surviving entry or payload changes identity. *)
+PROCEDURE DetachLeaf(VAR link: Entry): Entry;
+VAR leaf: Entry;
+BEGIN
+  IF link.even # NIL THEN leaf := DetachLeaf(link.even)
+  ELSIF link.odd # NIL THEN leaf := DetachLeaf(link.odd)
+  ELSE leaf := link; link := NIL
+  END;
+  RETURN leaf
+END DetachLeaf;
+
+PROCEDURE RemoveEntry(VAR link: Entry; key, id: INTEGER): Entry;
+VAR p, leaf: Entry;
+BEGIN
+  p := link;
+  IF p # NIL THEN
+    IF p.id = id THEN
+      leaf := DetachLeaf(link);
+      IF leaf # p THEN
+        leaf.even := p.even; leaf.odd := p.odd; link := leaf
+      END
+    ELSIF ODD(key) THEN p := RemoveEntry(p.odd, key DIV 2, id)
+    ELSE p := RemoveEntry(p.even, key DIV 2, id)
+    END
+  END;
+  RETURN p
+END RemoveEntry;
+
+PROCEDURE Reason*(VAR f: File): INTEGER;
+VAR p: Entry; reason: INTEGER;
+BEGIN
+  p := Lookup(f);
+  IF p # NIL THEN reason := p.reason
+  ELSIF f.id # 0 THEN reason := Inactive
+  ELSE reason := f.reason
+  END;
+  RETURN reason
+END Reason;
+
+PROCEDURE ValidPath(path: STRING): BOOLEAN;
+VAR i: INTEGER;
+BEGIN
+  i := 0;
+  WHILE (i < LEN(path)) & (path[i] # 0X) DO INC(i) END;
+  RETURN (i > 0) & (i = LEN(path))
+END ValidPath;
+
+PROCEDURE Attach(VAR f: File; p: Entry; mode: INTEGER);
+BEGIN
+  INC(last); f.id := last; f.reason := None; p.id := last;
+  p.writable := mode # Reading; p.appending := mode = Appending;
+  p.positioned := ~p.appending; p.position := 0;
+  Insert(roots[last MOD LEN(roots)], last DIV LEN(roots), p)
+END Attach;
+
+(* Records a Busy refusal of an acquisition into f, where p = Lookup(f).
+   A refusal is not an operation on a live File: its identity, mode,
+   position and any latched terminal state stay, and only its shared Reason
+   becomes Busy for every copy until the next operation. Any other variable
+   is detached and keeps Busy itself, so a stale identity never reaches the
+   File that now owns its native slot. *)
+PROCEDURE Refuse(VAR f: File; p: Entry);
+BEGIN
+  IF p # NIL THEN p.reason := Busy ELSE f.id := 0; f.reason := Busy END
+END Refuse;
+
+PROCEDURE Acquire(VAR f: File; path: STRING; mode: INTEGER): INTEGER;
+VAR p: Entry; status: INTEGER;
+BEGIN
+  p := Lookup(f); status := IO.Failed;
+  IF p # NIL THEN Refuse(f, p)
+  ELSE
+    f.id := 0;
+    IF ~ValidPath(path) THEN f.reason := InvalidPath
+    ELSIF last = MaxId THEN f.reason := Other
+    ELSE
+      NEW(p);
+      IF p = NIL THEN f.reason := NoMemory
+      ELSIF mode = Reading THEN f.reason := H.OpenRead(p.handle, path)
+      ELSIF mode = Exclusive THEN f.reason := H.Create(p.handle, path)
+      ELSIF mode = Truncate THEN f.reason := H.OpenTruncate(p.handle, path)
+      ELSE f.reason := H.OpenAppend(p.handle, path)
+      END;
+      IF f.reason = None THEN Attach(f, p, mode); status := IO.Ok
+      ELSE FREE(p)
+      END
+    END
+  END;
+  RETURN status
+END Acquire;
+
+PROCEDURE OpenRead*(VAR f: File; path: STRING): INTEGER;
+BEGIN RETURN Acquire(f, path, Reading) END OpenRead;
+
+PROCEDURE Create*(VAR f: File; path: STRING): INTEGER;
+BEGIN RETURN Acquire(f, path, Exclusive) END Create;
+
+PROCEDURE OpenTruncate*(VAR f: File; path: STRING): INTEGER;
+BEGIN RETURN Acquire(f, path, Truncate) END OpenTruncate;
+
+PROCEDURE OpenAppend*(VAR f: File; path: STRING): INTEGER;
+BEGIN RETURN Acquire(f, path, Appending) END OpenAppend;
+
+PROCEDURE Close*(VAR f: File): INTEGER;
+VAR p: Entry; status: INTEGER;
+BEGIN
+  p := RemoveEntry(roots[f.id MOD LEN(roots)], f.id DIV LEN(roots), f.id);
+  f.id := 0;
+  IF p = NIL THEN f.reason := Inactive; status := IO.Closed
+  ELSE
+    f.reason := H.Close(p.handle);
+    IF p.staged # NIL THEN p.staged.closed := TRUE; p.staged.closeReason := f.reason END;
+    FREE(p);
+    IF f.reason = None THEN status := IO.Ok ELSE status := IO.Failed END
+  END;
+  RETURN status
+END Close;
+
+PROCEDURE Prepare(VAR f: File; p: Entry; size, start, count: INTEGER;
+                  writing: BOOLEAN): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF p # NIL THEN p.reason := None ELSE f.id := 0; f.reason := None END;
+  IF ~Bytes.ValidRange(size, start, count) THEN status := IO.InvalidRange
+  ELSIF count = 0 THEN status := IO.Ok
+  ELSIF p = NIL THEN f.reason := Inactive; status := IO.Closed
+  ELSIF p.writable # writing THEN p.reason := WrongMode; status := IO.Failed
+  ELSIF p.terminal # IO.Ok THEN p.reason := p.cause; status := p.terminal
+  ELSE status := IO.Ok
+  END;
+  RETURN status
+END Prepare;
+
+(* Only validated progress counts. A broken transfer cannot be retried
+   through another copy. A full disk may recover after caller intervention. *)
+(* Host.Files has a fixed transfer ABI (platform/FILES.md). The file
+   reason is a separate output. Prepare already checked the range, so
+   a host range refusal or unknown code is a provider violation. *)
+PROCEDURE FromHost(code: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF code = 0 THEN status := IO.Ok
+  ELSIF code = 1 THEN status := IO.End
+  ELSIF code = 3 THEN status := IO.WouldBlock
+  ELSIF code = 4 THEN status := IO.NoSpace
+  ELSIF code = 5 THEN status := IO.Closed
+  ELSIF code = 6 THEN status := IO.Failed
+  ELSIF code = 8 THEN status := IO.NoProgress
+  ELSE status := IO.ProviderError END
+RETURN status END FromHost;
+
+PROCEDURE Outcome(p: Entry; count, status: INTEGER; VAR n: INTEGER): INTEGER;
+VAR allowed: BOOLEAN; result: INTEGER;
+BEGIN
+  result := status;
+  allowed := (status = IO.Ok) OR (status = IO.Failed) OR (status = IO.Closed)
+             OR (status = IO.WouldBlock) OR (status = IO.ProviderError)
+             OR (status = IO.NoProgress) OR (p.writable & (status = IO.NoSpace))
+             OR (~p.writable & (status = IO.End));
+  IF ~allowed OR (n < 0) OR (n > count) OR ((status # IO.Ok) & (n # 0)) THEN
+    result := IO.ProviderError; n := 0
+  ELSIF (status = IO.Ok) & (n = 0) THEN result := IO.NoProgress
+  END;
+  IF (result = IO.ProviderError) OR (result = IO.NoProgress) THEN p.reason := Other
+  ELSIF result = IO.NoSpace THEN p.reason := StorageFull
+  ELSIF (result = IO.Failed) & (p.reason = None) THEN p.reason := Other
+  END;
+  IF (result # IO.Ok) & (result # IO.WouldBlock) & (result # IO.NoSpace) THEN
+    p.terminal := result; p.cause := p.reason
+  END;
+  (* A rejected count leaves the native offset unknown. Accepted counts are
+     exact because no other code can move this private open file. *)
+  IF result = IO.ProviderError THEN p.positioned := FALSE
+  ELSIF p.positioned THEN
+    IF n <= MaxId - p.position THEN INC(p.position, n) ELSE p.positioned := FALSE END
+  END;
+  (* Any failed host transfer poisons a staged replacement permanently. *)
+  IF (result # IO.Ok) & (p.staged # NIL) & (p.staged.failStatus = IO.Ok) THEN
+    p.staged.failStatus := result; p.staged.failReason := p.reason
+  END;
+  RETURN result
+END Outcome;
+
+(* Observational: no host call and no change to Reason. FALSE for inactive
+   files, append handles (the kernel selects the end on every write) and
+   after a rejected provider count. FALSE preserves offset. *)
+PROCEDURE Position*(VAR f: File; VAR offset: INTEGER): BOOLEAN;
+VAR p: Entry; known: BOOLEAN;
+BEGIN
+  p := Lookup(f); known := (p # NIL) & p.positioned;
+  IF known THEN offset := p.position END;
+  RETURN known
+END Position;
+
+PROCEDURE ReadSome*(VAR f: File; VAR dst: ARRAY OF BYTE;
+                    start, count: INTEGER; VAR n: INTEGER): INTEGER;
+VAR p: Entry; status: INTEGER;
+BEGIN
+  n := 0; p := Lookup(f);
+  status := Prepare(f, p, LEN(dst), start, count, FALSE);
+  IF (status = IO.Ok) & (count > 0) THEN
+    status := H.ReadSome(p.handle, dst, start, count, n, p.reason);
+    status := Outcome(p, count, FromHost(status), n)
+  END;
+  RETURN status
+END ReadSome;
+
+PROCEDURE WriteSome*(VAR f: File; src: ARRAY OF BYTE;
+                     start, count: INTEGER; VAR n: INTEGER): INTEGER;
+VAR p: Entry; status: INTEGER;
+BEGIN
+  n := 0; p := Lookup(f);
+  status := Prepare(f, p, LEN(src), start, count, TRUE);
+  IF (status = IO.Ok) & (count > 0) THEN
+    status := H.WriteSome(p.handle, src, start, count, n, p.reason);
+    status := Outcome(p, count, FromHost(status), n)
+  END;
+  RETURN status
+END WriteSome;
+
+END IO.Files.

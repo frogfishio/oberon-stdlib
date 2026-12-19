@@ -1,0 +1,13 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+MODULE Text.Parse;
+
+(* Parses an optionally signed decimal INTEGER from src, up to its first 0X or its end.
+   Returns Ok (0), MissingDigits (1), InvalidDigit (2) or Overflow (3). On Ok, value is set and
+   errorAt is -1; otherwise value is unchanged and errorAt is the index where parsing stopped.
+   Decimal is base 10 of the shared CHAR reader in Radix.ob. *)
+PROCEDURE Integer*(src: ARRAY OF CHAR; VAR value: INTEGER; VAR errorAt: INTEGER): INTEGER;
+BEGIN RETURN CharSpan(src, 10, value, errorAt)
+END Integer;
+END Text.Parse.

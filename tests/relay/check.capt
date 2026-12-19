@@ -1,0 +1,50 @@
+;; Portable IO.Relay checks: the public client, then the counter ceiling in
+;; a private copy of the stdlib with Maximum lowered to 7.
+;;
+;; Every build is heap-free (--heap none), unoptimized and with -O, as
+;; tests/relay/check.py builds it. check.py never packs: it initialises the
+;; Gritpack workspace and lets the compiler resolve the imports, and so does
+;; this suite. The suite has no fixture models.
+;;
+;;   native stdlib: P scratch: S gritpack: G [compiler: C]
+;;                        the workspace initialised, and, given C, the
+;;                        client and the reduced counter at both levels
+module Oberon::RelayCheck.
+
+use Oberon::Suite.
+
+;; Both levels, each built with --heap none and run to completion.
+bothLevels workspace: Suite::Workspace label: Text -> Result[i32] [
+  #( "default", "-O" ) forEach: [ :level |
+    mode := (level = "-O") ifTrue: [ #( "-O" ) ] ifFalse: [ List empty: Text ].
+    try Suite::buildAndRun workspace: workspace flags: ((mode push: "--heap") push: "none") out: "run"
+      building: 120s running: 15s.
+    report text: ((label append: " ") append: level).
+  ].
+  ret Ok { v: 0 }.
+].
+
+inside workspace: Suite::Workspace -> Result[Text] [
+  try Suite::addBoth workspace: workspace.
+  try Suite::initialise workspace: workspace.
+  (workspace compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: "passed, without a compiler" } ].
+  try bothLevels workspace: workspace label: "C10 main".
+
+  ;; Reduced counter: the same source with Maximum = 7, and Limit.ob as Main.
+  package := Suite::suiteName workspace: workspace.
+  try Suite::edit workspace: workspace
+    relative: ((Suite::stdlibName workspace: workspace) append: "/src/IO/Relay.ob")
+    from: "Maximum = 9223372036854775807;" with: "Maximum = 7;".
+  try Suite::drop workspace: workspace relative: (package append: "/src/Matrix.ob").
+  try Suite::copy workspace: workspace root: (workspace suite) relative: "Limit.ob"
+    to: (package append: "/src/Main.ob").
+  try bothLevels workspace: workspace label: "Reduced counter".
+  ret Ok { v: "passed" }.
+].
+
+;; --- entries ------------------------------------------------------------------------------
+
+export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
+  w := try Suite::open stdlib: stdlib suite: "relay" scratch: scratch gritpack: gritpack compiler: compiler.
+  ret Suite::close workspace: w outcome: (inside workspace: w).
+].

@@ -1,0 +1,414 @@
+;; Check a streaming line-framing model against whole-input framing, bind the
+;; client's imports and a heap-free client's, and, given a compiler, build and
+;; run them.
+;;
+;; As tests/lines/check.py does: the heap-free client of IO.Lines alone
+;; (free/Main.ob and src/Partitions.ob) is built in a workspace of its own
+;; inside the first, with --heap none, unoptimized and with -O. The public
+;; client then runs over IO.Memory.Lines, again through the Scripted provider,
+;; and Overflow.ob meets IO.Lines' line counter lowered to 2.
+;;
+;;   models stdlib: P     the framing model; reads nothing
+;;   native stdlib: P scratch: S gritpack: G [compiler: C]
+;;                        the models, both import graphs, and, given C, the
+;;                        clients built and run
+module Oberon::LinesCheck.
+
+use Oberon::Suite.
+
+;; --- whole-input framing ----------------------------------------------------------------
+
+;; An event as text: "number ending payload-hex". The model's statuses are
+;; single words, so the two never meet.
+event number: i64 ending: Text payload: Octets -> Text [
+  ret (((Text from: number) append: " ") append: (ending append: " ")) append: (payload hex).
+].
+
+none of: i32 -> Octets [ ret Octets fromUtf8: "". ].
+
+octets of: List[i32] -> Octets [
+  ret of inject: (Octets fromUtf8: "") into: [ :o :b | o append: (Octets fromU8: b) ].
+].
+
+;; data.split(b"\n") numbered from 1. LF and CRLF end a line, a last piece
+;; without a terminator is Unterminated, and a payload over `capacity` is TooLong.
+oracle data: Octets capacity: i32 -> List[Text] [
+  parts := List empty: Octets.
+  from := 0.
+  i := 0.
+  [ i < (data count) ] whileTrue: [
+    ((data at: i) = 10) ifTrue: [
+      parts := parts push: (data sliceFrom: from to: i).
+      from := i + 1.
+    ].
+    i := i + 1.
+  ].
+  parts := parts push: (data sliceFrom: from to: (data count)).
+  out := List empty: Text.
+  n := 0.
+  [ n < (parts count) ] whileTrue: [
+    raw := parts at: n.
+    number := ((n + 1) as: i64).
+    last := (n + 1) = (parts count).
+    ending := "LF".
+    (last & ((raw count) = 0)) ifTrue: [ ret out ].
+    last ifTrue: [ ending := "Unterminated" ].
+    ((last not) & ((raw count) > 0)) ifTrue: [
+      ((raw at: (raw count) - 1) = 13) ifTrue: [
+        raw := raw sliceFrom: 0 to: (raw count) - 1.
+        ending := "CRLF".
+      ].
+    ].
+    out := out push: (((raw count) <= capacity)
+      ifTrue: [ event number: number ending: ending payload: raw ]
+      ifFalse: [ event number: number ending: "TooLong" payload: (none of: 0) ]).
+    n := n + 1.
+  ].
+  ret out.
+].
+
+;; --- the streaming model -------------------------------------------------------------------
+
+;; Each step accepts at most one event and gives the next unread position.
+struct Model { capacity: i32, maximum: i64, payload: Octets, held: bool, discard: bool, number: i64 }.
+
+;; `status` is "" when the step gave `event`.
+struct Step { model: Model, pos: i32, status: Text, event: Text }.
+
+fresh capacity: i32 maximum: i64 -> Model [
+  ret Model { capacity: capacity, maximum: maximum, payload: (none of: 0), held: false, discard: false,
+    number: (0 as: i64) }.
+].
+
+emit model: Model pos: i32 ending: Text -> Step [
+  payload := ((ending = "TooLong") ifTrue: [ none of: 0 ] ifFalse: [ (model payload) ]).
+  after := Model { capacity: (model capacity), maximum: (model maximum), payload: (none of: 0), held: false,
+    discard: (model discard), number: (model number) }.
+  ret Step { model: after, pos: pos, status: "", event: (event number: (model number) ending: ending payload: payload) }.
+].
+
+step model: Model chunk: Octets pos: i32 final: bool -> Step [
+  capacity := (model capacity).
+  payload := (model payload).
+  held := (model held).
+  discard := (model discard).
+  number := (model number).
+  p := pos.
+  [ p < (chunk count) ] whileTrue: [
+    discard
+      ifTrue: [
+        discard := (chunk at: p) != 10.
+        p := p + 1.
+      ]
+      ifFalse: [
+        (((payload count) = 0) & (held not)) ifTrue: [
+          (number = (model maximum)) ifTrue: [
+            ret Step { model: Model { capacity: capacity, maximum: (model maximum), payload: payload, held: held,
+              discard: discard, number: number }, pos: p, status: "NumberOverflow", event: "" }.
+          ].
+          number := number + 1.
+        ].
+        byte := chunk at: p.
+        p := p + 1.
+        now := Model { capacity: capacity, maximum: (model maximum), payload: payload, held: held,
+          discard: discard, number: number }.
+        (byte = 10) ifTrue: [ ret emit model: now pos: p ending: (held ifTrue: [ "CRLF" ] ifFalse: [ "LF" ]) ].
+        held ifTrue: [ payload := payload append: (Octets fromU8: 13) ].
+        held := byte = 13.
+        (held not) ifTrue: [ payload := payload append: (Octets fromU8: byte) ].
+        ((payload count) > capacity) ifTrue: [
+          ret emit model: Model { capacity: capacity, maximum: (model maximum), payload: payload, held: held,
+            discard: true, number: number } pos: p ending: "TooLong".
+        ].
+      ].
+  ].
+  (final not) ifTrue: [
+    ret Step { model: Model { capacity: capacity, maximum: (model maximum), payload: payload, held: held,
+      discard: discard, number: number }, pos: p, status: "NeedInput", event: "" }.
+  ].
+  held ifTrue: [ payload := payload append: (Octets fromU8: 13) ].
+  now := Model { capacity: capacity, maximum: (model maximum), payload: payload, held: held,
+    discard: discard, number: number }.
+  ((payload count) > 0) ifTrue: [
+    ret emit model: now pos: p ending: (((payload count) > capacity) ifTrue: [ "TooLong" ] ifFalse: [ "Unterminated" ]).
+  ].
+  ret Step { model: now, pos: p, status: "End", event: "" }.
+].
+
+fault why: Text -> Result[List[Text]] [ ret Fail { err: (Suite::problem why: why) }. ].
+
+;; Feed the chunks, and with `direct` false one empty final chunk after them,
+;; checking every step's position and outcome.
+replay chunks: List[Octets] capacity: i32 direct: bool -> Result[List[Text]] [
+  model := fresh capacity: capacity maximum: 9223372036854775807.
+  events := List empty: Text.
+  total := chunks inject: 0 into: [ :sum :c | sum + (c count) ].
+  fed := direct ifTrue: [ chunks ] ifFalse: [ chunks push: (none of: 0) ].
+  i := 0.
+  [ i < (fed count) ] whileTrue: [
+    chunk := fed at: i.
+    final := i = ((fed count) - 1).
+    pos := 0.
+    going := true.
+    [ going ] whileTrue: [
+      previous := pos.
+      s := step model: model chunk: chunk pos: pos final: final.
+      model := (s model).
+      pos := (s pos).
+      ((previous <= pos) & (pos <= (chunk count))) ifFalse: [ ret fault why: "a step moved backwards or past the chunk" ].
+      ((s status) isEmpty)
+        ifTrue: [
+          ((pos > previous) | (final & (pos = (chunk count)))) ifFalse: [ ret fault why: "an event consumed nothing" ].
+          events := events push: (s event).
+          ((events count) <= total) ifFalse: [ ret fault why: "more events than bytes" ].
+        ]
+        ifFalse: [
+          want := final ifTrue: [ "End" ] ifFalse: [ "NeedInput" ].
+          ((pos = (chunk count)) & ((s status) = want)) ifFalse: [ ret fault why: ("a chunk ended with " append: (s status)) ].
+          going := false.
+        ].
+    ].
+    (final not) ifTrue: [
+      again := step model: model chunk: (none of: 0) pos: 0 final: false.
+      model := (again model).
+      (((again pos) = 0) & ((again status) = "NeedInput")) ifFalse: [ ret fault why: "an empty chunk was not NeedInput" ].
+    ].
+    i := i + 1.
+  ].
+  last := step model: model chunk: (none of: 0) pos: 0 final: true.
+  (((last pos) = 0) & ((last status) = "End")) ifFalse: [ ret fault why: "the input did not end at End" ].
+  ret Ok { v: events }.
+].
+
+;; --- fixtures ---------------------------------------------------------------------------------
+
+;; Every input of `n` bytes drawn from x, CR and LF, as check.py's product().
+inputs n: i32 -> List[Octets] [
+  out := (List empty: Octets) push: (none of: 0).
+  k := 0.
+  [ k < n ] whileTrue: [
+    longer := List empty: Octets.
+    out forEach: [ :o |
+      #( 120, 13, 10 ) forEach: [ :b | longer := longer push: (o append: (Octets fromU8: b)) ].
+    ].
+    out := longer.
+    k := k + 1.
+  ].
+  ret out.
+].
+
+;; Every way to cut `n` bytes into non-empty chunks: each set of cut points
+;; among 1 to n - 1, as check.py's masks enumerate them. Each list holds the
+;; chunk boundaries from 0 to n.
+partitions n: i32 -> List[List[i32]] [
+  sets := (List empty: List[i32]) push: (List empty: i32).
+  i := 1.
+  [ i < n ] whileTrue: [
+    more := List empty: List[i32].
+    sets forEach: [ :s |
+      more := more push: s.
+      more := more push: (s push: i).
+    ].
+    sets := more.
+    i := i + 1.
+  ].
+  ret sets.
+].
+
+cut data: Octets at: List[i32] -> List[Octets] [
+  bounds := ((List empty: i32) push: 0).
+  at forEach: [ :c | bounds := bounds push: c ].
+  bounds := bounds push: (data count).
+  chunks := List empty: Octets.
+  j := 0.
+  [ j < ((bounds count) - 1) ] whileTrue: [
+    chunks := chunks push: (data sliceFrom: (bounds at: j) to: (bounds at: j + 1)).
+    j := j + 1.
+  ].
+  ret chunks.
+].
+
+sized data: Octets size: i32 -> List[Octets] [
+  chunks := List empty: Octets.
+  i := 0.
+  [ i < (data count) ] whileTrue: [
+    end := ((i + size) < (data count)) ifTrue: [ i + size ] ifFalse: [ (data count) ].
+    chunks := chunks push: (data sliceFrom: i to: end).
+    i := i + size.
+  ].
+  ret chunks.
+].
+
+agree s: Step pos: i32 says: Text what: Text -> Result[i32] [
+  got := ((s status) isEmpty) ifTrue: [ (s event) ] ifFalse: [ (s status) ].
+  (((s pos) = pos) & (got = says)) ifFalse: [
+    ret Fail { err: (Suite::problem why: ((((what append: ": ") append: (Text from: (s pos))) append: " ") append: got)) }.
+  ].
+  ret Ok { v: 0 }.
+].
+
+checkFraming nothing: i32 -> Result[Text] [
+  runs := 0.
+  n := 0.
+  [ n < 7 ] whileTrue: [
+    cuts := partitions n: n.
+    (inputs n: n) forEach: [ :data |
+      cap := 0.
+      [ cap < 4 ] whileTrue: [
+        want := oracle data: data capacity: cap.
+        cuts forEach: [ :c |
+          chunks := cut data: data at: c.
+          #( true, false ) forEach: [ :direct |
+            got := try replay chunks: chunks capacity: cap direct: direct.
+            (got = want) ifFalse: [
+              ret Fail { err: (Suite::problem why: ((((("framing differs for " append: (data hex)) append: " capacity ")
+                append: (Text from: cap)) append: ": ") append: (got join: ", "))) }.
+            ].
+            runs := runs + 1.
+          ].
+        ].
+        cap := cap + 1.
+      ].
+    ].
+    n := n + 1.
+  ].
+  try Suite::require that: (runs = 223952) else: ((Text from: runs) append: " framing runs, not 223952").
+  ret Ok { v: "Framing model passed 223,952 partition, capacity and EOF combinations" }.
+].
+
+checkModel nothing: i32 -> Result[Text] [
+  samples := List empty: Octets.
+  samples := samples push: (octets of: #( 97, 0, 98, 10 )).
+  samples := samples push: (Octets fromUtf8: "é\n🙂\nz\n").
+  samples := samples push: (Octets fromUtf8: "name=café\r\nport=42\n").
+  samples := samples push: (octets of: #( 239, 187, 191, 97, 194, 133, 226, 128, 168, 10 )).
+  capacities := #( 3, 2, 12, 9 ).
+  i := 0.
+  [ i < (samples count) ] whileTrue: [
+    data := samples at: i.
+    cap := capacities at: i.
+    #( 1, 3, (data count) ) forEach: [ :size |
+      got := try replay chunks: (sized data: data size: size) capacity: cap direct: false.
+      try Suite::require that: (got = (oracle data: data capacity: cap))
+        else: ((("sample " append: (Text from: i)) append: " in chunks of ") append: (Text from: size)).
+    ].
+    i := i + 1.
+  ].
+  most := 9223372036854775807 as: i64.
+  empty := none of: 0.
+
+  input := Octets fromUtf8: "abcd\nok\n".
+  m := fresh capacity: 3 maximum: most.
+  s := step model: m chunk: input pos: 0 final: true.
+  try agree s: s pos: 4 says: (event number: 1 ending: "TooLong" payload: empty) what: "early overflow".
+  s := step model: (s model) chunk: input pos: 4 final: true.
+  try agree s: s pos: 8 says: (event number: 2 ending: "LF" payload: (Octets fromUtf8: "ok")) what: "after overflow".
+
+  m := fresh capacity: 3 maximum: most.
+  s := step model: m chunk: (Octets fromUtf8: "abc\r") pos: 0 final: false.
+  try agree s: s pos: 4 says: "NeedInput" what: "held CR".
+  s := step model: (s model) chunk: (Octets fromUtf8: "x\nok\n") pos: 0 final: false.
+  try agree s: s pos: 1 says: (event number: 1 ending: "TooLong" payload: empty) what: "held CR overflow".
+
+  m := fresh capacity: 1 maximum: 2.
+  input := Octets fromUtf8: "a\nb\nc\n".
+  s := step model: m chunk: input pos: 0 final: true.
+  try agree s: s pos: 2 says: (event number: 1 ending: "LF" payload: (Octets fromUtf8: "a")) what: "line 1".
+  s := step model: (s model) chunk: input pos: 2 final: true.
+  try agree s: s pos: 4 says: (event number: 2 ending: "LF" payload: (Octets fromUtf8: "b")) what: "line 2".
+  s := step model: (s model) chunk: input pos: 4 final: true.
+  try agree s: s pos: 4 says: "NumberOverflow" what: "line 3".
+
+  ;; A million x's, then "\nyes\n", in chunks of 31.
+  big := Octets fromUtf8: "x".
+  [ (big count) < 1000000 ] whileTrue: [
+    big := ((big count) <= 500000) ifTrue: [ big append: big ]
+      ifFalse: [ big append: (big sliceFrom: 0 to: 1000000 - (big count)) ].
+  ].
+  big := big append: (Octets fromUtf8: "\nyes\n").
+  got := try replay chunks: (sized data: big size: 31) capacity: 4 direct: false.
+  want := ((List empty: Text) push: (event number: 1 ending: "TooLong" payload: empty))
+    push: (event number: 2 ending: "LF" payload: (Octets fromUtf8: "yes")).
+  try Suite::require that: (got = want) else: ("million-byte recovery: " append: (got join: ", ")).
+  ret Ok { v: "Model passed byte preservation, early overflow, numbering and million-byte recovery" }.
+].
+
+;; --- the native clients ----------------------------------------------------------------------
+
+;; The heap-free client: IO.Lines and Bytes only, in a workspace of its own
+;; inside the first, holding the stdlib's sources and the two client files.
+heapFree workspace: Suite::Workspace -> Result[Suite::Workspace] [
+  free := try Suite::nest workspace: workspace relative: "free".
+  try Suite::addSources workspace: free from: (free stdlib) as: (Suite::stdlibName workspace: free).
+  package := Suite::suiteName workspace: free.
+  try Suite::copy workspace: free root: (free suite) relative: "free/Main.ob" to: (package append: "/src/Main.ob").
+  try Suite::copy workspace: free root: (free suite) relative: "src/Partitions.ob" to: (package append: "/src/Partitions.ob").
+  try Suite::copy workspace: free root: (free suite) relative: "gritpack.toml" to: (package append: "/gritpack.toml").
+  try Suite::initialise workspace: free.
+  graph := try Suite::capture workspace: free.
+  ;; The import closure of free/Main.ob, exactly.
+  names := ((Suite::resolvedNames graph: graph) sorted).
+  try Suite::require that: (names = #( "Bytes", "IO.Lines", "Main" ))
+    else: ("the heap-free client binds " append: (names join: ", ")).
+  report text: (("Heap-free client binds only ['" append: (names join: "', '")) append: "']").
+  ret Ok { v: free }.
+].
+
+native workspace: Suite::Workspace label: Text -> Result[i32] [
+  try Suite::buildAndRun workspace: workspace flags: (List empty: Text) out: "lines-test"
+    building: 10min running: 10min.
+  report text: (("Native " append: label) append: " assertions passed").
+  ret Ok { v: 0 }.
+].
+
+inside workspace: Suite::Workspace -> Result[Text] [
+  try Suite::addBoth workspace: workspace.
+  graph := try Suite::bindImports workspace: workspace requiring: #( "Bytes", "IO.Lines", "IO.Lines.Text",
+    "IO.Memory", "IO.Memory.Lines", "Scripted", "Text", "Text.Parse", "Text.UTF8", "Main" ).
+  try Suite::requireSources graph: graph files: #( "IO/Lines.ob", "IO/Lines/Text.ob", "IO/Memory/Lines.ob",
+    "Managed.ob", "Bounded.ob", "Interruptions.ob", "Partitions.ob", "Main.ob" ).
+  free := try heapFree workspace: workspace.
+  (workspace compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: "passed, without a compiler" } ].
+
+  ;; IO.Lines must stay independent of managed declarations, even unused ones.
+  modes := (List empty: List[Text]) push: (List empty: Text).
+  modes := modes push: #( "-O" ).
+  modes forEach: [ :mode |
+    flags := #( "--heap", "none" ).
+    mode forEach: [ :f | flags := flags push: f ].
+    try Suite::buildAndRun workspace: free flags: flags out: "lines-test" building: 10min running: 10min.
+    report text: ("Native heap-free IO.Lines client passed with --heap none "
+      append: ((mode isEmpty) ifTrue: [ "unoptimized" ] ifFalse: [ mode join: " " ])).
+  ].
+
+  try native workspace: workspace label: "memory, bounded and interrupted line reader".
+  ;; The same public client through the scripted provider.
+  package := Suite::suiteName workspace: workspace.
+  try Suite::edit workspace: workspace relative: (package append: "/src/Managed.ob")
+    from: "M := IO.Memory.Lines" with: "M := Scripted".
+  try native workspace: workspace label: "scripted stream replay".
+
+  ;; The real overflow branch, without 2^63 lines.
+  try Suite::edit workspace: workspace
+    relative: ((Suite::stdlibName workspace: workspace) append: "/src/IO/Lines.ob")
+    from: "MaxNumber = 9223372036854775807" with: "MaxNumber = 2".
+  try Suite::onlyMain workspace: workspace file: "Overflow.ob".
+  try native workspace: workspace label: "reduced line counter".
+  ret Ok { v: "passed" }.
+].
+
+;; --- entries ------------------------------------------------------------------------------
+
+export models stdlib: Path -> Result[Text] [
+  framing := try checkFraming nothing: 0.
+  report text: framing.
+  model := try checkModel nothing: 0.
+  report text: model.
+  ret Ok { v: "passed" }.
+].
+
+export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
+  try models stdlib: stdlib.
+  w := try Suite::open stdlib: stdlib suite: "lines" scratch: scratch gritpack: gritpack compiler: compiler.
+  ret Suite::close workspace: w outcome: (inside workspace: w).
+].

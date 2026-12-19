@@ -1,0 +1,17 @@
+MODULE Main;
+IMPORT M := IO.Memory.Lines, Text;
+
+(* Built only with a reduced private counter maximum in the temporary package. *)
+PROCEDURE main(): INTEGER;
+VAR r: M.Reader; value: STRING; i: INTEGER;
+BEGIN
+  M.Init(r, Text.Encode("a\nb\nc\n"));
+  ASSERT(M.NextText(r, value) & (value = "a"));
+  ASSERT(M.NextText(r, value) & (value = "b"));
+  FOR i := 1 TO 2 DO
+    ASSERT(~M.NextText(r, value) & (value = "b"));
+    ASSERT((M.Status(r) = M.NumberOverflow) & (M.Number(r) = 2) & (M.ErrorAt(r) = -1))
+  END;
+  RETURN 0
+END main;
+END Main.

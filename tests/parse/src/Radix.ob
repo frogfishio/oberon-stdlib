@@ -1,0 +1,72 @@
+MODULE Radix;
+(* Sweep every base. The value sequence is regenerated here with checked
+   arithmetic. Every spelling is folded into a digest that must equal the
+   oracle's digest of its own independent spellings. *)
+IMPORT P := Text.Parse, F := Text.Format, C := Check, O := Oracle;
+
+CONST Min = -9223372036854775807 - 1; Max = 9223372036854775807;
+      P1 = 2147483647; P2 = 1000000007;
+
+VAR h1, h2, count: INTEGER; out: ARRAY 80 OF BYTE;
+
+PROCEDURE Fold(unit: INTEGER);
+BEGIN
+  h1 := (h1 * 257 + unit + 1) MOD P1;
+  h2 := (h2 * 263 + unit + 1) MOD P2
+END Fold;
+
+PROCEDURE Visit(value, base: INTEGER);
+VAR i, n: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(out) - 1 DO out[i] := 255 END;
+  n := F.IntegerBaseBytes(out, value, base);
+  ASSERT((n > 0) & (n <= F.IntegerBaseMaxBytes));
+  FOR i := 0 TO n - 1 DO Fold(out[i]) END;
+  Fold(10); INC(count);
+
+  C.SetCanon(out, n); C.Ok(value, base);
+  C.SetText(out, n); C.Upper; C.Signed(base, P.Ok, -1, value);
+  C.SetText(out, n); C.Pad(40); C.Signed(base, P.Ok, -1, value);
+  IF value >= 0 THEN
+    C.SetText(out, n); C.Plus; C.Signed(base, P.Ok, -1, value)
+  END
+END Visit;
+
+PROCEDURE Sweep(base: INTEGER);
+VAR p, c, e1, e2: INTEGER;
+BEGIN
+  h1 := 0; h2 := 0; count := 0;
+  Visit(Min, base); Visit(Min + 1, base); Visit(-1, base); Visit(0, base);
+  Visit(1, base); Visit(Max - 1, base); Visit(Max, base);
+  p := 1;
+  WHILE p <= Max DIV base DO
+    p := p * base;
+    Visit(p - 1, base); Visit(-(p - 1), base);
+    Visit(p, base); Visit(-p, base);
+    Visit(p + 1, base); Visit(-(p + 1), base)
+  END;
+  O.Expect(base, c, e1, e2);
+  ASSERT(count = c); ASSERT(h1 = e1); ASSERT(h2 = e2)
+END Sweep;
+
+PROCEDURE Ranges(base: INTEGER);
+CONST Bad = P.InvalidRange;
+BEGIN
+  C.Field(-1, 0, base, Bad); C.Field(0, -1, base, Bad); C.Field(5, 0, base, Bad);
+  C.Field(3, 2, base, Bad); C.Field(1, Max, base, Bad); C.Field(Min, 0, base, Bad);
+  C.Field(Max, 1, base, Bad)
+END Ranges;
+
+PROCEDURE Run*;
+VAR base: INTEGER;
+BEGIN
+  ASSERT((F.IntegerMaxBytes = 20) & (F.IntegerBaseMaxBytes = 65));
+  ASSERT(P.InvalidBase = 5);
+  O.Run;
+  FOR base := 2 TO 36 DO Sweep(base) END;
+  Ranges(10); Ranges(1); Ranges(Min);
+  C.Field(0, 0, Min, P.InvalidBase); C.Field(0, 4, Max, P.InvalidBase);
+  C.Field(4, 0, 1, P.InvalidBase); C.Field(2, 2, 37, P.InvalidBase);
+  C.Base(Min); C.Base(-1); C.Base(0); C.Base(1); C.Base(37); C.Base(Max)
+END Run;
+END Radix.

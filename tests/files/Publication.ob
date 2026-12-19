@@ -1,0 +1,119 @@
+MODULE Main;
+IMPORT IO, F := IO.Files, C := IO.Console, R := IO.Relay, T := IO.Transfer;
+
+PROCEDURE Pause(label: STRING);
+VAR ack: ARRAY 1 OF BYTE; n: INTEGER;
+BEGIN
+  ASSERT(C.PrintLine(label) = IO.Ok);
+  ASSERT(C.ReadSome(ack,0,1,n) = IO.Ok); ASSERT((n = 1) & (ack[0] = 43))
+END Pause;
+
+PROCEDURE At(VAR file: F.File; expected: INTEGER);
+VAR pos, why: INTEGER;
+BEGIN
+  pos := -13; why := F.Reason(file);
+  IF expected < 0 THEN ASSERT(~F.Position(file,pos)); ASSERT(pos = -13)
+  ELSE ASSERT(F.Position(file,pos)); ASSERT(pos = expected) END;
+  ASSERT(F.Reason(file) = why)
+END At;
+
+PROCEDURE Publish;
+VAR reader, cursor, writer, alias: F.File; ticket, other: F.Replacement;
+    report: F.Report; buf: ARRAY 16387 OF BYTE; i, n: INTEGER;
+BEGIN
+  ASSERT(F.OpenRead(reader,"parent/out") = IO.Ok); cursor := reader;
+  ASSERT(F.ReadSome(reader,buf,0,1,n) = IO.Ok); ASSERT((n = 1) & (buf[0] = 111));
+  ASSERT(F.WriteSome(reader,buf,0,1,n) = IO.Failed);
+  ASSERT(F.Reason(cursor) = F.WrongMode); At(cursor,1);
+  ASSERT(F.BeginReplace(ticket,writer,"parent/out",report) = IO.Ok);
+  alias := writer; other := ticket; At(alias,0);
+  FOR i := 0 TO LEN(buf)-1 DO buf[i] := (i*17+9) MOD 256 END;
+  ASSERT(F.WriteSome(writer,buf,0,LEN(buf),n) = IO.Ok); ASSERT(n = 8192); At(alias,8192);
+  ASSERT(F.WriteSome(alias,buf,1,LEN(buf),n) = IO.InvalidRange); At(writer,8192);
+  Pause("offsets");
+  ASSERT(F.WriteSome(alias,buf,8192,8195,n) = IO.Ok); ASSERT(n = 8192); At(writer,16384);
+  ASSERT(F.WriteSome(writer,buf,16384,3,n) = IO.Ok); ASSERT(n = 3); At(alias,16387);
+  ASSERT(F.Close(alias) = IO.Ok); At(writer,-1); Pause("closed");
+  ASSERT(F.FinishReplace(other,report) = IO.Ok); ASSERT(report.publication = F.Published);
+  ASSERT(F.CancelReplace(ticket,report) = IO.Closed);
+  ASSERT(F.ReadSome(cursor,buf,0,9,n) = IO.Ok);
+  ASSERT((n = 2) & (buf[0] = 108) & (buf[1] = 100)); At(reader,3);
+  ASSERT(F.ReadSome(reader,buf,0,9,n) = IO.End); At(cursor,3);
+  ASSERT(F.Close(reader) = IO.Ok); At(cursor,-1);
+  ASSERT(F.OpenAppend(reader,"append") = IO.Ok); At(reader,-1);
+  ASSERT(F.WriteSome(reader,buf,0,2,n) = IO.Ok); At(reader,-1); At(cursor,-1);
+  ASSERT(F.Close(reader) = IO.Ok)
+END Publish;
+
+PROCEDURE Refusal(path: STRING; cancel: BOOLEAN);
+VAR ticket: F.Replacement; writer: F.File; report: F.Report;
+BEGIN
+  ASSERT(F.BeginReplace(ticket,writer,path,report) = IO.Ok);
+  Pause(path);
+  IF cancel THEN
+    ASSERT(F.CancelReplace(ticket,report) = IO.Failed); ASSERT(report.stage = F.Cleanup)
+  ELSE
+    ASSERT(F.FinishReplace(ticket,report) = IO.Failed); ASSERT(report.stage = F.Publish)
+  END;
+  ASSERT((report.reason # F.None) & (report.cleanupReason # F.None));
+  ASSERT((report.publication = F.NotPublished) & (report.closeReason = F.None));
+  ASSERT(F.FinishReplace(ticket,report) = IO.Closed); At(writer,-1)
+END Refusal;
+
+(* A regular-file copy client. Stop on any suspension. Close the input
+   before publishing. A failure to close also requires cancellation. *)
+PROCEDURE Copy(source, target: STRING; expected: INTEGER);
+VAR file, writer: F.File; ticket: F.Replacement; report: F.Report;
+    r: R.State; scratch: ARRAY 4093 OF BYTE;
+    status, direction, start, count, n, delta, total: INTEGER;
+BEGIN
+  status := F.OpenRead(file,source);
+  IF expected = -1 THEN
+    ASSERT((status = IO.Failed) & (F.Reason(file) = F.Missing))
+  ELSE
+    ASSERT(status = IO.Ok);
+    ASSERT(F.BeginReplace(ticket,writer,target,report) = IO.Ok);
+    ASSERT(R.Copy(r,LEN(scratch)) = IO.Ok);
+    WHILE (status = IO.Ok) & R.Active(r) DO
+      R.Resume(r,LEN(scratch),3);
+      WHILE R.Next(r,direction,start,count) DO
+        IF direction = T.Read THEN status := F.ReadSome(file,scratch,start,count,n)
+        ELSE status := F.WriteSome(writer,scratch,start,count,n) END;
+        R.Step(r,status,n)
+      END;
+      IF status = IO.Ok THEN
+        status := R.Finish(r,delta);
+        IF status = IO.Busy THEN status := IO.Ok END
+      ELSE status := R.Finish(r,delta) END;
+      INC(total,delta); At(writer,total)
+    END;
+    IF status = IO.Ok THEN At(file,total) END;
+    IF F.Close(file) # IO.Ok THEN status := IO.Failed END;
+    IF status # IO.Ok THEN
+      ASSERT(F.CancelReplace(ticket,report) = IO.Ok); ASSERT(FALSE)
+    END;
+    ASSERT(total = R.Done(r));
+    IF expected = -2 THEN Pause("install") END;
+    status := F.FinishReplace(ticket,report);
+    IF expected = -2 THEN
+      ASSERT((status = IO.Failed) & (report.stage = F.Publish));
+      ASSERT((report.publication = F.NotPublished) & (report.cleanupReason = F.None))
+    ELSE
+      ASSERT((total = expected) & (status = IO.Ok) & (report.publication = F.Published))
+    END
+  END
+END Copy;
+
+PROCEDURE main*(): INTEGER;
+VAR ticket: F.Replacement; writer: F.File; report: F.Report;
+BEGIN
+  Publish;
+  Refusal("swap/out",FALSE); Refusal("links/out",TRUE);
+  ASSERT(F.BeginReplace(ticket,writer,"denied/out",report) = IO.Failed);
+  ASSERT((report.stage = F.Open) & (report.reason = F.Denied) & (report.publication = F.NotPublished));
+  ASSERT(F.BeginReplace(ticket,writer,"parent",report) = IO.Failed);
+  ASSERT((report.stage = F.Open) & (report.reason = F.IsDirectory) & (report.publication = F.NotPublished));
+  Copy("absent","keep",-1); Copy("empty","zero",0);
+  Copy("source","target",1048589); Copy("empty","directory",-2)
+RETURN 0 END main;
+END Main.

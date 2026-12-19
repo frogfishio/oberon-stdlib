@@ -1,0 +1,140 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+MODULE Text.Parse;
+IMPORT Bytes;
+
+(* One digit rule and one overflow rule serve every signed reader. Decimal
+   is base 10 of the same code, so both report identical statuses. *)
+
+PROCEDURE ValidBase(base: INTEGER): BOOLEAN;
+BEGIN RETURN (base >= 2) & (base <= 36)
+END ValidBase;
+
+(* Value of an ASCII digit or letter in base, or -1. Any other code,
+   including NUL and every non-ASCII unit, is not a digit. *)
+PROCEDURE DigitValue(code, base: INTEGER): INTEGER;
+VAR d: INTEGER;
+BEGIN
+  IF (code >= 48) & (code <= 57) THEN d := code - 48
+  ELSIF (code >= 97) & (code <= 122) THEN d := code - 87
+  ELSIF (code >= 65) & (code <= 90) THEN d := code - 55
+  ELSE d := -1
+  END;
+  IF d >= base THEN d := -1 END;
+  RETURN d
+END DigitValue;
+
+(* The magnitude accumulates below zero so the minimum INTEGER fits. For the
+   bound b = MIN (negative) or -MAX (otherwise), cutoff is b / base rounded
+   toward zero and last = cutoff * base - b lies in 0 .. base - 1. A digit d
+   may follow acc exactly when acc > cutoff, or acc = cutoff and d <= last.
+   Neither the products nor the differences can leave the INTEGER range. *)
+PROCEDURE Limits(base: INTEGER; negative: BOOLEAN; VAR cutoff, last: INTEGER);
+CONST Max = 9223372036854775807;
+VAR bound: INTEGER;
+BEGIN
+  IF negative THEN bound := -Max - 1 ELSE bound := -Max END;
+  cutoff := bound DIV base;
+  IF bound MOD base # 0 THEN cutoff := cutoff + 1 END;
+  last := cutoff * base - bound
+END Limits;
+
+(* Fold one code into acc. Returns Ok, InvalidDigit or Overflow. *)
+PROCEDURE Step(code, base, cutoff, last: INTEGER; VAR acc: INTEGER): INTEGER;
+VAR digit, status: INTEGER;
+BEGIN
+  digit := DigitValue(code, base); status := Ok;
+  IF digit < 0 THEN status := InvalidDigit
+  ELSIF (acc < cutoff) OR ((acc = cutoff) & (digit > last)) THEN status := Overflow
+  ELSE acc := acc * base - digit
+  END;
+  RETURN status
+END Step;
+
+(* Read exactly the validated interval [start, limit) in a valid base.
+   Positions stay in src. *)
+PROCEDURE RadixSpan(src: ARRAY OF BYTE; start, limit, base: INTEGER;
+                    VAR value, errorAt: INTEGER): INTEGER;
+VAR i, status, acc, cutoff, last: INTEGER; negative: BOOLEAN;
+BEGIN
+  i := start; status := Ok; negative := FALSE;
+  IF i < limit THEN
+    negative := src[i] = 45;
+    IF negative OR (src[i] = 43) THEN INC(i) END
+  END;
+  IF i = limit THEN status := MissingDigits END;
+  Limits(base, negative, cutoff, last);
+  acc := 0;
+  WHILE (i < limit) & (status = Ok) DO
+    status := Step(src[i], base, cutoff, last, acc);
+    IF status = Ok THEN INC(i) END
+  END;
+  errorAt := i;
+  IF status = Ok THEN
+    IF negative THEN value := acc ELSE value := -acc END;
+    errorAt := -1
+  END;
+  RETURN status
+END RadixSpan;
+
+(* CHAR input ends at the first 0X or at LEN(src). *)
+PROCEDURE CharSpan(src: ARRAY OF CHAR; base: INTEGER; VAR value, errorAt: INTEGER): INTEGER;
+VAR i, first, status, acc, cutoff, last: INTEGER; negative: BOOLEAN;
+BEGIN
+  i := 0; negative := FALSE;
+  IF LEN(src) > 0 THEN
+    negative := src[0] = 2DX;
+    IF negative OR (src[0] = 2BX) THEN i := 1 END
+  END;
+  first := i; acc := 0; status := Ok;
+  Limits(base, negative, cutoff, last);
+  WHILE (i < LEN(src)) & (status = Ok) & (src[i] # 0X) DO
+    status := Step(ORD(src[i]), base, cutoff, last, acc);
+    IF status = Ok THEN INC(i) END
+  END;
+  IF (status = Ok) & (i = first) THEN status := MissingDigits END;
+  errorAt := i;
+  IF status = Ok THEN
+    IF negative THEN value := acc ELSE value := -acc END;
+    errorAt := -1
+  END;
+  RETURN status
+END CharSpan;
+
+(* Signed text in base 2 .. 36, up to the first 0X or the end of src.
+   Letters of either case are digits 10 .. 35. No prefix is recognized.
+   An invalid base gives InvalidBase with errorAt -1 before any input is read.
+   On failure value is unchanged. *)
+PROCEDURE IntegerBase*(src: ARRAY OF CHAR; base: INTEGER; VAR value, errorAt: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF ValidBase(base) THEN status := CharSpan(src, base, value, errorAt)
+  ELSE errorAt := -1; status := InvalidBase
+  END;
+  RETURN status
+END IntegerBase;
+
+(* Every byte of src is input, including zero. *)
+PROCEDURE IntegerBaseBytes*(src: ARRAY OF BYTE; base: INTEGER; VAR value, errorAt: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF ValidBase(base) THEN status := RadixSpan(src, 0, LEN(src), base, value, errorAt)
+  ELSE errorAt := -1; status := InvalidBase
+  END;
+  RETURN status
+END IntegerBaseBytes;
+
+(* InvalidRange wins over InvalidBase. Positions are indices in src. *)
+PROCEDURE IntegerBaseField*(src: ARRAY OF BYTE; part: Bytes.Range; base: INTEGER;
+                            VAR value, errorAt: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF ~Bytes.ValidRange(LEN(src), part.start, part.count) THEN
+    errorAt := -1; status := InvalidRange
+  ELSIF ~ValidBase(base) THEN errorAt := -1; status := InvalidBase
+  ELSE status := RadixSpan(src, part.start, part.start + part.count, base, value, errorAt)
+  END;
+  RETURN status
+END IntegerBaseField;
+END Text.Parse.

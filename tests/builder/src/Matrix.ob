@@ -1,0 +1,39 @@
+MODULE Main;
+IMPORT B := Text.Builder;
+
+(* Reference contributions and byte charges are independent of the builder. *)
+PROCEDURE Matrix;
+VAR b: B.Builder; limit, step, used, width: INTEGER; ok: BOOLEAN;
+    expected, before, piece: STRING;
+BEGIN
+  FOR limit := 0 TO 64 DO
+    ASSERT(B.Init(b, limit)); expected := ""; used := 0;
+    FOR step := 0 TO 15 DO
+      before := B.Snapshot(b);
+      CASE step OF
+        0: piece := ""; width := 0; ok := B.Append(b, "")
+      | 1: piece := "é"; width := 2; ok := B.AppendChar(b, 0E9X)
+      | 2: piece := "🙂\n"; width := 5; ok := B.AppendLine(b, "🙂")
+      | 3: piece := "-9223372036854775808"; width := 20; ok := B.AppendInt(b, Min)
+      | 4: piece := "false"; width := 5; ok := B.AppendBool(b, FALSE)
+      | 5: piece := "9223372036854775807"; width := 19; ok := B.AppendInt(b, Max)
+      | 6: piece := "a\0🙂"; width := 6; ok := B.Append(b, piece)
+      | 7: piece := "\n"; width := 1; ok := B.AppendLine(b, "")
+      | 8: piece := "x"; width := 1; ok := B.Append(b, piece)
+      | 9: piece := "true"; width := 4; ok := B.AppendBool(b, TRUE)
+      | 10: piece := "€"; width := 3; ok := B.Append(b, piece)
+      | 11: piece := "0"; width := 1; ok := B.AppendInt(b, 0)
+      | 12: piece := ""; width := 0; B.Reset(b); ok := TRUE
+      | 13: piece := "abcdef\n"; width := 7; ok := B.AppendLine(b, "abcdef")
+      | 14: piece := "a"; width := 1; ok := B.Append(b, piece)
+      | 15: piece := "\0"; width := 1; ok := B.AppendChar(b, 0X)
+      END;
+      ASSERT(before = expected);
+      IF step = 12 THEN expected := ""; used := 0 END;
+      ASSERT(ok = (width <= limit - used));
+      IF ok THEN expected := expected + piece; used := used + width END;
+      Check(b, expected, used, limit - used)
+    END
+  END
+END Matrix;
+END Main.

@@ -1,0 +1,120 @@
+;; Fixture rows in Oberon test sources.
+;;
+;; A suite's client calls one procedure per fixture, each on its own line and
+;; marked with a key:
+;;
+;;   (* F02 *) From("abcab", "ab", 0, 0);
+;;
+;; The suite reads those lines and works out each answer itself, so the client
+;; and the model have to agree without sharing code. This module only reads the
+;; rows. What an answer should be is the suite's business.
+module Oberon::Fixtures.
+
+export struct Row { key: Text, args: List[Text] }.
+
+problem why: Text -> Err [
+  ret Err { kind: #CheckFailed, message: why }.
+].
+
+;; --- literals ------------------------------------------------------------------
+
+;; The text of a cooked literal's body (Oberon-07z DEFINITION 5.1).
+export decode body: Text -> Result[Text] [
+  ("(?:\\(?:u\{[0-9A-Fa-f]{1,6}\}|[nrt0\\\x22'])|[^\\])*"#regex matches: body)
+    ifFalse: [ ret Fail { err: (problem why: ("unknown escape in " append: body)) } ].
+  out := "".
+  ("\\u\{([0-9A-Fa-f]{1,6})\}|\\(.)|([^\\])"#regex findAll: body) forEach: [ :m |
+    groups := (m groups).
+    present := (m present).
+    (present at: 1) ifTrue: [
+      wide := try Int parse: (groups at: 1) radix: 16.
+      code := try wide tryAs: i32.
+      scalar := try Text fromCodePoint: code.
+      out := out append: scalar.
+    ].
+    (present at: 2) ifTrue: [ out := out append: (simple escape: (groups at: 2)) ].
+    (present at: 3) ifTrue: [ out := out append: (groups at: 3) ].
+  ].
+  ret Ok { v: out }.
+].
+
+simple escape: Text -> Text [
+  (escape = "n") ifTrue: [ ret "\n" ].
+  (escape = "r") ifTrue: [ ret "\r" ].
+  (escape = "t") ifTrue: [ ret "\t" ].
+  (escape = "0") ifTrue: [ ret "\0" ].
+  ret escape.
+].
+
+;; --- rows ----------------------------------------------------------------------
+
+;; One argument's pattern. `text` is a quoted literal, `int` a whole number,
+;; `bool` TRUE or FALSE.
+argument kind: Text -> Result[Text] [
+  (kind = "text") ifTrue: [ ret Ok { v: "\\x22((?:[^\\x22\\\\]|\\\\.)*)\\x22" } ].
+  (kind = "int") ifTrue: [ ret Ok { v: "(-?\\d+)" } ].
+  (kind = "bool") ifTrue: [ ret Ok { v: "(TRUE|FALSE)" } ].
+  ret Fail { err: (problem why: ("no such argument kind: " append: kind)) }.
+].
+
+;; Every `(* K00 *) Name(...);` line, its arguments read as `kinds` says, in
+;; order; a literal arrives decoded. There must be `count` of them: a row that
+;; is renamed or lost fails the suite, as does one that doesn't parse.
+export rows source: Text name: Text kinds: List[Text] count: i32 -> Result[List[Row]] [
+  patterns := List empty: Text.
+  kinds forEach: [ :kind |
+    pattern := try argument kind: kind.
+    patterns := patterns push: pattern.
+  ].
+  shape := try Regex parse: (("^" append: (patterns join: ", ")) append: "$").
+  found := List empty: Row.
+  (source lines) forEach: [ :line |
+    ("^\s*\(\* ([A-Z]\d\d) \*\) ([A-Za-z]+)\((.*)\);?$"#regex find: line) ifSome: [ :m |
+      (((m groups) at: 2) = name) ifTrue: [
+        args := try arguments line: ((m groups) at: 3) shape: shape kinds: kinds.
+        found := found push: Row { key: ((m groups) at: 1), args: args }.
+      ].
+    ] ifNone: [ ].
+  ].
+  ((found count) = count) ifFalse: [
+    ret Fail { err: (problem why: ((((("expected " append: (Text from: count)) append: " ") append: name)
+      append: " rows, found ") append: (Text from: (found count)))) }.
+  ].
+  ret Ok { v: found }.
+].
+
+arguments line: Text shape: Regex kinds: List[Text] -> Result[List[Text]] [
+  groups := List empty: Text.
+  (shape find: line)
+    ifSome: [ :m | groups := (m groups) ]
+    ifNone: [ ret Fail { err: (problem why: ("row does not parse: " append: line)) } ].
+  args := List empty: Text.
+  i := 0.
+  [ i < (kinds count) ] whileTrue: [
+    raw := groups at: i + 1.
+    ((kinds at: i) = "text")
+      ifTrue: [
+        decoded := try decode body: raw.
+        args := args push: decoded.
+      ]
+      ifFalse: [ args := args push: raw ].
+    i := i + 1.
+  ].
+  ret Ok { v: args }.
+].
+
+;; --- answers -------------------------------------------------------------------
+
+;; The model's answer for a row must be the one the client expects.
+export agree row: Row model: Text at: i32 -> Result[i32] [
+  want := (row args) at: at.
+  (model = want) ifFalse: [
+    ret Fail { err: (problem why: ((((row key) append: ": the model gives `") append: model)
+      append: (("`, the client expects `" append: want) append: "`"))) }.
+  ].
+  ret Ok { v: 0 }.
+].
+
+export boolean value: bool -> Text [
+  ret value ifTrue: [ "TRUE" ] ifFalse: [ "FALSE" ].
+].

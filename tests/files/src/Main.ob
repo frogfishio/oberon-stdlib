@@ -1,0 +1,143 @@
+MODULE Main;
+IMPORT IO, Replay, F := IO.Files, L := IO.Files.Lines, Text;
+
+EXTERN "C" PROCEDURE Config(limit, readError, closeError: INTEGER) ["fixture_config"];
+EXTERN "C" PROCEDURE Calls(kind: INTEGER): INTEGER ["fixture_count"];
+
+PROCEDURE Files;
+VAR f, g, alias: F.File; data: ARRAY 4 OF BYTE; n, reads, closes: INTEGER;
+BEGIN
+  reads := Calls(1); closes := Calls(2);
+  ASSERT(F.Close(f) = IO.Closed);
+  ASSERT(F.ReadSome(f, data, -1, 0, n) = IO.InvalidRange); ASSERT(n = 0);
+  ASSERT(F.ReadSome(f, data, 4, 0, n) = IO.Ok); ASSERT(n = 0);
+  ASSERT(F.ReadSome(f, data, 0, 1, n) = IO.Closed); ASSERT(n = 0);
+  ASSERT((Calls(1) = reads) & (Calls(2) = closes));
+  ASSERT((F.OpenRead(f, "") = IO.Failed) & (F.Reason(f) = F.InvalidPath));
+  ASSERT((F.OpenRead(f, "abc\0other") = IO.Failed) & (F.Reason(f) = F.InvalidPath));
+  ASSERT((F.OpenRead(f, ".") = IO.Failed) & (F.Reason(f) = F.IsDirectory));
+  ASSERT((F.OpenRead(f, "pipe") = IO.Failed) & (F.Reason(f) = F.Unsupported));
+  ASSERT(F.OpenRead(f, "abc") = IO.Ok); alias := f;
+  ASSERT((F.OpenRead(alias, "other") = IO.Failed) & (F.Reason(f) = F.Busy));
+  ASSERT(F.OpenRead(g, "abc") = IO.Ok);
+  data[0] := 99; data[2] := 99;
+  ASSERT(F.ReadSome(f, data, 1, 1, n) = IO.Ok);
+  ASSERT((n = 1) & (data[0] = 99) & (data[1] = 97) & (data[2] = 99));
+  ASSERT(F.ReadSome(alias, data, 0, 1, n) = IO.Ok); ASSERT(data[0] = 98);
+  ASSERT(F.ReadSome(g, data, 0, 1, n) = IO.Ok); ASSERT(data[0] = 97);
+  ASSERT(F.Close(f) = IO.Ok); ASSERT(F.OpenRead(f, "other") = IO.Ok);
+  ASSERT(F.ReadSome(alias, data, 0, 1, n) = IO.Closed);
+  ASSERT(F.Close(alias) = IO.Closed);
+  ASSERT(F.ReadSome(f, data, 0, 4, n) = IO.Ok); ASSERT((n = 1) & (data[0] = 122));
+  ASSERT(F.ReadSome(f, data, 0, 4, n) = IO.End); reads := Calls(1);
+  ASSERT(F.ReadSome(f, data, 0, 4, n) = IO.End); ASSERT(Calls(1) = reads);
+  ASSERT(F.Close(g) = IO.Ok); ASSERT(F.Close(f) = IO.Ok)
+END Files;
+
+PROCEDURE Whole;
+VAR data, saved: BYTES; report: F.Report; status, i: INTEGER;
+BEGIN
+  saved := Text.Encode("keep"); data := saved;
+  ASSERT(F.ReadAll("missing", -1, data, report) = IO.Failed);
+  ASSERT((report.stage = F.Validate) & (report.reason = F.InvalidLimit) & (data = saved));
+  ASSERT(F.ReadAll("missing", 3, data, report) = IO.Failed);
+  ASSERT((report.stage = F.Open) & (report.reason = F.Missing) & (data = saved));
+  ASSERT(F.ReadAll("other", 0, data, report) = IO.Failed);
+  ASSERT((report.reason = F.TooLarge) & (report.stage = F.Read) & (data = saved));
+  ASSERT(F.ReadAll("empty", 0, data, report) = IO.Ok); ASSERT(LEN(data) = 0);
+  FOR i := 1 TO 3 DO
+    Config(i, 0, 0);
+    ASSERT(F.ReadAll("binary", 4, data, report) = IO.Ok);
+    ASSERT((LEN(data) = 4) & (data[0] = 0) & (data[1] = 255) & (data[2] = 13) & (data[3] = 10))
+  END;
+  Config(0, 0, 0);
+  ASSERT(F.ReadAll("exact", 1025, data, report) = IO.Ok);
+  ASSERT((LEN(data) = 1025) & (data[512] = 98) & (data[1024] = 99));
+  saved := data; i := Calls(1);
+  ASSERT(F.ReadAll("huge", 4, data, report) = IO.Failed);
+  ASSERT((report.reason = F.TooLarge) & (data = saved) & (Calls(1) = i + 2));
+  Config(0, 0, 1); status := F.ReadAll("abc", 3, data, report);
+  ASSERT((status = IO.Failed) & (report.stage = F.Closing) & (report.closeReason = F.Other));
+  ASSERT(data = saved);
+  Config(0, 1, 1); status := F.ReadAll("abc", 3, data, report);
+  ASSERT((status = IO.Failed) & (report.stage = F.Read) & (report.reason = F.Denied));
+  ASSERT((report.closeReason = F.Other) & (data = saved));
+  Config(0, 0, 0);
+  ASSERT(F.ReadAll("abc", 9223372036854775807, data, report) = IO.Ok);
+  ASSERT((data = Text.Encode("abc")) & (report.stage = F.None) & (report.reason = F.None));
+  ASSERT((report.closeReason = F.None) & (report.cleanupReason = F.None));
+  ASSERT(report.publication = F.NotApplicable)
+END Whole;
+
+PROCEDURE Event(VAR r: L.Reader; VAR text: STRING; status, number, at: INTEGER; expected: STRING);
+VAR old: STRING; ok: BOOLEAN;
+BEGIN
+  old := text; ok := L.NextText(r, text);
+  ASSERT((ok = (status = L.Ready)) & (L.Status(r) = status));
+  ASSERT((L.Number(r) = number) & (L.ErrorAt(r) = at));
+  IF ok THEN ASSERT(text = expected) ELSE ASSERT(text = old) END
+END Event;
+
+PROCEDURE Document(path: STRING; fixture: INTEGER);
+VAR r: L.Reader;
+BEGIN
+  ASSERT(L.Open(r, path) = IO.Ok);
+  Replay.Check(r, fixture);
+  ASSERT(L.ReadStatus(r) = IO.End);
+  ASSERT(L.Close(r) = IO.Ok)
+END Document;
+
+PROCEDURE Documents(size: INTEGER);
+BEGIN
+  Config(size, 0, 0);
+  Document("café config", 2); Document("limits", 12); Document("invalid", 15)
+END Documents;
+
+PROCEDURE Lifecycle;
+VAR r, alias: L.Reader; line, saved: STRING; closes, reads: INTEGER;
+BEGIN
+  Config(0, 0, 0); line := "keep"; closes := Calls(2);
+  ASSERT((L.Open(r, "missing") = IO.Failed) & (L.FileReason(r) = F.Missing));
+  ASSERT((L.Status(r) = L.Inactive) & (Calls(2) = closes));
+  ASSERT(L.Open(r, "empty") = IO.Ok);
+  Event(r, line, L.End, 0, -1, ""); ASSERT(L.Close(r) = IO.Ok);
+  ASSERT(Calls(2) = closes + 1);
+  ASSERT(L.Open(r, "three") = IO.Ok); Event(r, line, L.Ready, 1, -1, "a");
+  saved := line; alias := r; reads := Calls(1);
+  ASSERT((L.Open(alias, "other") = IO.Failed) & (L.FileReason(r) = F.Busy));
+  Event(alias, line, L.Ready, 2, -1, "b"); ASSERT(L.Number(r) = 2);
+  ASSERT(Calls(1) = reads); ASSERT(L.Close(alias) = IO.Ok);
+  ASSERT(L.Open(alias, "other") = IO.Ok);
+  Event(r, line, L.Inactive, 0, -1, ""); ASSERT(L.Close(r) = IO.Closed);
+  Event(alias, line, L.Ready, 1, -1, "z"); ASSERT(L.Close(alias) = IO.Ok);
+  ASSERT(saved = "a");
+  ASSERT(L.Open(r, "three") = IO.Ok); alias := r;
+  Event(r, line, L.Ready, 1, -1, "a"); Event(alias, line, L.Ready, 2, -1, "b");
+  Event(r, line, L.Ready, 3, -1, "c"); Event(alias, line, L.End, 3, -1, "");
+  ASSERT(L.Close(alias) = IO.Ok);
+  ASSERT(L.Open(r, "three") = IO.Ok); alias := r;
+  Config(1, 0, 0); Event(r, line, L.Ready, 1, -1, "a");
+  Config(0, 1, 1); Event(r, line, L.ReadError, 1, -1, "");
+  ASSERT((L.ReadStatus(alias) = IO.Failed) & (L.FileReason(alias) = F.Denied));
+  reads := Calls(1); Event(alias, line, L.ReadError, 1, -1, ""); ASSERT(Calls(1) = reads);
+  ASSERT((L.Close(r) = IO.Failed) & (L.FileReason(r) = F.Other));
+  ASSERT((L.Close(alias) = IO.Closed) & (L.Status(r) = L.Inactive));
+  Config(0, 0, 0);
+  ASSERT(L.Open(r, "split") = IO.Ok);
+  ASSERT(L.NextText(r, line) & (LEN(line) = 511));
+  Event(r, line, L.Ready, 2, -1, "y"); ASSERT(L.Close(r) = IO.Ok);
+  Document("huge", 18)
+END Lifecycle;
+
+PROCEDURE main*(): INTEGER;
+VAR log: STRING; report: F.Report;
+BEGIN
+  Files; Whole; Documents(1); Documents(3); Documents(512); Lifecycle;
+  WriteCases;
+  TextFiles; TextFailures;
+  Sizes(log); StaleFiles; StaleLines; Positions; Staged; Busy; FaultCases(log);
+  ASSERT(F.WriteText("observations", log, report) = IO.Ok);
+  ASSERT(Calls(0) = Calls(2));
+  RETURN 0
+END main;
+END Main.

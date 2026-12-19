@@ -1,0 +1,10 @@
+[package]
+name = "@oberon/test-parse-unsigned"
+version = "0.1.0"
+dialect = "oberon/07z"
+encoding = "source/utf8"
+description = "Heap-free UINT64 field parsing and bounded byte formatting in every base."
+files = ["src/**"]
+
+[dependencies]
+"@oberon/stdlib" = "=1.0.0-rc.3"

@@ -1,0 +1,138 @@
+MODULE Net.IP;
+
+PROCEDURE Find(s: STRING; first, limit: INTEGER; ch: CHAR): INTEGER;
+BEGIN
+  WHILE (first < limit) & (s[first] # ch) DO INC(first) END;
+  RETURN first
+END Find;
+
+(* No signs, padding or whitespace. The digit cap bounds arithmetic. *)
+PROCEDURE Decimal(s: STRING; first, limit, max: INTEGER; VAR value: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN; n, d: INTEGER;
+BEGIN
+  ok := (first < limit) & (limit - first <= 5)
+        & ((limit - first = 1) OR (s[first] # "0"));
+  n := 0;
+  WHILE ok & (first < limit) DO
+    d := ORD(s[first]) - 48; ok := (d >= 0) & (d <= 9);
+    IF ok THEN n := n * 10 + d END;
+    INC(first)
+  END;
+  ok := ok & (n <= max);
+  IF ok THEN value := n END;
+  RETURN ok
+END Decimal;
+
+PROCEDURE Dotted(s: STRING; first, limit, offset: INTEGER; VAR a: Address): BOOLEAN;
+VAR ok: BOOLEAN; i, stop, n: INTEGER;
+BEGIN
+  ok := TRUE; i := 0;
+  WHILE ok & (i < 4) DO
+    stop := Find(s, first, limit, ".");
+    ok := ((stop = limit) = (i = 3)) & Decimal(s, first, stop, 255, n);
+    IF ok THEN a.octets[offset + i] := n END;
+    first := stop + 1; INC(i)
+  END;
+  RETURN ok
+END Dotted;
+
+PROCEDURE HexGroup(s: STRING; first, limit, offset: INTEGER; VAR a: Address): BOOLEAN;
+VAR n, d: INTEGER; ok: BOOLEAN;
+BEGIN
+  ok := (first < limit) & (limit - first <= 4); n := 0;
+  WHILE ok & (first < limit) DO
+    d := ORD(s[first]);
+    IF (d >= 48) & (d <= 57) THEN d := d - 48
+    ELSIF (d >= 65) & (d <= 70) THEN d := d - 55
+    ELSIF (d >= 97) & (d <= 102) THEN d := d - 87
+    ELSE ok := FALSE
+    END;
+    IF ok THEN n := n * 16 + d END;
+    INC(first)
+  END;
+  IF ok THEN a.octets[offset] := n DIV 256; a.octets[offset + 1] := n MOD 256 END;
+  RETURN ok
+END HexGroup;
+
+(* Pack groups from the left, then move the suffix once to expand ::. *)
+PROCEDURE Six(s: STRING; pos, limit: INTEGER; VAR a: Address): BOOLEAN;
+VAR ok: BOOLEAN; used, gap, stop, i: INTEGER;
+BEGIN
+  used := 0; gap := -1; ok := TRUE;
+  IF s[pos] = ":" THEN
+    ok := (pos + 1 < limit) & (s[pos + 1] = ":");
+    gap := 0; INC(pos, 2)
+  END;
+  WHILE ok & (pos < limit) DO
+    stop := Find(s, pos, limit, ":");
+    IF (stop = limit) & (Find(s, pos, limit, ".") < limit) THEN
+      ok := (used <= 12) & Dotted(s, pos, limit, used, a);
+      INC(used, 4)
+    ELSE
+      ok := (used <= 14) & HexGroup(s, pos, stop, used, a);
+      INC(used, 2)
+    END;
+    pos := stop;
+    IF ok & (pos < limit) THEN
+      INC(pos); ok := pos < limit;
+      IF ok & (s[pos] = ":") THEN
+        ok := gap < 0; gap := used; INC(pos)
+      END
+    END
+  END;
+  IF ok & (gap >= 0) & (used < 16) THEN
+    i := 16;
+    WHILE used > gap DO DEC(i); DEC(used); a.octets[i] := a.octets[used] END;
+    WHILE i > gap DO DEC(i); a.octets[i] := 0 END
+  ELSE ok := ok & (gap < 0) & (used = 16)
+  END;
+  RETURN ok
+END Six;
+
+PROCEDURE ReadAddress(s: STRING; first, limit: INTEGER; VAR result: Address): BOOLEAN;
+VAR a: Address; ok: BOOLEAN;
+BEGIN
+  ok := (first < limit) & (limit - first <= 45);
+  IF ok THEN
+    a.v6 := Find(s, first, limit, ":") < limit;
+    IF a.v6 THEN ok := Six(s, first, limit, a)
+    ELSE ok := Dotted(s, first, limit, 0, a)
+    END;
+    IF ok THEN result := a END
+  END;
+  RETURN ok
+END ReadAddress;
+
+PROCEDURE Parse*(s: STRING; VAR result: Address): BOOLEAN;
+BEGIN RETURN ReadAddress(s, 0, LEN(s), result) END Parse;
+
+PROCEDURE ParseEndpoint*(s: STRING; VAR result: Endpoint): BOOLEAN;
+VAR a: Address; ok: BOOLEAN; sep, port, n: INTEGER;
+BEGIN
+  n := LEN(s); ok := (n > 0) & (n <= 53);
+  IF ok THEN
+    IF s[0] = "[" THEN
+      sep := Find(s, 1, n, "]") + 1;
+      ok := (sep < n) & (s[sep] = ":") & ReadAddress(s, 1, sep - 1, a) & a.v6
+    ELSE
+      sep := Find(s, 0, n, ":");
+      ok := (sep < n) & ReadAddress(s, 0, sep, a) & ~a.v6
+    END;
+    ok := ok & Decimal(s, sep + 1, n, 65535, port) & MakeEndpoint(a, port, result)
+  END;
+  RETURN ok
+END ParseEndpoint;
+
+PROCEDURE ParsePrefix*(s: STRING; VAR result: Prefix): BOOLEAN;
+VAR a: Address; n, sep, length: INTEGER; ok: BOOLEAN;
+BEGIN
+  n := LEN(s); ok := n <= 49;
+  IF ok THEN
+    sep := Find(s, 0, n, "/");
+    ok := (sep < n) & ReadAddress(s, 0, sep, a)
+          & Decimal(s, sep + 1, n, 128, length) & PrefixOf(a, length, result)
+  END;
+  RETURN ok
+END ParsePrefix;
+
+END Net.IP.

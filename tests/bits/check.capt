@@ -1,0 +1,72 @@
+;; Resolve Bits and run the native public client with the given compiler.
+;;
+;; The former tests/bits/check.py had five native profiles and one refusal,
+;; all ported:
+;;
+;;   1. src/Main.ob with --heap-stats: 4096 position/count combinations and
+;;      4761 mask pairs
+;;   2. BitsVectors::mixedClient with --heap-stats: 256 mixed words
+;;   3. BitsVectors::unsignedClient with --heap none: 356 unsigned pairs
+;;   4. BitsVectors::unsignedClient with --heap none -O
+;;   5. WrongType.ob refused: "expected UINT64 expression, found INTEGER",
+;;      exit 1
+;;
+;; Profiles 2 to 4 are generated clients (tests/bits/vectors/vectors.capt,
+;; the former vectors.py) whose expectations are Std::Words calculations
+;; (DR-0046 §2) over Std::Samples words (DR-0046 §4). check.py drew them from
+;; random.Random(42) and random.Random(64); the same seeds give the samples
+;; here, the same kind and number (DR-0046 decision 2), and each is reported.
+;; The suite has no fixture models.
+;;
+;;   native stdlib: P scratch: S gritpack: G [compiler: C]
+;;                        every import bound, and, given C, profiles 1 to 5
+module Oberon::BitsCheck.
+
+use Oberon::BitsVectors.
+use Oberon::Suite.
+
+;; check.py's seeds: random.Random(42) for the mixed words, Random(64) for
+;; the unsigned pairs.
+mixedSeed x: i32 -> i64 [ ret 42 as: i64. ].
+unsignedSeed x: i32 -> i64 [ ret 64 as: i64. ].
+
+client workspace: Suite::Workspace -> Text [ ret (Suite::suiteName workspace: workspace) append: "/src/Main.ob". ].
+
+inside workspace: Suite::Workspace -> Result[Text] [
+  try Suite::addBoth workspace: workspace.
+  ;; Bits.U64 imports SYSTEM, which the compiler supplies.
+  try Suite::bindImports workspace: workspace requiring: #( "Main", "Bits" ).
+  (workspace compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: "passed, without a compiler" } ].
+  try Suite::buildAndRun workspace: workspace flags: #( "--heap-stats" ) out: "bits-test"
+    building: 10min running: 30s.
+  report text: "Bits passed 4096 position/count combinations and 4761 mask pairs".
+
+  mixed := try BitsVectors::mixedClient seed: (mixedSeed x: 0).
+  try Suite::write workspace: workspace relative: (client workspace: workspace) content: (mixed source).
+  try Suite::buildAndRun workspace: workspace flags: #( "--heap-stats" ) out: "bits-test"
+    building: 10min running: 30s.
+  report text: ((("Bits passed " append: (Text from: (mixed vectors))) append: " independent mixed-word vectors (sample seed ")
+    append: ((Text from: (mixedSeed x: 0)) append: ")")).
+
+  unsigned := try BitsVectors::unsignedClient seed: (unsignedSeed x: 0).
+  try Suite::write workspace: workspace relative: (client workspace: workspace) content: (unsigned source).
+  modes := ((List empty: List[Text]) push: #( "--heap", "none" )) push: #( "--heap", "none", "-O" ).
+  modes forEach: [ :mode |
+    try Suite::buildAndRun workspace: workspace flags: mode out: "bits-test" building: 150s running: 30s.
+    report text: ((((("Bits.U64 passed " append: (Text from: (unsigned pairs))) append: " independent unsigned pairs ")
+      append: (mode join: " ")) append: " (sample seed ") append: ((Text from: (unsignedSeed x: 0)) append: ")")).
+  ].
+
+  try Suite::copy workspace: workspace root: (workspace suite) relative: "WrongType.ob"
+    to: (client workspace: workspace).
+  try Suite::refuse workspace: workspace diagnostics: #( "expected UINT64 expression, found INTEGER" ).
+  report text: "Bits.U64 rejects implicit INTEGER operands".
+  ret Ok { v: "passed" }.
+].
+
+;; --- entries ------------------------------------------------------------------------------
+
+export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
+  w := try Suite::open stdlib: stdlib suite: "bits" scratch: scratch gritpack: gritpack compiler: compiler.
+  ret Suite::close workspace: w outcome: (inside workspace: w).
+].

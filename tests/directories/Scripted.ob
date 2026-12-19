@@ -1,0 +1,102 @@
+MODULE Main;
+IMPORT IO, D := IO.Directories, H := Host.Directories;
+
+PROCEDURE Event(VAR c: D.Cursor; VAR e: D.Entry; path: STRING; depth: INTEGER);
+BEGIN
+  ASSERT(D.Next(c,e)); ASSERT((e.relative = path) & (e.depth = depth))
+END Event;
+
+PROCEDURE ToLeaf(VAR c: D.Cursor; VAR e: D.Entry);
+VAR l: D.Limits;
+BEGIN
+  Limits(l,8,100,256); ASSERT(D.Walk(c,"tree",l) = IO.Ok);
+  Event(c,e,"src",1);
+  ASSERT((D.Walk(c,"missing",l) = IO.Failed) & (D.Reason(c) = D.Busy));
+  ASSERT((D.Status(c) = IO.Failed) & (H.Opens() = 1));
+  Event(c,e,"src/a.ob",2); Event(c,e,"src/lib",2); Event(c,e,"src/lib/b.ob",3)
+END ToLeaf;
+
+PROCEDURE Ordered;
+VAR c, alias: D.Cursor; e: D.Entry; l: D.Limits; n: INTEGER;
+BEGIN
+  H.Configure(0); ASSERT(D.Open(c,"tree") = IO.Ok);
+  Event(c,e,"src",1); Event(c,e,"build",1); Event(c,e,"README",1);
+  Event(c,e,".env",1); Event(c,e,"broken",1); Stop(c,e,IO.End,D.None);
+  ASSERT((H.Steps() = 8) & (H.Opens() = 1)); ASSERT(D.Close(c) = IO.Ok);
+  H.Configure(0); ToLeaf(c,e); Event(c,e,"src/back",2); Event(c,e,"build",1);
+  Event(c,e,"build/generated.ob",2); Event(c,e,"README",1); Event(c,e,".env",1);
+  Event(c,e,"broken",1); Stop(c,e,IO.End,D.None);
+  ASSERT((H.Peak() = 3) & (H.Live() = 1)); ASSERT(D.Close(c) = IO.Ok);
+  H.Configure(0); Limits(l,8,100,256);
+  ASSERT(D.Walk(c,"tree",l) = IO.Ok); Event(c,e,"src",1); alias := c;
+  D.SkipChildren(alias); D.SkipChildren(c); Event(c,e,"build",1);
+  Event(c,e,"build/generated.ob",2); Event(c,e,"README",1); D.SkipChildren(c);
+  Event(c,e,".env",1); Event(c,e,"broken",1); Stop(c,e,IO.End,D.None);
+  ASSERT(H.Opens() = 2); ASSERT(D.Close(alias) = IO.Ok); ASSERT(D.Close(c) = IO.Closed);
+  H.Configure(0); ASSERT(D.Walk(c,"tree",l) = IO.Ok); Event(c,e,"src",1);
+  ASSERT(D.Close(c) = IO.Ok); ASSERT((H.Opens() = 1) & (H.Closes() = 1));
+  H.Configure(0); l.maxEntries := 9; ASSERT(D.Walk(c,"tree",l) = IO.Ok);
+  n := 0; WHILE D.Next(c,e) DO INC(n) END;
+  ASSERT((n = 9) & (e.name = ".env") & (D.Reason(c) = D.EntryLimit));
+  n := H.Steps(); ASSERT(D.Open(c,"tree") = IO.Failed); Stop(c,e,IO.Failed,D.EntryLimit);
+  ASSERT(H.Steps() = n); ASSERT(D.Close(c) = IO.Ok)
+END Ordered;
+
+PROCEDURE Failures;
+VAR c: D.Cursor; e: D.Entry; info: D.Info; l: D.Limits; i, why, n: INTEGER; present: BOOLEAN;
+BEGIN
+  H.Configure(0); info.kind := 123; info.size := 77; info.hasSize := TRUE;
+  ASSERT((D.Create("denied",why) = IO.Failed) & (why = D.Denied));
+  ASSERT((D.Ensure("gone",why) = IO.Failed) & (why = D.Missing) & (H.Inspected() = 1));
+  ASSERT((D.Inspect("large",info,why) = IO.Failed) & (why = D.TooLarge));
+  ASSERT((D.Inspect("denied",info,why) = IO.Failed) & (why = D.Denied));
+  ASSERT((info.kind = 123) & (info.size = 77) & info.hasSize);
+  present := TRUE;
+  ASSERT((D.CheckExists("denied",present,why) = IO.Failed) & present & (why = D.Denied));
+  FOR i := 1 TO 3 DO
+    H.Configure(i); Limits(l,8,100,256);
+    IF i = 1 THEN why := D.Missing ELSIF i = 2 THEN why := D.Denied ELSE why := D.Unsupported END;
+    Count("tree",l,FALSE,1,why)
+  END;
+  FOR i := 5 TO 7 DO
+    H.Configure(i); Limits(l,8,100,256);
+    IF i = 7 THEN why := D.Denied ELSE why := D.HostError END;
+    Count("tree",l,FALSE,0,why)
+  END;
+  H.Configure(8); ToLeaf(c,e);
+  ASSERT((D.Close(c) = IO.Failed) & (D.Reason(c) = D.Denied));
+  ASSERT((D.Close(c) = IO.Closed) & (H.Order() = 321) & (H.Closes() = 3));
+  H.Configure(9); ToLeaf(c,e); Stop(c,e,IO.Failed,D.HostError);
+  ASSERT((H.Live() = 2) & (D.Close(c) = IO.Ok) & (H.Order() = 321));
+  H.Configure(4); ASSERT(D.Open(c,"tree") = IO.Ok); Stop(c,e,IO.Failed,D.Denied);
+  n := H.Steps(); ASSERT((D.Status(c) = IO.Failed) & (H.Steps() = n) & (n = 3));
+  ASSERT((D.Close(c) = IO.Failed) & (D.Reason(c) = D.HostError))
+END Failures;
+
+PROCEDURE Probes;
+VAR l: D.Limits; c: D.Cursor; e: D.Entry;
+BEGIN
+  H.Configure(0); Limits(l,0,10,256);
+  ASSERT((D.Walk(c,"tree",l) = IO.Failed) & (D.Reason(c) = D.InvalidLimit));
+  ASSERT(H.Opens() = 0);
+  H.Configure(7); Limits(l,1,10,0); Count("tree",l,FALSE,0,D.PathLimit);
+  ASSERT(H.Inspected() = 0);
+  H.Configure(0); Limits(l,8,1,256); Count("one",l,FALSE,1,D.None); ASSERT(H.Opens() = 2);
+  H.Configure(2); Limits(l,8,1,256); Count("one",l,FALSE,1,D.Denied);
+  Limits(l,8,1,256); ASSERT(D.Walk(c,"one",l) = IO.Ok); Event(c,e,"child",1);
+  D.SkipChildren(c); Stop(c,e,IO.End,D.None); ASSERT(D.Close(c) = IO.Ok);
+  H.Configure(0); Limits(l,12,10000,256); Count("deep",l,FALSE,12,D.None);
+  ASSERT((H.Peak() = 12) & (H.Opens() = 12));
+  H.Configure(0); Limits(l,8,4,256); Count("wide",l,FALSE,4,D.EntryLimit);
+  ASSERT((H.Steps() = 7) & (H.Inspected() = 4));
+  H.Configure(0); Limits(l,8,9,256); Count("tree",l,TRUE,9,D.None);
+  ASSERT((H.Opens() = 3) & (H.Closes() = 3))
+END Probes;
+
+PROCEDURE main*(): INTEGER;
+BEGIN
+  H.Configure(0); Boundaries; Ordered; Failures; Probes;
+  ASSERT(H.Live() = 0);
+  RETURN 0
+END main;
+END Main.

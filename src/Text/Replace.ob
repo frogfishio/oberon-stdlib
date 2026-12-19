@@ -1,0 +1,46 @@
+MODULE Text;
+
+(* Emit the next n matches and their preceding gaps. Only the source cursor
+   advances. Balanced joins avoid repeatedly copying the growing result. *)
+PROCEDURE ReplaceMatches(s, old, replacement: STRING; VAR cursor: INTEGER;
+                         n: INTEGER): STRING;
+VAR at, half: INTEGER; left, right: STRING;
+BEGIN
+  IF n = 1 THEN
+    at := FindFrom(s, old, cursor);
+    ASSERT(at >= cursor);
+    IF at = cursor THEN left := replacement
+    ELSE left := Extract(s, cursor, at - cursor, KeepCase) + replacement
+    END;
+    cursor := at + LEN(old)
+  ELSE
+    half := n DIV 2;
+    left := ReplaceMatches(s, old, replacement, cursor, half);
+    right := ReplaceMatches(s, old, replacement, cursor, n - half);
+    left := left + right
+  END;
+  RETURN left
+END ReplaceMatches;
+
+PROCEDURE Replace*(s, old, replacement: STRING; VAR result: STRING): BOOLEAN;
+VAR matches, growth, cursor: INTEGER; ok: BOOLEAN; prefix: STRING;
+BEGIN
+  ok := LEN(old) > 0;
+  IF ok THEN
+    IF old = replacement THEN matches := 0 ELSE matches := Count(s, old) END;
+    IF matches = 0 THEN result := s
+    ELSE
+      growth := LEN(replacement) - LEN(old);
+      ok := growth <= (MaxScalars - LEN(s)) DIV matches;
+      IF ok THEN
+        cursor := 0;
+        prefix := ReplaceMatches(s, old, replacement, cursor, matches);
+        IF cursor = LEN(s) THEN result := prefix
+        ELSE result := prefix + Extract(s, cursor, LEN(s) - cursor, KeepCase)
+        END
+      END
+    END
+  END;
+  RETURN ok
+END Replace;
+END Text.

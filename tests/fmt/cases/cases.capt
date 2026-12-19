@@ -1,0 +1,419 @@
+;; The Text.Fmt F-table of tests/fmt/check.py (TEXT-FMT-TESTS.md), its
+;; independent layout model (with the Text.Real fixed-places oracle), and
+;; Cases.ob, the module cases_module() generates from the table.
+;;
+;; The expectations are written literally below (F17 comes from the model
+;; alone); checkCases holds them to the model.
+;;
+;; The one definition of the table and the generator: tests/fmt/check.capt
+;; and tests/host-free/check.capt (its "text-fmt" consumer) both use it, as
+;; host-free's check.py imports fmt/check.py. This file is not an entry file,
+;; so it can be an include root (-I tests/fmt/cases).
+module Oberon::FmtCases.
+
+use Oberon::Suite.
+use Std::Maths.
+use Std::TextUtilities.
+
+;; One F-table row. Numbers are written as decimal text so that every INTEGER,
+;; MIN included, is one literal; a REAL is the text of check.py's literal.
+export struct Case {
+  key: Text, kind: Text, arg: Text, extra: Text, width: Text, align: Text, fill: Text, want: Text
+}.
+
+;; --- the layout model ------------------------------------------------------------------
+
+repeated text: Text count: i64 -> Text [
+  out := "".
+  i := 0 as: i64.
+  [ i < count ] whileTrue: [
+    out := out append: text.
+    i := i + 1.
+  ].
+  ret out.
+].
+
+;; `value` in `base`, lower-case digits, with Python's unbounded integers.
+spell value: i64 base: i64 -> Result[Text] [
+  digits := ("0123456789abcdefghijklmnopqrstuvwxyz" characters).
+  b := Exact integer: base.
+  n := ((Exact integer: value) abs).
+  zero := Exact integer: 0.
+  out := "".
+  more := true.
+  [ more ] whileTrue: [
+    q := ((n / b) floor).
+    r := n - (q * b).
+    wide := try (r asI64).
+    index := try wide tryAs: i32.
+    out := (digits at: index) append: out.
+    n := q.
+    more := ((n = zero) not).
+  ].
+  ret Ok { v: ((value < 0) ifTrue: [ "-" ] ifFalse: [ "" ]) append: out }.
+].
+
+layout content: Text numeric: bool width: i64 align: i64 fill: Text -> Text [
+  size := ((content size) as: i64).
+  pad := (width > size) ifTrue: [ width - size ] ifFalse: [ 0 as: i64 ].
+  f := (fill = "\0") ifTrue: [ " " ] ifFalse: [ fill ].
+  before := (align = 0) ifTrue: [ pad ] ifFalse: [ (align = 1) ifTrue: [ 0 as: i64 ] ifFalse: [ pad / 2 ] ].
+  after := pad - before.
+  (numeric & (align = 0) & (f = "0") & (content startsWith: "-")) ifTrue: [
+    ret ("-" append: (repeated text: f count: before)) append: (TextUtilities::slice text: content from: 1 to: (content size)).
+  ].
+  ret ((repeated text: f count: before) append: content) append: (repeated text: f count: after).
+].
+
+;; tests/real/oracle.py `fixed`: the exact value rounded once to `places`
+;; decimals, ties to even; the sign of the input is kept even for zero.
+fixed b: Binary64 places: i32 -> Result[Text] [
+  exact := try (b exact).
+  v := (exact abs).
+  scaled := v * ((Exact integer: 10) power: places).
+  q := (scaled floor).
+  rem := scaled - q.
+  one := Exact integer: 1.
+  two := Exact integer: 2.
+  half := one / two.
+  odd := (q - (((q / two) floor) * two)) = one.
+  ((rem > half) | ((rem = half) & odd)) ifTrue: [ q := q + one ].
+  text := (q text).
+  ((text size) < (places + 1)) ifTrue: [ text := (repeated text: "0" count: (((places + 1) - (text size)) as: i64)) append: text ].
+  whole := TextUtilities::slice text: text from: 0 to: (text size) - places.
+  frac := TextUtilities::slice text: text from: (text size) - places to: (text size).
+  sign := (b isNegative) ifTrue: [ "-" ] ifFalse: [ "" ].
+  ret Ok { v: ((sign append: whole) append: ((places > 0) ifTrue: [ "." append: frac ] ifFalse: [ "" ])) }.
+].
+
+number text: Text -> Result[i64] [ ret Int parse: text radix: 10. ].
+
+;; The expected field, or the status name.
+model case: Case -> Result[Text] [
+  width := try number text: (case width).
+  align := try number text: (case align).
+  extra := try number text: (case extra).
+  ((width < 0) | (width > 4096)) ifTrue: [ ret Ok { v: "InvalidWidth" } ].
+  ((align < 0) | (align > 2)) ifTrue: [ ret Ok { v: "InvalidAlign" } ].
+  ((case kind) = "text") ifTrue: [
+    ret Ok { v: (layout content: (case arg) numeric: false width: width align: align fill: (case fill)) }.
+  ].
+  ((case kind) = "int") ifTrue: [
+    ((extra < 2) | (extra > 36)) ifTrue: [ ret Ok { v: "InvalidBase" } ].
+    value := try number text: (case arg).
+    spelled := try spell value: value base: extra.
+    ret Ok { v: (layout content: spelled numeric: true width: width align: align fill: (case fill)) }.
+  ].
+  ((extra < 0) | (extra > 18)) ifTrue: [ ret Ok { v: "InvalidPrecision" } ].
+  b := try Binary64 parse: (case arg).
+  ((b isInfinite) | (b isNaN)) ifTrue: [ ret Ok { v: "NonFinite" } ].
+  places := try extra tryAs: i32.
+  content := try fixed b: b places: places.
+  ret Ok { v: (layout content: content numeric: true width: width align: align fill: (case fill)) }.
+].
+
+;; --- the F-table ---------------------------------------------------------------------------
+
+;; F02 to F32 as check.py writes them, then F17: signed extrema, -1, 0, 1 and
+;; 35 in every base, whose expectations come from the model only.
+export table of: i32 -> Result[List[Case]] [
+  f25 := ("-" append: (((((Exact integer: 2) power: 53) - (Exact integer: 1)) * ((Exact integer: 2) power: 971)) text))
+    append: ("." append: (repeated text: "0" count: 18)).
+  t := List empty: Case.
+  t := t push: Case { key: "F02", kind: "text", arg: "ab", extra: "0", width: "5",
+    align: "0", fill: ".", want: "...ab" }.
+  t := t push: Case { key: "F02", kind: "text", arg: "ab", extra: "0", width: "5",
+    align: "1", fill: ".", want: "ab..." }.
+  t := t push: Case { key: "F02", kind: "text", arg: "ab", extra: "0", width: "5",
+    align: "2", fill: ".", want: ".ab.." }.
+  t := t push: Case { key: "F03", kind: "text", arg: "abc", extra: "0", width: "0",
+    align: "0", fill: "\0", want: "abc" }.
+  t := t push: Case { key: "F03", kind: "text", arg: "abc", extra: "0", width: "2",
+    align: "0", fill: "\0", want: "abc" }.
+  t := t push: Case { key: "F03", kind: "text", arg: "abc", extra: "0", width: "3",
+    align: "2", fill: "\0", want: "abc" }.
+  t := t push: Case { key: "F04", kind: "text", arg: "", extra: "0", width: "0",
+    align: "0", fill: "\0", want: "" }.
+  t := t push: Case { key: "F04", kind: "text", arg: "", extra: "0", width: "3",
+    align: "0", fill: "\0", want: "   " }.
+  t := t push: Case { key: "F05", kind: "text", arg: "é", extra: "0", width: "4",
+    align: "0", fill: "\0", want: "   é" }.
+  t := t push: Case { key: "F05", kind: "text", arg: "é", extra: "0", width: "0",
+    align: "0", fill: "\0", want: "é" }.
+  t := t push: Case { key: "F06", kind: "text", arg: "🙂", extra: "0", width: "4",
+    align: "2", fill: "界", want: "界🙂界界" }.
+  t := t push: Case { key: "F07", kind: "text", arg: "é", extra: "0", width: "3",
+    align: "0", fill: "\0", want: " é" }.
+  t := t push: Case { key: "F08", kind: "text", arg: "a\0b\n", extra: "0", width: "5",
+    align: "0", fill: "\0", want: " a\0b\n" }.
+  t := t push: Case { key: "F09", kind: "text", arg: "-42", extra: "0", width: "6",
+    align: "0", fill: "0", want: "000-42" }.
+  t := t push: Case { key: "F11", kind: "int", arg: "48879", extra: "16", width: "0",
+    align: "0", fill: "\0", want: "beef" }.
+  t := t push: Case { key: "F11", kind: "int", arg: "0", extra: "16", width: "0",
+    align: "0", fill: "\0", want: "0" }.
+  t := t push: Case { key: "F11", kind: "int", arg: "-255", extra: "16", width: "0",
+    align: "0", fill: "\0", want: "-ff" }.
+  t := t push: Case { key: "F12", kind: "int", arg: "42", extra: "2", width: "0",
+    align: "0", fill: "\0", want: "101010" }.
+  t := t push: Case { key: "F12", kind: "int", arg: "42", extra: "8", width: "0",
+    align: "0", fill: "\0", want: "52" }.
+  t := t push: Case { key: "F12", kind: "int", arg: "42", extra: "10", width: "0",
+    align: "0", fill: "\0", want: "42" }.
+  t := t push: Case { key: "F12", kind: "int", arg: "42", extra: "16", width: "0",
+    align: "0", fill: "\0", want: "2a" }.
+  t := t push: Case { key: "F12", kind: "int", arg: "42", extra: "36", width: "0",
+    align: "0", fill: "\0", want: "16" }.
+  t := t push: Case { key: "F13", kind: "int", arg: "-42", extra: "10", width: "6",
+    align: "0", fill: "0", want: "-00042" }.
+  t := t push: Case { key: "F13", kind: "int", arg: "-42", extra: "10", width: "6",
+    align: "0", fill: ".", want: "...-42" }.
+  t := t push: Case { key: "F14", kind: "int", arg: "-42", extra: "10", width: "6",
+    align: "1", fill: "0", want: "-42000" }.
+  t := t push: Case { key: "F14", kind: "int", arg: "-42", extra: "10", width: "6",
+    align: "2", fill: "0", want: "0-4200" }.
+  t := t push: Case { key: "F15", kind: "int", arg: "48879", extra: "16", width: "8",
+    align: "0", fill: "0", want: "0000beef" }.
+  t := t push: Case { key: "F15", kind: "int", arg: "-42", extra: "10", width: "8",
+    align: "0", fill: "0", want: "-0000042" }.
+  t := t push: Case { key: "F16", kind: "int", arg: "-9223372036854775808", extra: "2", width: "0",
+    align: "0", fill: "\0", want: ("-1" append: (repeated text: "0" count: 63)) }.
+  t := t push: Case { key: "F16", kind: "int", arg: "-9223372036854775808", extra: "10", width: "0",
+    align: "0", fill: "\0", want: "-9223372036854775808" }.
+  t := t push: Case { key: "F16", kind: "int", arg: "-9223372036854775808", extra: "16", width: "0",
+    align: "0", fill: "\0", want: "-8000000000000000" }.
+  t := t push: Case { key: "F18", kind: "fixed", arg: "12.5", extra: "0", width: "0",
+    align: "0", fill: "\0", want: "12" }.
+  t := t push: Case { key: "F18", kind: "fixed", arg: "12.5", extra: "2", width: "0",
+    align: "0", fill: "\0", want: "12.50" }.
+  t := t push: Case { key: "F18", kind: "fixed", arg: "12.5", extra: "18", width: "0",
+    align: "0", fill: "\0", want: "12.500000000000000000" }.
+  t := t push: Case { key: "F19", kind: "fixed", arg: "1.125", extra: "2", width: "0",
+    align: "0", fill: "\0", want: "1.12" }.
+  t := t push: Case { key: "F19", kind: "fixed", arg: "1.375", extra: "2", width: "0",
+    align: "0", fill: "\0", want: "1.38" }.
+  t := t push: Case { key: "F19", kind: "fixed", arg: "-1.125", extra: "2", width: "0",
+    align: "0", fill: "\0", want: "-1.12" }.
+  t := t push: Case { key: "F19", kind: "fixed", arg: "-1.375", extra: "2", width: "0",
+    align: "0", fill: "\0", want: "-1.38" }.
+  t := t push: Case { key: "F20", kind: "fixed", arg: "9.9990234375", extra: "2", width: "0",
+    align: "0", fill: "\0", want: "10.00" }.
+  t := t push: Case { key: "F20", kind: "fixed", arg: "99.5", extra: "0", width: "0",
+    align: "0", fill: "\0", want: "100" }.
+  t := t push: Case { key: "F20", kind: "fixed", arg: "9.9990234375", extra: "2", width: "5",
+    align: "0", fill: "*", want: "10.00" }.
+  t := t push: Case { key: "F20", kind: "fixed", arg: "99.5", extra: "0", width: "4",
+    align: "0", fill: "*", want: "*100" }.
+  t := t push: Case { key: "F21", kind: "fixed", arg: "0.0", extra: "1", width: "0",
+    align: "0", fill: "\0", want: "0.0" }.
+  t := t push: Case { key: "F21", kind: "fixed", arg: "-0.0", extra: "1", width: "0",
+    align: "0", fill: "\0", want: "-0.0" }.
+  t := t push: Case { key: "F21", kind: "fixed", arg: "-0.125", extra: "1", width: "0",
+    align: "0", fill: "\0", want: "-0.1" }.
+  t := t push: Case { key: "F21", kind: "fixed", arg: "-0.5", extra: "0", width: "0",
+    align: "0", fill: "\0", want: "-0" }.
+  t := t push: Case { key: "F22", kind: "fixed", arg: "-1.25", extra: "2", width: "8",
+    align: "0", fill: "0", want: "-0001.25" }.
+  t := t push: Case { key: "F23", kind: "fixed", arg: "1.1249999999999998", extra: "2", width: "0",
+    align: "0", fill: "\0", want: "1.12" }.
+  t := t push: Case { key: "F23", kind: "fixed", arg: "1.1250000000000002", extra: "2", width: "0",
+    align: "0", fill: "\0", want: "1.13" }.
+  t := t push: Case { key: "F24", kind: "fixed", arg: "5e-324", extra: "18", width: "0",
+    align: "0", fill: "\0", want: "0.000000000000000000" }.
+  t := t push: Case { key: "F24", kind: "fixed", arg: "-5e-324", extra: "18", width: "0",
+    align: "0", fill: "\0", want: "-0.000000000000000000" }.
+  t := t push: Case { key: "F25", kind: "fixed", arg: "-1.7976931348623157e+308", extra: "18", width: "0",
+    align: "0", fill: "\0", want: f25 }.
+  t := t push: Case { key: "F26", kind: "fixed", arg: "0.1", extra: "18", width: "0",
+    align: "0", fill: "\0", want: "0.100000000000000006" }.
+  t := t push: Case { key: "F27", kind: "text", arg: "abcdef", extra: "0", width: "-1",
+    align: "0", fill: "\0", want: "InvalidWidth" }.
+  t := t push: Case { key: "F27", kind: "int", arg: "123456", extra: "10", width: "4097",
+    align: "0", fill: "\0", want: "InvalidWidth" }.
+  t := t push: Case { key: "F27", kind: "fixed", arg: "12.5", extra: "2", width: "9223372036854775807",
+    align: "0", fill: "\0", want: "InvalidWidth" }.
+  t := t push: Case { key: "F28", kind: "text", arg: "x", extra: "0", width: "0",
+    align: "-1", fill: "\0", want: "InvalidAlign" }.
+  t := t push: Case { key: "F28", kind: "int", arg: "1", extra: "10", width: "0",
+    align: "3", fill: "\0", want: "InvalidAlign" }.
+  t := t push: Case { key: "F28", kind: "fixed", arg: "1.0", extra: "1", width: "0",
+    align: "3", fill: "\0", want: "InvalidAlign" }.
+  t := t push: Case { key: "F29", kind: "int", arg: "5", extra: "1", width: "0",
+    align: "0", fill: "\0", want: "InvalidBase" }.
+  t := t push: Case { key: "F29", kind: "int", arg: "5", extra: "37", width: "0",
+    align: "0", fill: "\0", want: "InvalidBase" }.
+  t := t push: Case { key: "F29", kind: "int", arg: "5", extra: "-9223372036854775808", width: "0",
+    align: "0", fill: "\0", want: "InvalidBase" }.
+  t := t push: Case { key: "F29", kind: "int", arg: "5", extra: "9223372036854775807", width: "0",
+    align: "0", fill: "\0", want: "InvalidBase" }.
+  t := t push: Case { key: "F30", kind: "fixed", arg: "1.0", extra: "-1", width: "0",
+    align: "0", fill: "\0", want: "InvalidPrecision" }.
+  t := t push: Case { key: "F30", kind: "fixed", arg: "1.0", extra: "19", width: "0",
+    align: "0", fill: "\0", want: "InvalidPrecision" }.
+  t := t push: Case { key: "F30", kind: "fixed", arg: "1.0", extra: "9223372036854775807", width: "0",
+    align: "0", fill: "\0", want: "InvalidPrecision" }.
+  t := t push: Case { key: "F31", kind: "fixed", arg: "Infinity", extra: "2", width: "0",
+    align: "0", fill: "\0", want: "NonFinite" }.
+  t := t push: Case { key: "F31", kind: "fixed", arg: "-Infinity", extra: "2", width: "0",
+    align: "0", fill: "\0", want: "NonFinite" }.
+  t := t push: Case { key: "F31", kind: "fixed", arg: "NaN", extra: "2", width: "0",
+    align: "0", fill: "\0", want: "NonFinite" }.
+  t := t push: Case { key: "F32", kind: "fixed", arg: "Infinity", extra: "19", width: "-1",
+    align: "3", fill: "\0", want: "InvalidWidth" }.
+  t := t push: Case { key: "F32", kind: "fixed", arg: "Infinity", extra: "19", width: "0",
+    align: "3", fill: "\0", want: "InvalidAlign" }.
+  t := t push: Case { key: "F32", kind: "fixed", arg: "Infinity", extra: "19", width: "0",
+    align: "0", fill: "\0", want: "InvalidPrecision" }.
+  t := t push: Case { key: "F32", kind: "fixed", arg: "Infinity", extra: "2", width: "0",
+    align: "0", fill: "\0", want: "NonFinite" }.
+  t := t push: Case { key: "F32", kind: "int", arg: "42", extra: "1", width: "-1",
+    align: "3", fill: "\0", want: "InvalidWidth" }.
+  t := t push: Case { key: "F32", kind: "int", arg: "42", extra: "1", width: "0",
+    align: "3", fill: "\0", want: "InvalidAlign" }.
+  base := 2.
+  [ base <= 36 ] whileTrue: [
+    values := List empty: i64.
+    most := 9223372036854775807 as: i64.
+    zero := 0 as: i64.
+    values := ((values push: ((zero - most) - 1)) push: most) push: (zero - 1).
+    values := ((values push: (0 as: i64)) push: (1 as: i64)) push: (35 as: i64).
+    values forEach: [ :v |
+      spelled := try spell value: v base: (base as: i64).
+      t := t push: Case { key: "F17", kind: "int", arg: (Text from: v), extra: (Text from: base), width: "0",
+        align: "0", fill: "\0", want: spelled }.
+    ].
+    base := base + 1.
+  ].
+  ret Ok { v: t }.
+].
+
+export checkCases cases: List[Case] -> Result[Text] [
+  cases forEach: [ :case |
+    got := try model case: case.
+    (got = (case want)) ifFalse: [
+      ret Fail { err: (Suite::problem why: ((((((((case key) append: " ") append: (case arg)) append: " ")
+        append: (case extra)) append: ": the model gives `") append: got) append: (("`, the table says `"
+        append: (case want)) append: "`"))) }.
+    ].
+  ].
+  f25 := cases detect: [ :c | (c key) = "F25" ].
+  size := f25 ifSome: [ :c | ((c want) size) ] ifNone: [ 0 ].
+  try Suite::require that: (size = 329) else: "the F25 field is not 329 bytes".
+  ret Ok { v: ((Text from: (cases count)) append: " F-table expectations agree with the independent layout model") }.
+].
+
+;; --- Cases.ob ------------------------------------------------------------------------------
+
+hexDigit of: i32 -> Text [ ret ("0123456789ABCDEF" characters) at: of. ].
+
+;; A STRING expression: printable runs quoted, quotes, backslashes and control
+;; characters as STR(0..X).
+literal text: Text -> Text [
+  parts := List empty: Text.
+  run := "".
+  (text characters) forEach: [ :ch |
+    code := ((ch codePoints) at: 0).
+    ((ch = "\"") | (ch = "\\") | (code < 32) | (code = 127))
+      ifTrue: [
+        (run isEmpty) ifFalse: [ parts := parts push: (("\"" append: run) append: "\""). run := "" ].
+        hex := ((code / 16) > 0) ifTrue: [ (hexDigit of: code / 16) append: (hexDigit of: code - ((code / 16) * 16)) ]
+          ifFalse: [ hexDigit of: code ].
+        parts := parts push: (("STR(0" append: hex) append: "X)").
+      ]
+      ifFalse: [ run := run append: ch ].
+  ].
+  (((run isEmpty) not) | (parts isEmpty)) ifTrue: [ parts := parts push: (("\"" append: run) append: "\"") ].
+  ret parts join: " + ".
+].
+
+fillLiteral fill: Text -> Text [
+  ret (fill = "\0") ifTrue: [ "0X" ] ifFalse: [ ("\"" append: fill) append: "\"" ].
+].
+
+integerLiteral text: Text -> Text [
+  ret (text = "-9223372036854775808") ifTrue: [ "(-9223372036854775807 - 1)" ] ifFalse: [ text ].
+].
+
+;; C's %.16E: seventeen significant digits of the exact value, ties to even,
+;; and an exponent of at least two digits.
+scientific b: Binary64 -> Result[Text] [
+  exact := try (b exact).
+  v := (exact abs).
+  ten := Exact integer: 10.
+  e := 0.
+  [ v >= (ten power: e + 1) ] whileTrue: [ e := e + 1 ].
+  [ v < (ten power: e) ] whileTrue: [ e := e - 1 ].
+  digits := (v / (ten power: e - 16)) round: #HalfEven.
+  (digits = (ten power: 17)) ifTrue: [
+    e := e + 1.
+    digits := ten power: 16.
+  ].
+  d := (digits text).
+  mantissa := ((TextUtilities::slice text: d from: 0 to: 1) append: ".") append: (TextUtilities::slice text: d from: 1 to: (d size)).
+  size := (e < 0) ifTrue: [ 0 - e ] ifFalse: [ e ].
+  exponent := ((e < 0) ifTrue: [ "-" ] ifFalse: [ "+" ]) append: (((size < 10) ifTrue: [ "0" ] ifFalse: [ "" ]) append: (Text from: size)).
+  sign := (b isNegative) ifTrue: [ "-" ] ifFalse: [ "" ].
+  ret Ok { v: (((sign append: mantissa) append: "E") append: exponent) }.
+].
+
+realLiteral text: Text -> Result[Text] [
+  b := try Binary64 parse: text.
+  (b isNaN) ifTrue: [ ret Ok { v: "nan" } ].
+  (b isInfinite) ifTrue: [ ret Ok { v: (b isNegative) ifTrue: [ "-inf" ] ifFalse: [ "inf" ] } ].
+  (b isZero) ifTrue: [ ret Ok { v: (b isNegative) ifTrue: [ "negZero" ] ifFalse: [ "0.0" ] } ].
+  ret scientific b: b.
+].
+
+alignText align: Text -> Text [
+  (align = "0") ifTrue: [ ret "F.Right" ].
+  (align = "1") ifTrue: [ ret "F.Left" ].
+  (align = "2") ifTrue: [ ret "F.Center" ].
+  ret align.
+].
+
+;; Cases.ob, as check.py's cases_module writes it: twelve cases a procedure.
+export casesModule cases: List[Case] -> Result[Text] [
+  status := #( "InvalidWidth", "InvalidAlign", "InvalidBase", "InvalidPrecision", "NonFinite", "TooLarge", "NoSpace" ).
+  lines := #( "MODULE Cases;", "(* Generated by tests/fmt/check.py from the F-table. *)",
+    "IMPORT H := Harness, F := Text.Fmt;", "VAR c: H.Case; s: F.Style; zero, inf, nan, negZero: REAL;" ).
+  body := List empty: Text.
+  procs := List empty: Text.
+  i := 0.
+  cases forEach: [ :case |
+    stmt := List empty: Text.
+    stmt := stmt push: ((((((((("(* " append: (case key)) append: " *) H.Style(s, ") append: (integerLiteral text: (case width)))
+      append: ", ") append: (alignText align: (case align))) append: ", ") append: (fillLiteral fill: (case fill))) append: ");")).
+    ((case kind) = "text") ifTrue: [ stmt := stmt push: (("H.SetText(c, " append: (literal text: (case arg))) append: ");") ].
+    ((case kind) = "int") ifTrue: [
+      stmt := stmt push: (((("H.SetInt(c, " append: (integerLiteral text: (case arg))) append: ", ")
+        append: (integerLiteral text: (case extra))) append: ");").
+    ].
+    ((case kind) = "fixed") ifTrue: [
+      real := try realLiteral text: (case arg).
+      stmt := stmt push: (((("H.SetReal(c, " append: real) append: ", ") append: (integerLiteral text: (case extra))) append: ");").
+    ].
+    stmt := stmt push: ((status includes: (case want))
+      ifTrue: [ ("H.Fails(c, s, F." append: (case want)) append: ")" ]
+      ifFalse: [ ("H.Ok(c, s, " append: (literal text: (case want))) append: ")" ]).
+    body := body push: ("  " append: (stmt join: " ")).
+    (((body count) = 12) | (i = ((cases count) - 1))) ifTrue: [
+      n := Text from: (procs count).
+      procs := procs push: (((((("PROCEDURE Part" append: n) append: ";\nBEGIN\n") append: (body join: ";\n"))
+        append: "\nEND Part") append: n) append: ";").
+      body := List empty: Text.
+    ].
+    i := i + 1.
+  ].
+  procs forEach: [ :p | lines := lines push: p ].
+  calls := List empty: Text.
+  k := 0.
+  [ k < (procs count) ] whileTrue: [
+    calls := calls push: ("Part" append: (Text from: k)).
+    k := k + 1.
+  ].
+  lines := lines push: (("PROCEDURE Run*;\nBEGIN\n  zero := 0.0; inf := 1.0 / zero; nan := zero / zero; negZero := -zero;\n  "
+    append: (calls join: "; ")) append: "\nEND Run;").
+  lines := lines push: "END Cases.".
+  ret Ok { v: ((lines join: "\n") append: "\n") }.
+].
+

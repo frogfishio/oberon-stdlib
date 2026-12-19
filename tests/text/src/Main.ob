@@ -1,0 +1,12 @@
+MODULE Main;
+IMPORT Cases, Ownership, Searches, Splits;
+
+PROCEDURE main*(): INTEGER;
+BEGIN
+  Cases.Affixes; Cases.Lines; Cases.Repeats; Cases.Joins;
+  Ownership.Scanners; Ownership.Large; Ownership.Examples;
+  Splits.EverySplit; Splits.BuilderAtEveryLimit;
+  Searches.Rows; Searches.Grid; Searches.Adversarial;
+  RETURN 0
+END main;
+END Main.

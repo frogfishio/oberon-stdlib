@@ -1,0 +1,135 @@
+MODULE Main;
+IMPORT IO, R := IO.Relay, T := IO.Transfer, B := IO.Buffered, Bytes;
+
+PROCEDURE Offer(VAR r: R.State; direction, start, count: INTEGER);
+VAR d, p, n: INTEGER;
+BEGIN
+  ASSERT(R.Next(r,d,p,n)); ASSERT((d = direction) & (p = start) & (n = count))
+END Offer;
+
+PROCEDURE Stop(VAR r: R.State; expected, progress: INTEGER);
+VAR d, p, n: INTEGER;
+BEGIN
+  ASSERT(~R.Next(r,d,p,n)); ASSERT(R.Finish(r,n) = expected); ASSERT(n = progress);
+  ASSERT(R.Finish(r,n) = expected); ASSERT(n = 0)
+END Stop;
+
+PROCEDURE Stall(code: INTEGER);
+VAR r: R.State; part: Bytes.Range;
+BEGIN
+  ASSERT(R.CopyN(r,5,9) = IO.Ok); R.Resume(r,5,3);
+  Offer(r,T.Read,0,5); R.Step(r,IO.Ok,5);
+  Offer(r,T.Write,0,5); R.Step(r,IO.Ok,2);
+  Offer(r,T.Write,2,3); R.Step(r,code,0);
+  Stop(r,code,2); ASSERT(R.Active(r)); ASSERT(R.Copy(r,5) = IO.Busy);
+  R.Resume(r,6,2); Stop(r,IO.InvalidRange,0);
+  R.Resume(r,5,0); Stop(r,IO.InvalidRange,0);
+  R.Rest(r,part); ASSERT((part.start = 2) & (part.count = 3));
+  R.Resume(r,5,1); Offer(r,T.Write,2,3); R.Step(r,IO.Ok,3); Stop(r,IO.Busy,3);
+  R.Resume(r,5,4); Offer(r,T.Read,0,4); R.Step(r,IO.Ok,1);
+  Offer(r,T.Write,0,1); R.Step(r,IO.Ok,1);
+  Offer(r,T.Read,0,3); R.Step(r,IO.End,0);
+  Stop(r,IO.Truncated,1); ASSERT((R.Done(r) = 6) & ~R.Cancel(r))
+END Stall;
+
+PROCEDURE Ends;
+VAR r: R.State; n: INTEGER;
+BEGIN
+  R.Resume(r,3,1); Stop(r,IO.InvalidRange,0);
+  ASSERT(R.Copy(r,0) = IO.InvalidRange); ASSERT(R.CopyN(r,3,-1) = IO.InvalidRange);
+  ASSERT(R.Discard(r,0,0) = IO.Ok); Stop(r,IO.Ok,0);
+  ASSERT(R.CopyN(r,0,0) = IO.Ok); Stop(r,IO.Ok,0);
+  ASSERT(R.Copy(r,5) = IO.Ok); R.Resume(r,5,1);
+  Offer(r,T.Read,0,5); R.Step(r,IO.End,0); Stop(r,IO.Ok,0);
+  ASSERT(R.CopyN(r,5,1) = IO.Ok); R.Resume(r,5,1);
+  Offer(r,T.Read,0,1); R.Step(r,IO.End,0); Stop(r,IO.End,0);
+  ASSERT(R.Discard(r,5,7) = IO.Ok); R.Resume(r,5,2);
+  Offer(r,T.Read,0,5); R.Step(r,IO.Ok,4);
+  Offer(r,T.Read,0,3); R.Step(r,IO.WouldBlock,0); Stop(r,IO.WouldBlock,4);
+  R.Resume(r,5,2); Offer(r,T.Read,0,3); R.Step(r,IO.End,0); Stop(r,IO.Truncated,0);
+  ASSERT(R.Discard(r,2,3) = IO.Ok); R.Resume(r,2,2);
+  Offer(r,T.Read,0,2); R.Step(r,IO.Ok,2);
+  Offer(r,T.Read,0,1); R.Step(r,IO.Ok,1); Stop(r,IO.Ok,3);
+  ASSERT(R.Copy(r,2) = IO.Ok); ASSERT(R.Cancel(r)); ASSERT(~R.Cancel(r));
+  R.Resume(r,2,2); Stop(r,IO.Closed,0);
+  ASSERT(R.Copy(r,2) = IO.Ok); R.Step(r,IO.Ok,1); Stop(r,IO.ProviderError,0);
+  ASSERT(R.CopyN(r,2,1) = IO.Ok); R.Resume(r,2,2);
+  Offer(r,T.Read,0,1); R.Step(r,IO.Ok,1);
+  Offer(r,T.Write,0,1); R.Step(r,IO.Ok,1);
+  ASSERT(R.Finish(r,n) = IO.Ok); ASSERT((n = 1) & ~R.Active(r))
+END Ends;
+
+PROCEDURE Fault(write, cancel: BOOLEAN; code, got, expected: INTEGER);
+VAR r: R.State; part: Bytes.Range; i: INTEGER;
+BEGIN
+  ASSERT(R.Copy(r,5) = IO.Ok); R.Resume(r,5,8);
+  Offer(r,T.Read,0,5); R.Step(r,IO.Ok,5);
+  Offer(r,T.Write,0,5);
+  IF write THEN R.Step(r,IO.Ok,2); Offer(r,T.Write,2,3)
+  ELSE R.Step(r,IO.Ok,5); Offer(r,T.Read,0,5)
+  END;
+  R.Step(r,code,got);
+  IF cancel THEN ASSERT(R.Cancel(r)) END;
+  IF write THEN Stop(r,expected,2) ELSE Stop(r,expected,5) END;
+  ASSERT(~R.Active(r)); ASSERT(~R.Cancel(r));
+  FOR i := 1 TO 2 DO
+    R.Resume(r,5,3); Stop(r,expected,0); R.Rest(r,part);
+    IF write THEN ASSERT((R.Done(r) = 2) & (part.start = 2) & (part.count = 3))
+    ELSE ASSERT((R.Done(r) = 5) & (part.count = 0)) END
+  END
+END Fault;
+
+PROCEDURE Wrapped;
+VAR r: R.State; ring: B.Buffer; store: ARRAY 5 OF BYTE; scratch: ARRAY 7 OF BYTE;
+    src, dst: ARRAY 64 OF BYTE; i, calls, d, p, n, amount, got, status, total, taken: INTEGER;
+BEGIN
+  B.Init(ring,store);
+  FOR i := 0 TO 63 DO src[i] := i + 1 END;
+  ASSERT(R.CopyN(r,LEN(scratch),63) = IO.Ok);
+  WHILE R.Active(r) DO
+    R.Resume(r,LEN(scratch),3); calls := 0;
+    WHILE R.Next(r,d,p,n) DO
+      INC(calls); ASSERT(calls <= 3);
+      IF d = T.Read THEN
+        ASSERT(B.Pending(ring) = total - taken);
+        ASSERT(Bytes.Copy(src,total,n,scratch,p)); got := n; status := IO.Ok
+      ELSE
+        status := B.WriteSome(ring,store,scratch,p,n,got); INC(total,got)
+      END;
+      R.Step(r,status,got)
+    END;
+    status := R.Finish(r,amount);
+    IF status = IO.WouldBlock THEN
+      ASSERT(B.Pending(ring) = 5);
+      ASSERT(B.ReadSome(ring,store,dst,taken,3,got) = IO.Ok); INC(taken,got)
+    ELSE ASSERT((status = IO.Busy) OR (status = IO.Ok)) END
+  END;
+  WHILE B.Pending(ring) > 0 DO
+    ASSERT(B.ReadSome(ring,store,dst,taken,64-taken,got) = IO.Ok); INC(taken,got)
+  END;
+  ASSERT((taken = 63) & (total = 63) & (dst[63] = 0));
+  FOR i := 0 TO 62 DO ASSERT(dst[i] = src[i]) END
+END Wrapped;
+
+PROCEDURE main*(): INTEGER;
+BEGIN
+  Ends; Stall(IO.WouldBlock); Stall(IO.Busy); Stall(IO.NoSpace); Stall(IO.InvalidRange);
+  Fault(TRUE,TRUE,IO.WouldBlock,0,IO.Closed);
+  Fault(FALSE,TRUE,IO.WouldBlock,0,IO.Closed);
+  Fault(FALSE,FALSE,IO.End,0,IO.Ok);
+  Fault(TRUE,FALSE,IO.End,0,IO.ProviderError);
+  Fault(FALSE,FALSE,IO.NoSpace,0,IO.ProviderError);
+  Fault(TRUE,FALSE,IO.Failed,0,IO.Failed);
+  Fault(FALSE,FALSE,IO.Failed,0,IO.Failed);
+  Fault(TRUE,FALSE,IO.Closed,0,IO.Closed);
+  Fault(FALSE,FALSE,IO.Closed,0,IO.Closed);
+  Fault(FALSE,FALSE,IO.Ok,0,IO.NoProgress);
+  Fault(TRUE,FALSE,IO.Ok,0,IO.NoProgress);
+  Fault(TRUE,FALSE,IO.Ok,4,IO.ProviderError);
+  Fault(FALSE,FALSE,IO.Ok,-1,IO.ProviderError);
+  Fault(TRUE,FALSE,IO.WouldBlock,1,IO.ProviderError);
+  Fault(FALSE,FALSE,999,0,IO.ProviderError);
+  Wrapped; Matrix
+  RETURN 0
+END main;
+END Main.

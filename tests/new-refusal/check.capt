@@ -1,0 +1,112 @@
+;; Exercise real arena limits, then inject NEW refusals into a disposable copy
+;; of the stdlib only.
+;;
+;; Three runs, each built unoptimized and with -O, with heap statistics, and
+;; run in a fresh directory holding `original` ("preserved") and `tree/child`:
+;;   rollback and retry   Budget.ob at an 8K heap: an arena larger than the
+;;                        heap is refused and nothing is left behind
+;;   two-page control     Budget.ob without the refused Open, at 32K
+;;   injected refusals    Main.ob at 2M, with every NEW in the stdlib copy
+;;                        rewritten to ask Refusal.Now() first (11 sites)
+;; Every run must exit 0, leave no live record, keep `original` and add no
+;; entry beside `original` and `tree`.
+;;
+;;   native stdlib: P scratch: S gritpack: G [compiler: C]
+;;                        given C, the three runs; without C it cannot be judged
+module Oberon::NewRefusalCheck.
+
+use Oberon::Suite.
+use Std::FileTree.
+use Std::TextUtilities.
+
+;; How many NEW sites the stdlib has. A change makes the suite fail until the
+;; injection is reviewed for the new site. 11 since Process.Children.Start
+;; (NIL reports Exhausted and spawns nothing; reviewed 2026-12-19).
+newSites -> i32 [ ret 11. ].
+
+;; One build and run of the client in a fresh directory `dir`.
+once workspace: Suite::Workspace label: Text heap: Text optimised: bool dir: Text -> Result[i32] [
+  flags := #( "--heap-size", heap ).
+  optimised ifTrue: [ flags := flags push: "-O" ].
+  flags := flags push: "--heap-stats".
+  program := try Suite::build workspace: workspace flags: flags out: "program" timeout: 120s.
+  try createDirectories root: (workspace root) relativePath: (dir append: "/tree/child") mode: 493.
+  try Suite::write workspace: workspace relative: (dir append: "/original") content: "preserved".
+  work := try Suite::path workspace: workspace relative: dir.
+  o := observeProcess program: program args: (List empty: Text) directory: work timeout: 30s
+    stdoutLimit: 16MiB stderrLimit: 16MiB.
+  stderr := ((o stderr) utf8Lossy).
+  how := optimised ifTrue: [ "['-O']" ] ifFalse: [ "[]" ].
+  report text: ((((((label append: " ") append: heap) append: " ") append: how) append: " ") append: (stderr trimmed)).
+  try Suite::require that: ((Suite::exitOf o: o) = 0) else: ((label append: ": ") append: (Suite::said o: o)).
+  try Suite::require that: (Suite::clean stderr: stderr) else: (label append: ": leaked records").
+  kept := try Suite::readText root: work relative: "original".
+  entries := try FileTree::entries root: (workspace root) prefix: dir excludedRoot: (List empty: Text).
+  top := (entries collect: [ :e | TextUtilities::slice text: (e path) from: (dir size) + 1 to: ((e path) size) ])
+    select: [ :name | ((name isEmpty) not) & ((name contains: "/") not) ].
+  try Suite::require that: ((kept = "preserved") & ((top count) = 2) & (top includes: "original") & (top includes: "tree"))
+    else: (label append: ": unexpected file or stage").
+  ret Ok { v: 0 }.
+].
+
+;; Both builds of one run, each in its own directory.
+profile workspace: Suite::Workspace label: Text heap: Text -> Result[i32] [
+  tag := label replace: " " with: "-".
+  try once workspace: workspace label: label heap: heap optimised: false dir: ("runs/" append: (tag append: "-plain")).
+  try once workspace: workspace label: label heap: heap optimised: true dir: ("runs/" append: (tag append: "-optimised")).
+  ret Ok { v: 0 }.
+].
+
+;; Rewrite every NEW(x) in the stdlib copy to refuse when Refusal.Now() says
+;; so, importing Refusal where needed: before the first import, or after the
+;; module header (the first `;`), as check.py did. Gives how many sites were rewritten.
+;; Groups are written ${1}: in a replacement, $1IMPORT names a group `1IMPORT`,
+;; which does not exist and reads as nothing, deleting the module header.
+inject workspace: Suite::Workspace -> Result[i32] [
+  site := "\bNEW\(([^()]+)\)"#regex.
+  count := 0.
+  sources := try FileTree::entries root: (workspace root) prefix: "stdlib/src" excludedRoot: (List empty: Text).
+  (sources select: [ :e | ((e kind) = #file) & ((e path) endsWith: ".ob") ]) forEach: [ :e |
+    body := try Suite::readText root: (workspace root) relative: (e path).
+    sites := ((site findAll: body) count).
+    (sites > 0) ifTrue: [
+      count := count + sites.
+      body := site replace: body with: "IF Refusal.Now() THEN ${1} := NIL ELSE NEW(${1}) END".
+      body := (body contains: "IMPORT ")
+        ifTrue: [ "^([\s\S]*?)IMPORT "#regex replace: body with: "${1}IMPORT Refusal, " ]
+        ifFalse: [ "^([^;]*);"#regex replace: body with: "${1};\nIMPORT Refusal;" ].
+      try Suite::write workspace: workspace relative: (e path) content: body.
+    ].
+  ].
+  ret Ok { v: count }.
+].
+
+inside workspace: Suite::Workspace -> Result[Text] [
+  (workspace compiler) ifSome: [ :c | ] ifNone: [
+    ret Fail { err: (Suite::problem why: "new-refusal builds and runs clients: it needs a compiler") } ].
+  try Suite::addPackage workspace: workspace from: (workspace stdlib) as: "stdlib".
+  try Suite::copy workspace: workspace root: (workspace suite) relative: "gritpack.toml" to: "client/gritpack.toml".
+  main := "client/src/Main.ob".
+  try Suite::copy workspace: workspace root: (workspace suite) relative: "Budget.ob" to: main.
+  try Suite::initialise workspace: workspace.
+
+  try profile workspace: workspace label: "rollback and retry" heap: "8K".
+  try Suite::edit workspace: workspace relative: main
+    from: "  ASSERT(A.Open(h, size) = A.NoMemory);\n  ASSERT(A.Capacity(h) = -1);\n  size := 4096;\n" with: "".
+  try profile workspace: workspace label: "two-page control" heap: "32K".
+
+  try Suite::copy workspace: workspace root: (workspace suite) relative: "Main.ob" to: main.
+  try Suite::copy workspace: workspace root: (workspace suite) relative: "Refusal.ob" to: "stdlib/src/Refusal.ob".
+  count := try inject workspace: workspace.
+  try Suite::require that: (count = newSites)
+    else: ((("Review NEW coverage, expected " append: (Text from: newSites)) append: " sites, found ") append: (Text from: count)).
+  try profile workspace: workspace label: "injected refusals" heap: "2M".
+  ret Ok { v: "passed" }.
+].
+
+;; --- entries ------------------------------------------------------------------------------
+
+export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
+  w := try Suite::open stdlib: stdlib suite: "new-refusal" scratch: scratch gritpack: gritpack compiler: compiler.
+  ret Suite::close workspace: w outcome: (inside workspace: w).
+].

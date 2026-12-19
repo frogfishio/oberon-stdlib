@@ -1,0 +1,115 @@
+MODULE IO.Relay;
+IMPORT IO, T := IO.Transfer, Bytes;
+
+(* Caller owns both endpoints and the scratch array. While output is
+   pending, [start, start + pending) in that array is the only live range.
+   done counts bytes accepted by the sink, or consumed by Discard. *)
+CONST Stream = 1; Exact = 2; Skip = 3; Maximum = 9223372036854775807;
+TYPE State* = RECORD
+  mode, size, target, done, start, pending: INTEGER;
+  base, left, offered, status: INTEGER;
+  active, refused: BOOLEAN
+END;
+
+PROCEDURE Active*(r: State): BOOLEAN;
+BEGIN RETURN r.active END Active;
+
+PROCEDURE Done*(r: State): INTEGER;
+BEGIN RETURN r.done END Done;
+
+PROCEDURE Rest*(r: State; VAR part: Bytes.Range);
+BEGIN part.start := r.start; part.count := r.pending END Rest;
+
+PROCEDURE Begin(VAR r: State; mode, size, count: INTEGER): INTEGER;
+VAR status: INTEGER; fresh: State;
+BEGIN
+  IF r.active THEN status := IO.Busy
+  ELSIF (count < 0) OR (size < 0) OR ((count > 0) & (size = 0)) THEN
+    status := IO.InvalidRange
+  ELSE
+    r := fresh; r.mode := mode; r.size := size; r.target := count;
+    r.active := count > 0; r.status := IO.Ok; status := IO.Ok
+  END
+RETURN status END Begin;
+
+PROCEDURE Copy*(VAR r: State; size: INTEGER): INTEGER;
+BEGIN RETURN Begin(r, Stream, size, Maximum) END Copy;
+
+PROCEDURE CopyN*(VAR r: State; size, count: INTEGER): INTEGER;
+BEGIN RETURN Begin(r, Exact, size, count) END CopyN;
+
+PROCEDURE Discard*(VAR r: State; size, count: INTEGER): INTEGER;
+BEGIN RETURN Begin(r, Skip, size, count) END Discard;
+
+PROCEDURE Resume*(VAR r: State; size, calls: INTEGER);
+BEGIN
+  r.base := r.done; r.offered := 0; r.left := 0;
+  r.refused := (r.mode = 0) OR (size # r.size) OR (calls <= 0);
+  IF ~r.refused & r.active THEN r.left := calls; r.status := IO.Ok END
+END Resume;
+
+(* One offer per provider call. A short read switches to output immediately.
+   A short write advances only the start of the live range. *)
+PROCEDURE Next*(VAR r: State; VAR direction, start, count: INTEGER): BOOLEAN;
+VAR more: BOOLEAN;
+BEGIN
+  more := r.active & (r.left > 0) & (r.status = IO.Ok);
+  IF more THEN
+    IF r.pending > 0 THEN direction := T.Write; start := r.start; count := r.pending
+    ELSE
+      direction := T.Read; start := 0; count := r.target - r.done;
+      IF count > r.size THEN count := r.size END
+    END;
+    r.offered := count
+  END
+RETURN more END Next;
+
+PROCEDURE Step*(VAR r: State; status, n: INTEGER);
+VAR direction: INTEGER;
+BEGIN
+  IF r.active THEN
+    IF r.pending > 0 THEN direction := T.Write ELSE direction := T.Read END;
+    r.status := T.Outcome(direction, r.offered, status, n);
+    IF r.offered > 0 THEN DEC(r.left); r.offered := 0 END;
+    IF r.status = IO.Ok THEN
+      IF direction = T.Write THEN
+        INC(r.done, n); DEC(r.pending, n);
+        IF r.pending = 0 THEN r.start := 0 ELSE INC(r.start, n) END
+      ELSIF r.mode = Skip THEN INC(r.done, n)
+      ELSE r.pending := n
+      END;
+      IF r.done = r.target THEN
+        r.active := FALSE;
+        (* No further stream byte could be counted. Never read ahead. *)
+        IF r.mode = Stream THEN r.status := IO.InvalidRange END
+      END
+    ELSIF r.status = IO.End THEN
+      r.active := FALSE;
+      IF r.mode = Stream THEN r.status := IO.Ok
+      ELSIF r.done > 0 THEN r.status := IO.Truncated END
+    ELSE
+      r.active := (r.status = IO.WouldBlock) OR (r.status = IO.NoSpace)
+                  OR (r.status = IO.Busy) OR (r.status = IO.InvalidRange)
+    END
+  END
+END Step;
+
+PROCEDURE Finish*(VAR r: State; VAR n: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  n := r.done - r.base; r.base := r.done; r.left := 0; r.offered := 0;
+  IF r.refused OR (r.mode = 0) THEN status := IO.InvalidRange
+  ELSIF r.active & (r.status = IO.Ok) THEN status := IO.Busy
+  ELSE status := r.status
+  END
+RETURN status END Finish;
+
+PROCEDURE Cancel*(VAR r: State): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := r.active;
+  IF ok THEN
+    r.active := FALSE; r.status := IO.Closed; r.offered := 0; r.refused := FALSE
+  END
+RETURN ok END Cancel;
+END IO.Relay.

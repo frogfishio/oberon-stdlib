@@ -1,0 +1,50 @@
+;; Build a public Binary client with independent integer and wire oracles.
+;;
+;; The client is tests/binary/src plus Vectors.ob, which this module writes
+;; into the private workspace, as tests/binary/vectors.py does. The generator
+;; is Oberon::BinaryVectors (tests/binary/vectors/vectors.capt), which the
+;; host-free suite uses too: typed Oberon calls whose expected values come
+;; from unbounded integer arithmetic, never from the library.
+;;
+;; The client is built heap-free, unoptimized and with -O, and must exit 0.
+;; Then WrongType.ob, alone as Main, must be refused with exit 1 and
+;; "expected UINT64 expression, found INTEGER". The suite has no fixture
+;; models: the generated expectations are checked by the native client only.
+;;
+;;   native stdlib: P scratch: S gritpack: G [compiler: C]
+;;                        the vectors generated, every import bound, and,
+;;                        given C, both builds run and the refusal
+module Oberon::BinaryCheck.
+
+use Oberon::BinaryVectors.
+use Oberon::Suite.
+
+;; --- the native client -----------------------------------------------------------
+
+inside workspace: Suite::Workspace -> Result[Text] [
+  try Suite::addBoth workspace: workspace.
+  package := Suite::suiteName workspace: workspace.
+  generated := try BinaryVectors::generate stdlib: (workspace stdlib).
+  (generated said) forEach: [ :line | report text: line ].
+  try Suite::write workspace: workspace relative: (package append: "/src/Vectors.ob") content: (generated source).
+  try Suite::bindImports workspace: workspace requiring: #( "Main", "Binary", "Bytes" ).
+  (workspace compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: "passed, without a compiler" } ].
+  try Suite::buildAndRun workspace: workspace flags: #( "--heap", "none" ) out: "binary-client"
+    building: 90s running: 60s.
+  report text: "Heap-free Binary passed unoptimized".
+  try Suite::buildAndRun workspace: workspace flags: #( "--heap", "none", "-O" ) out: "binary-client"
+    building: 90s running: 60s.
+  report text: "Heap-free Binary passed ['-O']".
+  ;; Require a type error, not an accidental rejection during package setup.
+  try Suite::onlyMain workspace: workspace file: "WrongType.ob".
+  try Suite::refuse workspace: workspace diagnostics: #( "expected UINT64 expression, found INTEGER" ).
+  report text: "WriteU64LE rejects implicit INTEGER conversion".
+  ret Ok { v: "passed" }.
+].
+
+;; --- entries ------------------------------------------------------------------------------
+
+export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
+  w := try Suite::open stdlib: stdlib suite: "binary" scratch: scratch gritpack: gritpack compiler: compiler.
+  ret Suite::close workspace: w outcome: (inside workspace: w).
+].

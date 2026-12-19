@@ -1,0 +1,87 @@
+MODULE Main;
+IMPORT IO, Bytes, F := IO.Files, T := IO.Transfer, FC := FileCases;
+
+(* The file provider on the deterministic Host.Files fault binding of the
+   files suite: short reads and writes, storage exhaustion, zero progress,
+   impossible counts, bytes with a failure and a failing read. *)
+CONST HostReads = 1; HostWrites = 3;
+EXTERN "C" PROCEDURE Config(limit, readError, closeError: INTEGER) ["fixture_config"];
+EXTERN "C" PROCEDURE Calls(kind: INTEGER): INTEGER ["fixture_count"];
+EXTERN "C" PROCEDURE Writes(limit, budget, fault: INTEGER) ["fixture_writes"];
+EXTERN "C" PROCEDURE FailRead(at: INTEGER) ["fixture_fail_read"];
+
+PROCEDURE ShortReads;
+VAR f: F.File; a4: ARRAY 4 OF BYTE; a6: ARRAY 6 OF BYTE; part: Bytes.Range; n, reads: INTEGER;
+BEGIN
+  Config(1, 0, 0);
+  ASSERT(F.OpenRead(f, "stream") = IO.Ok);
+  reads := Calls(HostReads);
+  FC.Seed(a4); ASSERT(F.ReadExact(f, a4, n) = IO.Ok); ASSERT(n = 4);
+  ASSERT(Calls(HostReads) - reads = 4);   (* one host read per byte, no probe *)
+  ASSERT(FC.Holds(a4, 0, 4, 0));
+  part.start := 6; part.count := 0;
+  ASSERT(F.ReadExactRange(f, a6, part, n) = IO.Ok); ASSERT(Calls(HostReads) - reads = 4);
+  (* A read failing after one byte: progress first, the detail on the file *)
+  FailRead(2); FC.Seed(a4);
+  ASSERT(F.ReadExact(f, a4, n) = IO.Failed); ASSERT(n = 1); ASSERT(F.Reason(f) = F.Denied);
+  ASSERT(FC.Holds(a4, 0, 1, 4));
+  (* A failed transfer is latched by IO.Files: no further host read *)
+  reads := Calls(HostReads);
+  ASSERT(F.ReadExact(f, a4, n) = IO.Failed); ASSERT(n = 0);
+  ASSERT(Calls(HostReads) = reads);
+  ASSERT(F.Close(f) = IO.Ok);
+  Config(2, 0, 0); FC.Frames; Config(0, 0, 0)
+END ShortReads;
+
+PROCEDURE ShortWrites;
+VAR f: F.File; a8: ARRAY 8 OF BYTE; t: T.State; part, rest: Bytes.Range; n, i: INTEGER;
+BEGIN
+  FOR i := 0 TO 7 DO a8[i] := FC.Byte(i) END;
+  (* One byte per host write, storage exhausted after six bytes *)
+  Writes(1, 6, 0);
+  ASSERT(F.OpenTruncate(f, "resumed") = IO.Ok);
+  part.start := 0; part.count := 8;
+  ASSERT(T.Begin(t, T.Write, LEN(a8), part) = IO.Ok);
+  ASSERT(F.WriteTransfer(f, a8, t, n) = IO.NoSpace); ASSERT(n = 6);
+  ASSERT(F.Reason(f) = F.StorageFull); ASSERT(Calls(HostWrites) = 7);
+  T.Rest(t, rest); ASSERT((rest.start = 6) & (rest.count = 2)); ASSERT(T.Active(t));
+  (* A zero-length or invalid WriteAllRange makes no host call and keeps the
+     detail of the last failure (IO-FILES.md, shared WriteAllRange pump). *)
+  part.start := 3; part.count := 0;
+  n := 77; ASSERT(F.WriteAllRange(f, a8, part, n) = IO.Ok); ASSERT(n = 0);
+  ASSERT(F.Reason(f) = F.StorageFull);
+  part.start := 9; part.count := 0;
+  n := 77; ASSERT(F.WriteAllRange(f, a8, part, n) = IO.InvalidRange); ASSERT(n = 0);
+  ASSERT(F.Reason(f) = F.StorageFull); ASSERT(Calls(HostWrites) = 7);   (* unchanged *)
+  (* Space recovers: resume the suffix only *)
+  Writes(0, -1, 0);
+  ASSERT(F.WriteTransfer(f, a8, t, n) = IO.Ok); ASSERT(n = 2); ASSERT(Calls(HostWrites) = 1);
+  ASSERT(F.Close(f) = IO.Ok)
+END ShortWrites;
+
+PROCEDURE Faults;
+VAR f: F.File; a2: ARRAY 2 OF BYTE; n: INTEGER;
+BEGIN
+  a2[0] := FC.Byte(0); a2[1] := FC.Byte(1);
+  ASSERT(F.OpenTruncate(f, "faulted") = IO.Ok);
+  Writes(0, -1, 0); ASSERT(F.WriteAll(f, a2, n) = IO.Ok); ASSERT(n = 2);
+  Writes(0, -1, 1);   (* host reports success with zero bytes *)
+  n := 77; ASSERT(F.WriteAll(f, a2, n) = IO.NoProgress); ASSERT(n = 0);
+  ASSERT(F.Close(f) = IO.Ok);
+  ASSERT(F.OpenTruncate(f, "excess") = IO.Ok);
+  Writes(0, -1, 2);   (* host reports one byte more than offered *)
+  n := 77; ASSERT(F.WriteAll(f, a2, n) = IO.ProviderError); ASSERT(n = 0);
+  ASSERT(F.Close(f) = IO.Ok);
+  ASSERT(F.OpenTruncate(f, "excess") = IO.Ok);
+  Writes(0, -1, 3);   (* host reports a byte together with a failure *)
+  n := 77; ASSERT(F.WriteAll(f, a2, n) = IO.ProviderError); ASSERT(n = 0);
+  ASSERT(F.Close(f) = IO.Ok);
+  Writes(0, -1, 0)
+END Faults;
+
+PROCEDURE main*(): INTEGER;
+BEGIN
+  FC.Run; ShortReads; ShortWrites; Faults;
+  RETURN 0
+END main;
+END Main.

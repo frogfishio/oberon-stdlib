@@ -1,0 +1,26 @@
+MODULE Text.Parse;
+IMPORT Bytes;
+
+(* Invalid coordinates have no diagnostic byte. Check before computing the end. *)
+PROCEDURE IntegerField*(src: ARRAY OF BYTE; part: Bytes.Range;
+                        VAR value, errorAt: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF Bytes.ValidRange(LEN(src), part.start, part.count) THEN
+    status := DecimalSpan(src, part.start, part.start + part.count, value, errorAt)
+  ELSE errorAt := -1; status := InvalidRange
+  END;
+  RETURN status
+END IntegerField;
+
+PROCEDURE BooleanField*(src: ARRAY OF BYTE; part: Bytes.Range;
+                        VAR value: BOOLEAN; VAR errorAt: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF Bytes.ValidRange(LEN(src), part.start, part.count) THEN
+    status := BooleanSpan(src, part.start, part.start + part.count, value, errorAt)
+  ELSE errorAt := -1; status := InvalidRange
+  END;
+  RETURN status
+END BooleanField;
+END Text.Parse.

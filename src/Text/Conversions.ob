@@ -1,0 +1,76 @@
+MODULE Text;
+IMPORT P := Text.Parse, F := Text.Format, Bytes;
+
+(* The grammars are ASCII. One byte per scalar preserves positions. A
+   non-ASCII scalar and NUL are both invalid in either token. *)
+PROCEDURE TokenByte(ch: CHAR): INTEGER;
+VAR code: INTEGER;
+BEGIN
+  code := ORD(ch);
+  IF code > 127 THEN code := 0 END;
+  RETURN code
+END TokenByte;
+
+PROCEDURE ParseIntBase*(s: STRING; base: INTEGER; VAR value, errorAt: INTEGER): INTEGER;
+(* Optional sign, then digits of base. Positions count scalars in s. Only the
+   last zero of a leading run is copied, so the token holds at most a sign, that
+   zero and 65 significant digits. Any 65th significant digit overflows, so a
+   longer suffix cannot affect the first error. The kept zero stops a later
+   sign from being read as the first one. No STRING is built. *)
+VAR token: ARRAY 67 OF BYTE; part: Bytes.Range; i, skipped, status: INTEGER;
+BEGIN
+  i := 0; part.start := 0; part.count := 0;
+  IF (LEN(s) > 0) & ((s[0] = 2BX) OR (s[0] = 2DX)) THEN
+    token[0] := ORD(s[0]); INC(i); INC(part.count)
+  END;
+  WHILE (i < LEN(s) - 1) & (s[i] = 30X) & (s[i + 1] = 30X) DO INC(i) END;
+  skipped := i - part.count;
+  WHILE (i < LEN(s)) & (part.count < LEN(token)) DO
+    token[part.count] := TokenByte(s[i]); INC(i); INC(part.count)
+  END;
+  status := P.IntegerBaseField(token, part, base, value, errorAt);
+  IF errorAt >= 0 THEN errorAt := errorAt + skipped END;
+  RETURN status
+END ParseIntBase;
+
+PROCEDURE ParseInt*(s: STRING; VAR value, errorAt: INTEGER): INTEGER;
+BEGIN RETURN ParseIntBase(s, 10, value, errorAt)
+END ParseInt;
+
+PROCEDURE FromIntBase*(value, base: INTEGER): STRING;
+(* Canonical lowercase spelling. A base outside 2 .. 36 traps: a STRING has
+   no refusal value. Validate dynamic bases with Text.Format.IntegerBase. *)
+VAR digits: ARRAY F.IntegerBaseMaxBytes + 1 OF CHAR; count: INTEGER;
+BEGIN
+  ASSERT((base >= 2) & (base <= 36));
+  count := F.IntegerBase(digits, value, base);
+  ASSERT(count >= 0);
+  RETURN STR(digits)
+END FromIntBase;
+
+PROCEDURE FromInt*(value: INTEGER): STRING;
+VAR digits: ARRAY F.IntegerMaxBytes + 1 OF CHAR; count: INTEGER;
+BEGIN
+  count := F.Integer(digits, value);
+  ASSERT(count >= 0);
+  RETURN STR(digits)
+END FromInt;
+
+PROCEDURE ParseBool*(s: STRING; VAR value: BOOLEAN; VAR errorAt: INTEGER): INTEGER;
+(* Five letters plus the first possible extra scalar. *)
+VAR token: ARRAY 6 OF BYTE; part: Bytes.Range;
+BEGIN
+  part.start := 0; part.count := 0;
+  WHILE (part.count < LEN(s)) & (part.count < LEN(token)) DO
+    token[part.count] := TokenByte(s[part.count]); INC(part.count)
+  END;
+  RETURN P.BooleanField(token, part, value, errorAt)
+END ParseBool;
+
+PROCEDURE FromBool*(value: BOOLEAN): STRING;
+VAR result: STRING;
+BEGIN
+  IF value THEN result := "true" ELSE result := "false" END;
+  RETURN result
+END FromBool;
+END Text.

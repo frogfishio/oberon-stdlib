@@ -1,0 +1,169 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+MODULE Text.Fmt;
+(* Formatted fields: minimum width, alignment, fill, integer base and fixed
+   places (TEXT-FMT.md). Each call builds one complete field, validating every
+   option first, and then either replaces result or appends the field to a
+   builder in one atomic Text.Builder.Append. On failure result and the
+   builder are unchanged. Digits come from Text.Format (integers) and
+   Text.Real.FixedBytes (fixed places); this module adds layout only. *)
+IMPORT Text, B := Text.Builder, R := Text.Real, U := Text.UTF8;
+
+CONST
+  Ok* = 0; InvalidWidth* = 1; InvalidAlign* = 2; InvalidBase* = 3;
+  InvalidPrecision* = 4; NonFinite* = 5; TooLarge* = 6; NoSpace* = 7;
+  Right* = 0; Left* = 1; Center* = 2;
+  MaxWidth* = 4096; MaxPlaces* = R.MaxPlaces;
+  MaxInt = 9223372036854775807;
+  MaxFinite = 1.7976931348623157E+308;
+
+TYPE Style* = RECORD
+  width*, align*: INTEGER;
+  fill*: CHAR          (* 0X selects a space *)
+END;
+
+PROCEDURE Default*(VAR style: Style);
+BEGIN style.width := 0; style.align := Right; style.fill := 0X
+END Default;
+
+(* Lowercase base-16 spelling with a minus sign for negatives. *)
+PROCEDURE Hex*(value: INTEGER): STRING;
+BEGIN RETURN Text.FromIntBase(value, 16)
+END Hex;
+
+PROCEDURE CheckStyle(style: Style): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF (style.width < 0) OR (style.width > MaxWidth) THEN status := InvalidWidth
+  ELSIF (style.align < Right) OR (style.align > Center) THEN status := InvalidAlign
+  ELSE status := Ok
+  END;
+  RETURN status
+END CheckStyle;
+
+(* Pad content to style.width scalars. A right-aligned number with fill 0
+   keeps a leading minus sign in front of the zeros. Sizes are checked by
+   subtraction before anything is built. *)
+PROCEDURE Layout(content: STRING; numeric: BOOLEAN; style: Style; VAR field: STRING): INTEGER;
+VAR pad, before, after, padBytes, status: INTEGER; fill: CHAR;
+    left, right, rest: STRING; ok: BOOLEAN;
+BEGIN
+  status := Ok;
+  pad := style.width - LEN(content);
+  IF pad < 0 THEN pad := 0 END;
+  fill := style.fill;
+  IF fill = 0X THEN fill := " " END;
+  padBytes := pad * U.Width(ORD(fill));             (* at most MaxWidth * 4 *)
+  IF Text.UTF8Length(content) > MaxInt - padBytes THEN status := TooLarge
+  ELSIF pad = 0 THEN field := content
+  ELSE
+    IF style.align = Right THEN before := pad; after := 0
+    ELSIF style.align = Left THEN before := 0; after := pad
+    ELSE before := pad DIV 2; after := pad - before
+    END;
+    ok := Text.Repeat(STR(fill), before, left) & Text.Repeat(STR(fill), after, right);
+    ASSERT(ok);
+    IF numeric & (style.align = Right) & (fill = "0") & (LEN(content) > 0) & (content[0] = "-") THEN
+      ok := Text.Substr(content, 1, LEN(content) - 1, rest); ASSERT(ok);
+      field := "-" + left + rest
+    ELSE
+      field := left + content + right
+    END
+  END;
+  RETURN status
+END Layout;
+
+PROCEDURE IntContent(value, base: INTEGER; style: Style; VAR field: STRING): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  status := CheckStyle(style);
+  IF (status = Ok) & ((base < 2) OR (base > 36)) THEN status := InvalidBase END;
+  IF status = Ok THEN status := Layout(Text.FromIntBase(value, base), TRUE, style, field) END;
+  RETURN status
+END IntContent;
+
+PROCEDURE FixedContent(value: REAL; places: INTEGER; style: Style; VAR field: STRING): INTEGER;
+VAR bytes: ARRAY R.FixedMaxBytes OF BYTE; chars: ARRAY R.FixedMaxBytes + 1 OF CHAR;
+    status, n, i: INTEGER;
+BEGIN
+  status := CheckStyle(style);
+  IF status = Ok THEN
+    IF (places < 0) OR (places > MaxPlaces) THEN status := InvalidPrecision
+    ELSIF (value # value) OR (ABS(value) > MaxFinite) THEN status := NonFinite
+    END
+  END;
+  IF status = Ok THEN
+    n := R.FixedBytes(bytes, value, places); ASSERT(n >= 0);
+    FOR i := 0 TO n - 1 DO chars[i] := CHR(bytes[i]) END;
+    chars[n] := 0X;
+    status := Layout(STR(chars), TRUE, style, field)
+  END;
+  RETURN status
+END FixedContent;
+
+PROCEDURE TextContent(value: STRING; style: Style; VAR field: STRING): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  status := CheckStyle(style);
+  IF status = Ok THEN status := Layout(value, FALSE, style, field) END;
+  RETURN status
+END TextContent;
+
+(* Commit a complete field to a builder in one atomic append. *)
+PROCEDURE Commit(VAR b: B.Builder; status: INTEGER; field: STRING): INTEGER;
+BEGIN
+  IF (status = Ok) & ~B.Append(b, field) THEN status := NoSpace END;
+  RETURN status
+END Commit;
+
+(* Text passes through unchanged, including NUL, line breaks and combining
+   marks; width counts scalars. *)
+PROCEDURE TextField*(value: STRING; style: Style; VAR result: STRING): INTEGER;
+VAR field: STRING; status: INTEGER;
+BEGIN
+  status := TextContent(value, style, field);
+  IF status = Ok THEN result := field END;
+  RETURN status
+END TextField;
+
+PROCEDURE Int*(value, base: INTEGER; style: Style; VAR result: STRING): INTEGER;
+VAR field: STRING; status: INTEGER;
+BEGIN
+  status := IntContent(value, base, style, field);
+  IF status = Ok THEN result := field END;
+  RETURN status
+END Int;
+
+PROCEDURE Fixed*(value: REAL; places: INTEGER; style: Style; VAR result: STRING): INTEGER;
+VAR field: STRING; status: INTEGER;
+BEGIN
+  status := FixedContent(value, places, style, field);
+  IF status = Ok THEN result := field END;
+  RETURN status
+END Fixed;
+
+PROCEDURE AppendText*(VAR b: B.Builder; value: STRING; style: Style): INTEGER;
+VAR field: STRING; status: INTEGER;
+BEGIN
+  field := "";
+  status := TextContent(value, style, field);
+  RETURN Commit(b, status, field)
+END AppendText;
+
+PROCEDURE AppendInt*(VAR b: B.Builder; value, base: INTEGER; style: Style): INTEGER;
+VAR field: STRING; status: INTEGER;
+BEGIN
+  field := "";
+  status := IntContent(value, base, style, field);
+  RETURN Commit(b, status, field)
+END AppendInt;
+
+PROCEDURE AppendFixed*(VAR b: B.Builder; value: REAL; places: INTEGER; style: Style): INTEGER;
+VAR field: STRING; status: INTEGER;
+BEGIN
+  field := "";
+  status := FixedContent(value, places, style, field);
+  RETURN Commit(b, status, field)
+END AppendFixed;
+END Text.Fmt.

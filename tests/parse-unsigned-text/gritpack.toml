@@ -1,0 +1,10 @@
+[package]
+name = "@oberon/test-parse-unsigned-text"
+version = "0.1.0"
+dialect = "oberon/07z"
+encoding = "source/utf8"
+description = "Managed STRING UINT64 conversions: Text.ParseUInt, FromUInt and the base forms."
+files = ["src/**"]
+
+[dependencies]
+"@oberon/stdlib" = "=1.0.0-rc.3"

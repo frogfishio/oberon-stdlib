@@ -1,0 +1,139 @@
+MODULE Main;
+IMPORT Text, P := Text.Parse, Bytes;
+
+PROCEDURE ReadNumber(s: STRING; expected, position, wanted: INTEGER);
+VAR value, at, status: INTEGER;
+BEGIN
+  value := 42; at := 77;
+  status := Text.ParseInt(s, value, at);
+  ASSERT((status = expected) & (at = position));
+  IF status = P.Ok THEN ASSERT(value = wanted) ELSE ASSERT(value = 42) END
+END ReadNumber;
+
+PROCEDURE Port(line: STRING; expected, position: INTEGER);
+VAR key, field: STRING; port, at, status: INTEGER;
+BEGIN
+  ASSERT(Text.Cut(line, "=", key, field)); ASSERT(key = "port");
+  port := 42; at := 77;
+  status := Text.ParseInt(Text.Trim(field), port, at);
+  ASSERT((status = expected) & (at = position) & (port = 42));
+  IF status = P.Ok THEN ASSERT(Text.FromInt(port) = "42") END
+END Port;
+
+PROCEDURE RoundNumber(value: INTEGER; canonical: STRING);
+VAR s: STRING;
+BEGIN
+  s := Text.FromInt(value); ASSERT(s = canonical);
+  ReadNumber(s, P.Ok, -1, value)
+END RoundNumber;
+
+PROCEDURE CheckFlag(s: STRING; expected, position: INTEGER; wanted: BOOLEAN);
+VAR value: BOOLEAN; at, status: INTEGER;
+BEGIN
+  value := ~wanted; at := 77;
+  status := Text.ParseBool(s, value, at);
+  ASSERT((status = expected) & (at = position));
+  IF status = P.Ok THEN ASSERT(value = wanted) ELSE ASSERT(value # wanted) END
+END CheckFlag;
+
+(* For ASCII, scalar and byte positions coincide. Compare the bounded
+   adapter with a parser that sees the entire unmodified token. *)
+PROCEDURE SameNumber(s: STRING);
+VAR data: ARRAY 64 OF BYTE; part: Bytes.Range;
+    a, b, pos, offset, status, expected: INTEGER;
+BEGIN
+  data := Text.Encode(s); part.start := 0; part.count := LEN(s);
+  a := 42; b := 42; pos := 77; offset := 77;
+  expected := P.IntegerField(data, part, a, offset);
+  status := Text.ParseInt(s, b, pos);
+  ASSERT((status = expected) & (pos = offset) & (a = b))
+END SameNumber;
+
+PROCEDURE SameFlag(s: STRING);
+VAR data: ARRAY 8 OF BYTE; part: Bytes.Range; a, b: BOOLEAN;
+    pos, offset, status, expected: INTEGER;
+BEGIN
+  data := Text.Encode(s); part.start := 0; part.count := LEN(s);
+  a := TRUE; b := TRUE; pos := 77; offset := 77;
+  expected := P.BooleanField(data, part, a, offset);
+  status := Text.ParseBool(s, b, pos);
+  ASSERT((status = expected) & (pos = offset) & (a = b))
+END SameFlag;
+
+PROCEDURE CompareTokens;
+VAR sign, n: INTEGER; prefix, ch: STRING;
+BEGIN
+  FOR sign := 0 TO 2 DO
+    IF sign = 0 THEN prefix := ""
+    ELSIF sign = 1 THEN prefix := "+"
+    ELSE prefix := "-"
+    END;
+    FOR n := 0 TO 24 DO
+      SameNumber(prefix); SameNumber(prefix + "+2"); SameNumber(prefix + "\0");
+      SameNumber(prefix + "9223372036854775807");
+      SameNumber(prefix + "9223372036854775808");
+      SameNumber(prefix + "9223372036854775807x");
+      SameNumber(prefix + "10000000000000000000");
+      SameNumber(prefix + "1000000000000000000\0");
+      prefix := prefix + "0"
+    END
+  END;
+  FOR n := 0 TO 127 DO
+    ch := STR(CHR(n));
+    SameFlag("tru" + ch); SameFlag("fals" + ch);
+    SameFlag("true" + ch); SameFlag("false" + ch + "x")
+  END
+END CompareTokens;
+
+PROCEDURE ConvertText;
+CONST Largest = 9223372036854775807; Smallest = -9223372036854775807 - 1;
+VAR zeros: STRING; i: INTEGER;
+BEGIN
+  CompareTokens;
+  (* T25: the caller controls trimming and the diagnostic coordinate space. *)
+  Port("port=", P.MissingDigits, 0);
+  Port("port= 90x0", P.InvalidDigit, 2);
+  Port("port=0042", P.Ok, -1);
+
+  (* T26: canonical decimal and the first overflowing digit. *)
+  RoundNumber(Smallest, "-9223372036854775808");
+  RoundNumber(Largest, "9223372036854775807");
+  RoundNumber(0, "0"); RoundNumber(-17, "-17"); RoundNumber(42, "42");
+  ReadNumber("9223372036854775808", P.Overflow, 18, 0);
+  ReadNumber("-9223372036854775809", P.Overflow, 19, 0);
+  ReadNumber("10000000000000000000x", P.Overflow, 19, 0);
+  ReadNumber("+", P.MissingDigits, 1, 0);
+  ReadNumber("-", P.MissingDigits, 1, 0);
+  ReadNumber("-0", P.Ok, -1, 0);
+  ReadNumber("+0043", P.Ok, -1, 43);
+
+  (* T27: no implicit trimming, terminator or Unicode digit conversion. *)
+  ReadNumber(" 1", P.InvalidDigit, 0, 0);
+  ReadNumber("1\0", P.InvalidDigit, 1, 0);
+  ReadNumber("12🙂", P.InvalidDigit, 2, 0);
+  ReadNumber("１", P.InvalidDigit, 0, 0);
+  ReadNumber("1 ", P.InvalidDigit, 1, 0);
+  ReadNumber("00+1", P.InvalidDigit, 2, 0);
+  ReadNumber("-00-2", P.InvalidDigit, 3, 0);
+  zeros := "0";
+  FOR i := 1 TO 13 DO zeros := zeros + zeros END;
+  ReadNumber(zeros, P.Ok, -1, 0);
+  ReadNumber("-" + zeros + "9223372036854775808", P.Ok, -1, Smallest);
+  ReadNumber("+" + zeros + "9223372036854775807", P.Ok, -1, Largest);
+  ReadNumber("+" + zeros + "9223372036854775807x", P.InvalidDigit, 8212, 0);
+  ReadNumber("-" + zeros + "10000000000000000000", P.Overflow, 8212, 0);
+  ReadNumber(zeros + "🙂", P.InvalidDigit, 8192, 0);
+
+  (* T28: FALSE is a successful result. *)
+  ASSERT(Text.FromBool(TRUE) = "true"); ASSERT(Text.FromBool(FALSE) = "false");
+  CheckFlag(Text.FromBool(TRUE), P.Ok, -1, TRUE);
+  CheckFlag(Text.FromBool(FALSE), P.Ok, -1, FALSE);
+  CheckFlag("True", P.InvalidBoolean, 0, FALSE);
+  CheckFlag("fals", P.InvalidBoolean, 4, FALSE);
+  CheckFlag("", P.InvalidBoolean, 0, FALSE);
+  CheckFlag("true\0", P.InvalidBoolean, 4, TRUE);
+  CheckFlag("false🙂extra", P.InvalidBoolean, 5, FALSE);
+  CheckFlag("trué", P.InvalidBoolean, 3, TRUE);
+  CheckFlag(" true", P.InvalidBoolean, 0, TRUE)
+END ConvertText;
+END Main.

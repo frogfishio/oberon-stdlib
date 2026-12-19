@@ -1,0 +1,12 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+MODULE IO.Fmt;
+PROCEDURE HexByte*(value: BYTE; VAR high: BYTE; VAR low: BYTE);
+VAR h, l: INTEGER;
+BEGIN
+  h := value DIV 16; l := value MOD 16;
+  IF h < 10 THEN high := 48 + h ELSE high := 87 + h END;
+  IF l < 10 THEN low := 48 + l ELSE low := 87 + l END
+END HexByte;
+END IO.Fmt.

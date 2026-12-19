@@ -1,0 +1,17 @@
+MODULE Main;
+IMPORT R := IO.Relay, IO, T := IO.Transfer;
+PROCEDURE main*(): INTEGER;
+VAR r: R.State; d, p, n, i: INTEGER;
+BEGIN
+  ASSERT(R.Copy(r,4) = IO.Ok); R.Resume(r,4,10);
+  FOR i := 1 TO 4 DO
+    ASSERT(R.Next(r,d,p,n)); ASSERT(p = 0);
+    IF ODD(i) THEN ASSERT(d = T.Read) ELSE ASSERT(d = T.Write) END;
+    IF i <= 2 THEN ASSERT(n = 4) ELSE ASSERT(n = 3) END;
+    R.Step(r,IO.Ok,n)
+  END;
+  ASSERT(~R.Next(r,d,p,n)); ASSERT(~R.Active(r));
+  ASSERT(R.Finish(r,n) = IO.InvalidRange); ASSERT(n = 7)
+  RETURN 0
+END main;
+END Main.

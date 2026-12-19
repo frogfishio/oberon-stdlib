@@ -1,0 +1,37 @@
+MODULE Text;
+
+(* A line remains while cursor < LEN(source), so the zero record and an
+   empty source are both exhausted. Lines end at LF or CRLF. A bare CR is
+   payload, as in IO.Lines. A final terminator does not start another line. *)
+TYPE LineScanner* = RECORD
+  source: STRING;
+  cursor: INTEGER
+END;
+
+PROCEDURE ResetLines*(VAR scan: LineScanner);
+BEGIN
+  scan.source := ""; scan.cursor := 0
+END ResetLines;
+
+PROCEDURE Lines*(s: STRING; VAR scan: LineScanner);
+BEGIN
+  scan.source := s; scan.cursor := 0
+END Lines;
+
+PROCEDURE NextLine*(VAR scan: LineScanner; VAR line: STRING): BOOLEAN;
+VAR active: BOOLEAN; stop, end: INTEGER;
+BEGIN
+  active := scan.cursor < LEN(scan.source);
+  IF active THEN
+    stop := scan.cursor;
+    WHILE (stop < LEN(scan.source)) & (scan.source[stop] # 0AX) DO INC(stop) END;
+    end := stop;
+    IF (stop < LEN(scan.source)) & (end > scan.cursor) & (scan.source[end - 1] = 0DX) THEN
+      DEC(end)
+    END;
+    line := Extract(scan.source, scan.cursor, end - scan.cursor, KeepCase);
+    IF stop >= LEN(scan.source) - 1 THEN ResetLines(scan) ELSE scan.cursor := stop + 1 END
+  END;
+  RETURN active
+END NextLine;
+END Text.

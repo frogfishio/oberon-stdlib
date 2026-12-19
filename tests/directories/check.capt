@@ -1,0 +1,152 @@
+;; Build real and scripted directory clients in disposable workspaces, as
+;; tests/directories/check.py does.
+;;
+;; Without --provided, check.py runs two workspaces in turn: the scripted
+;; Host.Directories binding (profile/Script.ob) with Scripted.ob as Main, then
+;; the deterministic Linux binding (profile/HostDirectories.ob) with a C shim
+;; and Native.ob over a fixture tree. With --provided, the compiler's own
+;; Host.Directories with Portable.ob as Main and Native.ob over the same tree.
+;; Each client is built once with --heap-stats and must leave no live record.
+;; The suite has no fixture models.
+;;
+;;   native stdlib: P scratch: S gritpack: G [compiler: C]
+;;                        check.py: scripted, then the deterministic binding
+;;   provided stdlib: P scratch: S gritpack: G [compiler: C]
+;;                        check.py --provided
+module Oberon::DirectoriesCheck.
+
+use Oberon::Suite.
+use Std::FileTree.
+use Std::Files.
+
+;; Which client a workspace holds: #scripted, #native (the deterministic
+;; binding) or #provided (the compiler's Host.Directories).
+stage workspace: Suite::Workspace profile: Symbol -> Result[i32] [
+  try Suite::addBoth workspace: workspace.
+  client := (Suite::suiteName workspace: workspace) append: "/src".
+  binding := ((Suite::stdlibName workspace: workspace) append: "/src/HostDirectories.ob").
+  (profile = #provided) ifTrue: [
+    try Suite::copy workspace: workspace root: (workspace suite) relative: "Portable.ob" to: (client append: "/Main.ob").
+  ].
+  (profile = #scripted) ifTrue: [
+    try Suite::copy workspace: workspace root: (workspace suite) relative: "profile/Script.ob" to: binding.
+    try Suite::copy workspace: workspace root: (workspace suite) relative: "Scripted.ob" to: (client append: "/Main.ob").
+  ].
+  (profile = #native) ifTrue: [
+    try Suite::copy workspace: workspace root: (workspace suite) relative: "profile/HostDirectories.ob" to: binding.
+  ].
+  (profile = #scripted) ifFalse: [
+    try Suite::copy workspace: workspace root: (workspace suite) relative: "Native.ob" to: (client append: "/Native.ob").
+  ].
+  ret Ok { v: 0 }.
+].
+
+;; check.py's fixtures(): the tree Native.ob walks.
+fixtures workspace: Suite::Workspace -> Result[i32] [
+  try createDirectories root: (workspace root) relativePath: "work/tree/src/lib" mode: 493.
+  try createDirectories root: (workspace root) relativePath: "work/tree/build" mode: 493.
+  try Suite::write workspace: workspace relative: "work/tree/src/a.ob" content: "ab".
+  try Suite::write workspace: workspace relative: "work/tree/src/lib/b.ob" content: "".
+  try Suite::write workspace: workspace relative: "work/tree/build/generated.ob" content: "four".
+  try Suite::write workspace: workspace relative: "work/tree/README" content: "1234567".
+  try Suite::write workspace: workspace relative: "work/tree/.env" content: "".
+  try createLink root: (workspace root) relativePath: "work/tree/src/back" target: "..".
+  try createLink root: (workspace root) relativePath: "work/tree/broken" target: "missing".
+  try createDirectories root: (workspace root) relativePath: "work/empty" mode: 493.
+  try createDirectories root: (workspace root) relativePath: "work/unicode/é" mode: 493.
+  try Suite::write workspace: workspace relative: "work/unicode/é/🙂" content: "".
+  try createDirectories root: (workspace root) relativePath: "work/swap/src" mode: 493.
+  try createDirectories root: (workspace root) relativePath: "work/outside" mode: 493.
+  try Suite::write workspace: workspace relative: "work/outside/secret" content: "keep".
+  try createDirectories root: (workspace root) relativePath: "work/bad" mode: 493.
+  ;; (root / "bad" / os.fsdecode(b"bad\xff")).touch(): a name that is not UTF-8.
+  bad := try Octets fromHex: "626164ff".
+  try createFileOctets root: (workspace root) relativePath: "work/bad" name: bad
+    content: (Octets fromUtf8: "") mode: 420.
+  ;; os.mkfifo(root / "pipe"): mode 0o666, subject to the umask.
+  try createPipe root: (workspace root) relativePath: "work/pipe" mode: 438.
+  ret Ok { v: 0 }.
+].
+
+;; What a path is, not following a link, or none if nothing is there.
+kind workspace: Suite::Workspace relative: Text -> Result[Option[Symbol]] [
+  state := try observePath root: (workspace root) relativePath: relative.
+  ((state kind) = #Missing) ifTrue: [ ret Ok { v: None } ].
+  ret Ok { v: Some { v: (state kind) } }.
+].
+
+is workspace: Suite::Workspace relative: Text kind: Symbol -> Result[i32] [
+  seen := try kind workspace: workspace relative: relative.
+  found := seen ifSome: [ :k | k = kind ] ifNone: [ false ].
+  ret Suite::require that: found else: ((relative append: " is not a ") append: (Text from: kind)).
+].
+
+absent workspace: Suite::Workspace relative: Text -> Result[i32] [
+  seen := try kind workspace: workspace relative: relative.
+  present := seen ifSome: [ :k | true ] ifNone: [ false ].
+  ret Suite::require that: (present not) else: (relative append: " exists").
+].
+
+holds workspace: Suite::Workspace relative: Text content: Text -> Result[i32] [
+  file := try readFileOctets root: (workspace root) relativePath: relative maxBytes: 1MiB.
+  ret Suite::require that: (((file content) hex) = ((Octets fromUtf8: content) hex))
+    else: ((relative append: " holds ") append: ((file content) hex)).
+].
+
+inside workspace: Suite::Workspace profile: Symbol cc: Option[Path] -> Result[Text] [
+  try stage workspace: workspace profile: profile.
+  graph := try Suite::bindImports workspace: workspace requiring: #( "Main", "IO.Directories", "Host.Directories" ).
+  try Suite::requireProvider graph: graph provider: "Host.Directories" supplied: (profile = #provided).
+  (workspace compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: "passed, without a compiler" } ].
+  flags := #( "--heap-stats" ).
+  (profile = #native) ifTrue: [
+    ;; host.c, compiled to an object by the declared cc the entry was given
+    ;; (coordinator ruling: entry contract), linked into the client.
+    source := try FileTree::join root: (workspace suite) relative: "profile/host.c".
+    fixture := try Suite::cFixture workspace: workspace cc: cc source: source.
+    flags := fixture inject: flags into: [ :all :f | all push: f ].
+  ].
+  program := try Suite::build workspace: workspace flags: flags out: "test" timeout: 10min.
+  try createDirectories root: (workspace root) relativePath: "work" mode: 493.
+  work := try Suite::path workspace: workspace relative: "work".
+  (profile = #scripted) ifFalse: [ try fixtures workspace: workspace ].
+  o := observeProcess program: program args: (List empty: Text) directory: work timeout: 40s
+    stdoutLimit: 16MiB stderrLimit: 16MiB.
+  stderr := ((o stderr) utf8Lossy).
+  ((stderr trimmed) isEmpty) ifFalse: [ report text: (stderr trimmed) ].
+  try Suite::require that: (((Suite::exitOf o: o) = 0) & (Suite::clean stderr: stderr))
+    else: ("test failed: " append: (Suite::said o: o)).
+  (profile = #scripted) ifTrue: [
+    report text: "Scripted preorder, limits, pruning, aliasing and cleanup failures passed".
+    ret Ok { v: "passed" }.
+  ].
+  try is workspace: workspace relative: "work/new" kind: #Directory.
+  try absent workspace: workspace relative: "work/missing".
+  try absent workspace: workspace relative: "work/oops".
+  try is workspace: workspace relative: "work/tree/src/back" kind: #Link.
+  try is workspace: workspace relative: "work/tree/broken" kind: #Link.
+  try holds workspace: workspace relative: "work/tree/README" content: "1234567".
+  try holds workspace: workspace relative: "work/outside/secret" content: "keep".
+  (profile = #native) ifTrue: [
+    try is workspace: workspace relative: "work/swap/src" kind: #Link.
+    try is workspace: workspace relative: "work/moved" kind: #Directory.
+  ].
+  report text: "Native directory entries, metadata, retained names and bounded traversal passed".
+  ret Ok { v: "passed" }.
+].
+
+check stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] profile: Symbol cc: Option[Path] -> Result[Text] [
+  w := try Suite::open stdlib: stdlib suite: "directories" scratch: scratch gritpack: gritpack compiler: compiler.
+  ret Suite::close workspace: w outcome: (inside workspace: w profile: profile cc: cc).
+].
+
+;; --- entries ------------------------------------------------------------------------------
+
+export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] cc: Path -> Result[Text] [
+  try check stdlib: stdlib scratch: scratch gritpack: gritpack compiler: compiler profile: #scripted cc: None.
+  ret check stdlib: stdlib scratch: scratch gritpack: gritpack compiler: compiler profile: #native cc: Some { v: cc }.
+].
+
+export provided stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
+  ret check stdlib: stdlib scratch: scratch gritpack: gritpack compiler: compiler profile: #provided cc: None.
+].

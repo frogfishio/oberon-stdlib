@@ -1,0 +1,4 @@
+MODULE IO;
+CONST Ok* = 0; End* = 1; Truncated* = 2; WouldBlock* = 3; NoSpace* = 4;
+      Closed* = 5; Failed* = 6; InvalidRange* = 7; NoProgress* = 8; ProviderError* = 9; Busy* = 10;
+END IO.

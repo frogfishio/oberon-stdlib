@@ -1,0 +1,21 @@
+MODULE Main;
+IMPORT IO, F := IO.Files, Text;
+
+PROCEDURE main*(): INTEGER;
+VAR f: F.File; report: F.Report; value, seen: BYTES; i, code: INTEGER;
+BEGIN
+  value := Text.Encode("a");
+  FOR i := 1 TO 12 DO value := value + value END;
+  IF F.Create(f, "exclusive") = IO.Ok THEN
+    ASSERT(F.Close(f) = IO.Ok); code := 41
+  ELSE ASSERT(F.Reason(f) = F.Exists); code := 42
+  END;
+  FOR i := 1 TO 40 DO
+    ASSERT(F.Replace("target", value, report) = IO.Ok);
+    ASSERT(report.publication = F.Published);
+    ASSERT(F.ReadAll("target", 4096, seen, report) = IO.Ok);
+    ASSERT(LEN(seen) = 4096)
+  END;
+  RETURN code
+END main;
+END Main.

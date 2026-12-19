@@ -1,0 +1,24 @@
+MODULE Main;
+IMPORT D := IO.Directories, IO;
+
+EXTERN "C" PROCEDURE Live(): INTEGER ["dir_live"];
+EXTERN "C" PROCEDURE Swap(): INTEGER ["dir_swap"];
+
+PROCEDURE Mutation;
+VAR l: D.Limits; c: D.Cursor; e: D.Entry;
+BEGIN
+  Limits(l,8,100,256); ASSERT(D.Walk(c,"swap",l) = IO.Ok);
+  ASSERT(D.Next(c,e) & (e.name = "src")); ASSERT(Live() = 1); ASSERT(Swap() = 0);
+  ASSERT(~D.Next(c,e)); ASSERT((D.Status(c) = IO.Failed) & (e.name = "src"));
+  ASSERT((D.Reason(c) = D.LinkRefused) OR (D.Reason(c) = D.NotDirectory));
+  ASSERT(D.Close(c) = IO.Ok);
+  Limits(l,1,1,256); Count("bad",l,FALSE,0,D.UnrepresentableName);
+  Limits(l,1,0,256); Count("bad",l,FALSE,0,D.EntryLimit)
+END Mutation;
+
+PROCEDURE main*(): INTEGER;
+BEGIN
+  Native; ASSERT(Live() = 0); Mutation; ASSERT(Live() = 0);
+  RETURN 0
+END main;
+END Main.

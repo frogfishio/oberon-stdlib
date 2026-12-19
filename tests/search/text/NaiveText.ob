@@ -1,0 +1,69 @@
+MODULE NaiveText;
+(* Independent STRING reference for the search suite: every candidate is
+   tried from its first scalar. Nothing here calls Text. *)
+
+PROCEDURE At(s, t: STRING; i: INTEGER): BOOLEAN;
+VAR k: INTEGER;
+BEGIN
+  k := 0;
+  WHILE (k < LEN(t)) & (s[i + k] = t[k]) DO INC(k) END;
+  RETURN k = LEN(t)
+END At;
+
+(* The contract: an invalid start (negative, or past the last candidate)
+   gives -1; an empty needle is found at any start in [0, LEN(s)]. *)
+PROCEDURE FindFrom*(s, t: STRING; start: INTEGER): INTEGER;
+VAR i, found: INTEGER;
+BEGIN
+  found := -1;
+  IF (start >= 0) & (start <= LEN(s)) THEN
+    i := start;
+    WHILE (found < 0) & (i + LEN(t) <= LEN(s)) DO
+      IF At(s, t, i) THEN found := i ELSE INC(i) END
+    END
+  END;
+  RETURN found
+END FindFrom;
+
+PROCEDURE LastIndex*(s, t: STRING): INTEGER;
+VAR i: INTEGER;
+BEGIN
+  i := LEN(s) - LEN(t);
+  WHILE (i >= 0) & ~At(s, t, i) DO DEC(i) END;
+  IF i < 0 THEN i := -1 END;
+  RETURN i
+END LastIndex;
+
+(* Non-overlapping, left to right; an empty needle counts nothing. *)
+PROCEDURE Count*(s, t: STRING): INTEGER;
+VAR n, i: INTEGER;
+BEGIN
+  n := 0;
+  IF LEN(t) > 0 THEN
+    i := FindFrom(s, t, 0);
+    WHILE i >= 0 DO INC(n); i := FindFrom(s, t, i + LEN(t)) END
+  END;
+  RETURN n
+END Count;
+
+PROCEDURE Slice*(s: STRING; from, to: INTEGER): STRING;
+VAR r: STRING; k: INTEGER;
+BEGIN
+  r := "";
+  FOR k := from TO to - 1 DO r := r + STR(s[k]) END;
+  RETURN r
+END Slice;
+
+PROCEDURE Replace*(s, t, rep: STRING): STRING;
+VAR r: STRING; cursor, i: INTEGER;
+BEGIN
+  ASSERT(LEN(t) > 0);
+  r := ""; cursor := 0; i := FindFrom(s, t, 0);
+  WHILE i >= 0 DO
+    r := r + Slice(s, cursor, i) + rep; cursor := i + LEN(t);
+    i := FindFrom(s, t, cursor)
+  END;
+  RETURN r + Slice(s, cursor, LEN(s))
+END Replace;
+
+END NaiveText.

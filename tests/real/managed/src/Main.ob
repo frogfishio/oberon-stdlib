@@ -1,0 +1,67 @@
+MODULE Main;
+(* Text.ParseReal and Text.FromReal: positions count scalars, no length
+   limit, the shortest spelling parses back. *)
+IMPORT Text, P := Text.Parse;
+
+VAR zero, negZero, max, minSub: REAL;
+
+PROCEDURE Negative(x: REAL): BOOLEAN;
+BEGIN RETURN (x < 0.0) OR (x = 0.0) & (1.0 / x < 0.0)
+END Negative;
+
+PROCEDURE Same(x, y: REAL): BOOLEAN;
+BEGIN RETURN (x = y) & (Negative(x) = Negative(y))
+END Same;
+
+PROCEDURE Read(s: STRING; status, at: INTEGER; value: REAL);
+VAR x: REAL; got, gotAt: INTEGER;
+BEGIN
+  x := 42.0; gotAt := 99;
+  got := Text.ParseReal(s, x, gotAt);
+  ASSERT(got = status);
+  IF status = P.Ok THEN ASSERT(Same(x, value) & (gotAt = -1))
+  ELSE ASSERT((x = 42.0) & (gotAt = at))
+  END
+END Read;
+
+PROCEDURE Show(value: REAL; text: STRING);
+VAR x: REAL; at: INTEGER;
+BEGIN
+  ASSERT(Text.FromReal(value) = text);
+  ASSERT((Text.ParseReal(text, x, at) = P.Ok) & Same(x, value))
+END Show;
+
+PROCEDURE Long;
+VAR s: STRING; i: INTEGER; x: REAL; at: INTEGER;
+BEGIN
+  s := "0.";
+  FOR i := 1 TO 2000 DO s := s + "0" END;
+  s := s + "15e2001";
+  ASSERT((Text.ParseReal(s, x, at) = P.Ok) & (x = 1.5));
+  s := s + "é";
+  ASSERT((Text.ParseReal(s, x, at) = P.InvalidDigit) & (at = 2009) & (x = 1.5))
+END Long;
+
+PROCEDURE main*(): INTEGER;
+BEGIN
+  zero := 0.0; negZero := -zero; max := 1.7976931348623157E+308; minSub := 4.9406564584124654E-324;
+  Read("1.5", P.Ok, -1, 1.5);
+  Read("-0", P.Ok, -1, negZero);
+  Read("2.4703282292062328e-324", P.Ok, -1, minSub);
+  Read("1.7976931348623158e308", P.Ok, -1, max);
+  Read("1e309", P.Overflow, 0, 0.0);
+  Read("", P.MissingDigits, 0, 0.0);
+  Read("1e", P.MissingDigits, 2, 0.0);
+  Read("é1", P.InvalidDigit, 0, 0.0);
+  Read("1é", P.InvalidDigit, 1, 0.0);
+  Read("1.5\n", P.InvalidDigit, 3, 0.0);
+  Read("２", P.InvalidDigit, 0, 0.0);
+  Read("Infinity", P.InvalidDigit, 0, 0.0);
+  Show(zero, "0.0"); Show(negZero, "-0.0"); Show(0.1, "0.1"); Show(100.0, "100.0");
+  Show(1.0E16, "1e16"); Show(0.00001, "1e-5"); Show(minSub, "5e-324");
+  Show(max, "1.7976931348623157e308"); Show(-2.2250738585072014E-308, "-2.2250738585072014e-308");
+  Show(1.0 / 3.0, "0.3333333333333333");
+  Long;
+  RETURN 0
+END main;
+END Main.

@@ -1,0 +1,22 @@
+MODULE Net.TCP;
+IMPORT E := Host.Events, S := Net.Status;
+
+(* Narrow bridge for event adapters. Neither socket identity escapes. *)
+CONST Readable* = 1; Writable* = 2; Both* = 3;
+
+PROCEDURE Watch*(VAR events: E.Handle; VAR stream: Stream; interest, token: INTEGER): INTEGER;
+BEGIN RETURN S.FromHost(E.Add(events, stream.handle, interest, token)) END Watch;
+
+PROCEDURE Modify*(VAR events: E.Handle; VAR stream: Stream; interest, token: INTEGER): INTEGER;
+BEGIN RETURN S.FromHost(E.Modify(events, stream.handle, interest, token)) END Modify;
+
+PROCEDURE Unwatch*(VAR events: E.Handle; VAR stream: Stream): INTEGER;
+BEGIN RETURN S.FromHost(E.Remove(events, stream.handle)) END Unwatch;
+
+PROCEDURE WatchListener*(VAR events: E.Handle; VAR listener: Listener; token: INTEGER): INTEGER;
+BEGIN RETURN S.FromHost(E.Add(events, listener.handle, Readable, token)) END WatchListener;
+
+PROCEDURE UnwatchListener*(VAR events: E.Handle; VAR listener: Listener): INTEGER;
+BEGIN RETURN S.FromHost(E.Remove(events, listener.handle)) END UnwatchListener;
+
+END Net.TCP.

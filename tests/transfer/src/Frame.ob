@@ -1,0 +1,68 @@
+MODULE Frame;
+IMPORT IO, Bytes, T := IO.Transfer;
+
+(* A shared consumer: a U16BE length then that many payload bytes (case A
+   and A07). It never names a provider. Each provider supplies the same
+   four-line pump:
+
+     Frame.Resume(r);
+     WHILE Frame.Next(r, start, count) DO
+       status := P.ReadSome(provider, r.data, start, count, got);
+       Frame.Step(r, status, got)
+     END;
+     status := Frame.Finish(r, size)
+
+   The reader owns its fixed array, so no borrowed view is kept. *)
+CONST Header = 0; Body = 1; Oversize = 2; Capacity* = 8;
+TYPE Reader* = RECORD
+       data*: ARRAY 2 + Capacity OF BYTE;
+       phase, size: INTEGER;
+       t: T.State
+     END;
+
+PROCEDURE Begin*(VAR r: Reader);
+VAR part: Bytes.Range; status: INTEGER;
+BEGIN
+  r.phase := Header; r.size := 0; part.start := 0; part.count := 2;
+  status := T.Begin(r.t, T.Read, LEN(r.data), part); ASSERT(status = IO.Ok)
+END Begin;
+
+PROCEDURE Resume*(VAR r: Reader);
+BEGIN T.Resume(r.t, T.Read, LEN(r.data)) END Resume;
+
+PROCEDURE Next*(VAR r: Reader; VAR start, count: INTEGER): BOOLEAN;
+VAR more: BOOLEAN; part, rest: Bytes.Range; status: INTEGER;
+BEGIN
+  more := T.Next(r.t, start, count);
+  T.Rest(r.t, rest);
+  IF ~more & (r.phase = Header) & (rest.count = 0) THEN
+    r.size := r.data[0] * 256 + r.data[1];
+    IF r.size > Capacity THEN r.phase := Oversize
+    ELSE
+      r.phase := Body; part.start := 2; part.count := r.size;
+      status := T.Begin(r.t, T.Read, LEN(r.data), part); ASSERT(status = IO.Ok);
+      T.Resume(r.t, T.Read, LEN(r.data));
+      more := T.Next(r.t, start, count)
+    END
+  END;
+  RETURN more
+END Next;
+
+PROCEDURE Step*(VAR r: Reader; status, n: INTEGER);
+BEGIN T.Step(r.t, status, n) END Step;
+
+(* Ok: one message of size bytes at data[2, 2 + size). End: clean end
+   before a header byte. Truncated: a partial frame. Failed: oversized. *)
+PROCEDURE Finish*(VAR r: Reader; VAR size: INTEGER): INTEGER;
+VAR status, n: INTEGER;
+BEGIN
+  status := T.Finish(r.t, n); size := 0;
+  IF r.phase = Oversize THEN status := IO.Failed
+  ELSIF r.phase = Body THEN
+    IF status = IO.Ok THEN size := r.size
+    ELSIF status = IO.End THEN status := IO.Truncated   (* the header promised a body *)
+    END
+  END;
+  RETURN status
+END Finish;
+END Frame.

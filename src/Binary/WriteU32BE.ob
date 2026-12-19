@@ -1,0 +1,19 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+MODULE Binary;
+PROCEDURE WriteU32BE*(VAR dst: ARRAY OF BYTE; VAR pos: INTEGER; value: INTEGER): BOOLEAN;
+VAR start: INTEGER; ok: BOOLEAN;
+BEGIN
+  start := pos;
+  ok := (start >= 0) & (start <= LEN(dst) - 4) & (value >= 0) & (value <= 4294967295);
+  IF ok THEN
+    dst[start] := value DIV 16777216;
+    dst[start + 1] := value DIV 65536 MOD 256;
+    dst[start + 2] := value DIV 256 MOD 256;
+    dst[start + 3] := value MOD 256;
+    pos := start + 4
+  END;
+  RETURN ok
+END WriteU32BE;
+END Binary.

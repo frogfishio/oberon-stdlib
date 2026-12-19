@@ -1,0 +1,250 @@
+;; Check the decimal, Boolean and explicit-base parse fixtures against
+;; independent models, then bind and, given a compiler, build and run the
+;; heap-free and managed clients, as tests/parse/check.py does.
+;;
+;; The heap-free client is built with --heap none, the managed client without
+;; heap flags, each unoptimized and with -O. The vectors in Oracle.ob, Fit.ob
+;; and Digests.ob are written by Oberon::ParseVectors (tests/parse/vectors,
+;; the port of vectors.py, shared with the host-free suite) from
+;; Oberon::ParseOracle, the port of oracle.py. Last, Text.FromIntBase(5, 1) must
+;; trap: it may not exit 0 or with a status from 100 to 170.
+;;
+;;   models stdlib: P     the fixtures, the oracle and the managed rows; reads only
+;;   native stdlib: P scratch: S gritpack: G [compiler: C]
+;;                        the models, every import bound, and, given C, the
+;;                        clients built and run and the trap
+module Oberon::ParseCheck.
+
+use Oberon::ParseOracle.
+use Oberon::ParseVectors.
+use Oberon::Suite.
+
+;; --- the explicit decimal and Boolean fixtures -------------------------------------------
+
+;; check.py's decimal(): the signed limit is checked after each digit. A
+;; failure leaves the client's 77.
+decimalModel data: List[i32] -> Text [
+  first := 0.
+  ((data count) > 0) ifTrue: [ (((data at: 0) = 43) | ((data at: 0) = 45)) ifTrue: [ first := 1 ] ].
+  (first = (data count)) ifTrue: [ ret "MissingDigits " append: ((Text from: first) append: " 77") ].
+  negative := ((data count) > 0) and: ((data at: 0) = 45).
+  ;; 2^63 - 1, or 2^63 for a negative, written here as check.py writes it.
+  limit := negative ifTrue: [ 9223372036854775808 as: Decimal ] ifFalse: [ 9223372036854775807 as: Decimal ].
+  value := 0 as: Decimal.
+  i := first.
+  [ i < (data count) ] whileTrue: [
+    unit := data at: i.
+    ((unit >= 48) & (unit <= 57)) ifFalse: [ ret "InvalidDigit " append: ((Text from: i) append: " 77") ].
+    value := (value * (10 as: Decimal)) + ((unit - 48) as: Decimal).
+    (value > limit) ifTrue: [ ret "Overflow " append: ((Text from: i) append: " 77") ].
+    i := i + 1.
+  ].
+  ret "Ok -1 " append: (Text from: (negative ifTrue: [ (0 as: Decimal) - value ] ifFalse: [ value ])).
+].
+
+startsWith word: List[i32] prefix: List[i32] -> bool [
+  ((prefix count) > (word count)) ifTrue: [ ret false ].
+  i := 0.
+  [ i < (prefix count) ] whileTrue: [
+    ((word at: i) = (prefix at: i)) ifFalse: [ ret false ].
+    i := i + 1.
+  ].
+  ret true.
+].
+
+;; check.py's boolean(): the first unit that no spelling of true or false
+;; continues, or the end.
+booleanModel data: List[i32] -> Text [
+  yes := ("true" codePoints).
+  no := ("false" codePoints).
+  (data = yes) ifTrue: [ ret "Ok -1 TRUE" ].
+  (data = no) ifTrue: [ ret "Ok -1 FALSE" ].
+  i := 0.
+  head := List empty: i32.
+  [ i < (data count) ] whileTrue: [
+    head := head push: (data at: i).
+    ((startsWith word: yes prefix: head) | (startsWith word: no prefix: head))
+      ifFalse: [ ret "InvalidBoolean " append: ((Text from: i) append: " None") ].
+    i := i + 1.
+  ].
+  ret "InvalidBoolean " append: ((Text from: (data count)) append: " None").
+].
+
+checkExplicit stdlib: Path -> Result[Text] [
+  source := try Suite::readText root: stdlib relative: "tests/parse/src/Main.ob".
+  seen := List empty: Text.
+  ("\(\* ([NB]\d\d) \*\)([^*]+?)\b(Number|Flag)\(b(\d+), P\.(\w+), (-?\d+), ([^)]+)\);"#regex findAll: source)
+    forEach: [ :m |
+      g := (m groups).
+      key := g at: 1.
+      length := try Int parse: (g at: 4).
+      stores := "b(\d+)\[(\d+)\] := (\d+);"#regex findAll: (g at: 2).
+      data := List empty: i32.
+      i := 0.
+      try Suite::require that: ((stores count) = length) else: (key append: ": stores").
+      stores forEach: [ :s |
+        index := try Int parse: ((s groups) at: 2).
+        unit := try Int parse: ((s groups) at: 3).
+        try Suite::require that: ((((s groups) at: 1) = (g at: 4)) & (index = i)) else: (key append: ": stores").
+        data := data push: unit.
+        i := i + 1.
+      ].
+      status := g at: 5.
+      offset := g at: 6.
+      answer := g at: 7.
+      ((g at: 3) = "Number")
+        ifTrue: [
+          expected := ParseOracle::bound name: "min".
+          (answer = "-Max - 1") ifFalse: [
+            whole := try Int parse: answer radix: 10.
+            expected := whole as: Decimal.
+          ].
+          want := (((status append: " ") append: offset) append: " ") append: (Text from: expected).
+          got := decimalModel data: data.
+          try Suite::require that: (got = want) else: ((((key append: ": the model gives ") append: got) append: ", the client expects ") append: want).
+        ]
+        ifFalse: [
+          flag := (status = "Ok") ifTrue: [ (answer = "TRUE") ifTrue: [ "TRUE" ] ifFalse: [ "FALSE" ] ] ifFalse: [ "None" ].
+          want := (((status append: " ") append: offset) append: " ") append: flag.
+          got := booleanModel data: data.
+          try Suite::require that: (got = want) else: ((((key append: ": the model gives ") append: got) append: ", the client expects ") append: want).
+        ].
+      seen := seen push: key.
+    ].
+  expected := List empty: Text.
+  n := 2.
+  [ n <= 16 ] whileTrue: [ expected := expected push: (twoDigits prefix: "N" n: n). n := n + 1 ].
+  expected := (expected push: "N31") push: "N32".
+  n := 1.
+  [ n <= 13 ] whileTrue: [
+    (n = 3) ifFalse: [ expected := expected push: (twoDigits prefix: "B" n: n) ].
+    n := n + 1.
+  ].
+  try Suite::require that: (((seen distinct) sorted) = (expected sorted))
+    else: ((("explicit fixtures: found " append: (((seen distinct) sorted) join: " ")) append: ", expected ")
+      append: ((expected sorted) join: " ")).
+  try Suite::require that: ((decimalModel data: (List empty: i32)) = "MissingDigits 0 77") else: "decimal of empty input".
+  try Suite::require that: ((booleanModel data: (List empty: i32)) = "InvalidBoolean 0 None") else: "boolean of empty input".
+  ret Ok { v: "Checked 29 explicit decimal and Boolean fixtures plus both empty inputs" }.
+].
+
+twoDigits prefix: Text n: i32 -> Text [
+  ret prefix append: ((n < 10) ifTrue: [ "0" append: (Text from: n) ] ifFalse: [ Text from: n ]).
+].
+
+;; --- the managed rows ----------------------------------------------------------------------
+
+checkManaged stdlib: Path -> Result[Text] [
+  source := try Suite::readText root: stdlib relative: "tests/parse/managed/src/Main.ob".
+  rows := "Read\(\x22([ !#-~]*)\x22, ([^,]+), P\.(\w+), (-?\d+), ([^)]+)\);"#regex findAll: source.
+  none := List empty: Text.
+  nothing := List empty: Decimal.
+  rows forEach: [ :m |
+    g := (m groups).
+    body := g at: 1.
+    (body contains: "\\") ifFalse: [
+      base := try ParseOracle::constant expression: (g at: 2) names: none values: nothing.
+      got := ParseOracle::parseSigned data: (body codePoints) base: base.
+      status := g at: 3.
+      offset := try Int parse: (g at: 4).
+      want := ParseOracle::failed status: status at: offset.
+      (status = "Ok") ifTrue: [
+        answer := try ParseOracle::constant expression: (g at: 5) names: none values: nothing.
+        want := ParseOracle::outcome status: status at: offset value: answer.
+      ].
+      try Suite::require that: ((ParseOracle::describe parsed: got) = (ParseOracle::describe parsed: want))
+        else: ((((((("managed row \"" append: body) append: "\" base ") append: (g at: 2)) append: ": the oracle gives ")
+          append: (ParseOracle::describe parsed: got)) append: ", the client expects ") append: (ParseOracle::describe parsed: want)).
+    ].
+  ].
+  try Suite::require that: ((rows count) >= 23) else: (("only " append: (Text from: (rows count))) append: " managed rows").
+  ret Ok { v: (("Checked " append: (Text from: (rows count))) append: " managed rows against the oracle") }.
+].
+
+;; --- the native clients -----------------------------------------------------------------------
+
+mode flags: List[Text] -> Text [
+  (flags isEmpty) ifTrue: [ ret "unoptimized" ].
+  ret ("['" append: (flags join: "', '")) append: "']".
+].
+
+bindFree workspace: Suite::Workspace -> Result[i32] [
+  try Suite::addBoth workspace: workspace.
+  count := try ParseVectors::generate workspace: workspace package: (Suite::suiteName workspace: workspace).
+  report text: (("Generated " append: (Text from: count)) append: " named signed inputs").
+  try Suite::initialise workspace: workspace.
+  graph := try Suite::capture workspace: workspace.
+  names := Suite::resolvedNames graph: graph.
+  missing := #( "Bytes", "Text.Parse", "Text.Format", "IO.Fmt", "Main" ) reject: [ :n | names includes: n ].
+  try Suite::require that: (missing isEmpty) else: ("Gritpack did not resolve " append: (missing join: ", ")).
+  try Suite::require that: ((((graph modules) select: [ :mod | (mod name) = "SYSTEM" ]) isEmpty))
+    else: "a source defines SYSTEM".
+  host := names select: [ :n | ((n splitOn: ".") at: 0) = "Host" ].
+  try Suite::require that: (host isEmpty) else: ("platform modules reached: " append: (host join: ", ")).
+  try Suite::requireSources graph: graph files: #( "Text/Parse/Integer.ob", "Text/Parse/IntegerBytes.ob",
+    "Text/Parse/Boolean.ob", "Text/Parse/Fields.ob", "Text/Parse/Status.ob", "Text/Parse/Radix.ob" ).
+  report text: (("Checked " append: (Text from: ((graph imports) count))) append: " imports without platform modules").
+  ret Ok { v: 0 }.
+].
+
+bindManaged workspace: Suite::Workspace -> Result[i32] [
+  try Suite::addBoth workspace: workspace.
+  digests := try ParseVectors::digestsModule of: 0.
+  try Suite::write workspace: workspace relative: ((Suite::suiteName workspace: workspace) append: "/src/Digests.ob")
+    content: digests.
+  try Suite::initialise workspace: workspace.
+  ret Ok { v: 0 }.
+].
+
+;; A STRING result cannot refuse, so an invalid base must stop the program.
+trap workspace: Suite::Workspace -> Result[Text] [
+  package := Suite::suiteName workspace: workspace.
+  try Suite::copy workspace: workspace root: (workspace suite) relative: "Trap.ob" to: (package append: "/src/Main.ob").
+  try Suite::drop workspace: workspace relative: (package append: "/src/Digests.ob").
+  program := try Suite::build workspace: workspace flags: (List empty: Text) out: "parse-trap" timeout: 600s.
+  o := Suite::observe workspace: workspace program: program args: (List empty: Text) timeout: 60s.
+  code := Suite::exitOf o: o.
+  ((code = 0) | ((code >= 100) & (code <= 170)))
+    ifTrue: [ ret Fail { err: (Suite::problem why: ("FromIntBase(5, 1) did not trap: " append: (Suite::said o: o))) } ].
+  ret Ok { v: ("FromIntBase with base 1 traps with status " append: (Text from: code)) }.
+].
+
+inside workspace: Suite::Workspace -> Result[Text] [
+  free := try Suite::nest workspace: workspace relative: "free" suite: "tests/parse".
+  try bindFree workspace: free.
+  managed := try Suite::nest workspace: workspace relative: "managed" suite: "tests/parse/managed".
+  try bindManaged workspace: managed.
+  (workspace compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: "passed, without a compiler" } ].
+  modes := (List empty: List[Text]) push: (List empty: Text).
+  modes := modes push: #( "-O" ).
+  modes forEach: [ :flags |
+    try Suite::buildAndRun workspace: free flags: (flags inject: #( "--heap", "none" ) into: [ :a :f | a push: f ])
+      out: "parse-free" building: 600s running: 600s.
+    report text: ("Heap-free parse client passed " append: (mode flags: flags)).
+    try Suite::buildAndRun workspace: managed flags: flags out: "parse-managed" building: 600s running: 600s.
+    report text: ("Managed conversion client passed " append: (mode flags: flags)).
+  ].
+  line := try trap workspace: managed.
+  report text: line.
+  report text: "Native parser assertions passed".
+  ret Ok { v: "passed" }.
+].
+
+;; --- entries ------------------------------------------------------------------------------
+
+export models stdlib: Path -> Result[Text] [
+  explicit := try checkExplicit stdlib: stdlib.
+  report text: explicit.
+  try ParseOracle::selfTest of: 0.
+  lines := try ParseVectors::signedLines of: 0.
+  report text: (("Oracle self-test passed; " append: (Text from: (lines count))) append: " generated signed lines").
+  managed := try checkManaged stdlib: stdlib.
+  report text: managed.
+  ret Ok { v: "passed" }.
+].
+
+export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
+  try models stdlib: stdlib.
+  w := try Suite::open stdlib: stdlib suite: "parse" scratch: scratch gritpack: gritpack compiler: compiler.
+  ret Suite::close workspace: w outcome: (inside workspace: w).
+].

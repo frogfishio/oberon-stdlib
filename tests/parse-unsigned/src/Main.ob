@@ -1,0 +1,9 @@
+MODULE Main;
+IMPORT Sweep;
+
+PROCEDURE main(): INTEGER;
+BEGIN
+  Sweep.All;
+  RETURN 0
+END main;
+END Main.

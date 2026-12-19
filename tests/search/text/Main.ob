@@ -1,0 +1,174 @@
+MODULE Main;
+(* Search acceptance, managed Text client: FindFrom, Find, Contains,
+   LastIndex and Count, plus the Count, Cut, Replace and Fields/NextField
+   regressions, case by case against NaiveText and section by section
+   against the Python oracle digests in TextExpect (generated). TextHand
+   (generated) holds the composed, decomposed, astral and NUL rows. *)
+IMPORT Text, NT := NaiveText, N := Naive, E := TextExpect, TextHand;
+
+CONST MaxHay = 10; MaxNeedle = 6; Words = 2047; Needles = 127;
+  Min = -9223372036854775807 - 1; Max = 9223372036854775807;
+
+VAR words: ARRAY Words OF STRING; keep: STRING;
+  hash, cases: INTEGER;
+
+PROCEDURE MixText(s: STRING);
+VAR k: INTEGER;
+BEGIN
+  hash := N.Mix(hash, LEN(s));
+  FOR k := 0 TO LEN(s) - 1 DO hash := N.Mix(hash, ORD(s[k])) END
+END MixText;
+
+PROCEDURE MixFlag(b: BOOLEAN);
+BEGIN
+  IF b THEN hash := N.Mix(hash, 1) ELSE hash := N.Mix(hash, 0) END
+END MixFlag;
+
+PROCEDURE Searches(s, t: STRING);
+VAR found, r, start: INTEGER;
+BEGIN
+  found := Text.Find(s, t);
+  ASSERT(found = NT.FindFrom(s, t, 0)); hash := N.Mix(hash, found);
+  ASSERT(Text.Contains(s, t) = (found >= 0)); MixFlag(found >= 0);
+  FOR start := -1 TO LEN(s) + 1 DO
+    r := Text.FindFrom(s, t, start);
+    ASSERT(r = NT.FindFrom(s, t, start)); hash := N.Mix(hash, r)
+  END;
+  r := Text.FindFrom(s, t, Min); ASSERT(r = -1); hash := N.Mix(hash, r);
+  r := Text.FindFrom(s, t, Max); ASSERT(r = -1); hash := N.Mix(hash, r);
+  r := Text.LastIndex(s, t);
+  ASSERT(r = NT.LastIndex(s, t)); hash := N.Mix(hash, r);
+  r := Text.Count(s, t);
+  ASSERT(r = NT.Count(s, t)); hash := N.Mix(hash, r)
+END Searches;
+
+PROCEDURE Regressions(s, t, rep: STRING);
+VAR left, right, result, item, joined: STRING; ok, more: BOOLEAN;
+  scan: Text.Scanner; fields: INTEGER;
+BEGIN
+  left := keep; right := keep;
+  ok := Text.Cut(s, t, left, right);
+  ASSERT(ok = (LEN(t) > 0) & (NT.FindFrom(s, t, 0) >= 0)); MixFlag(ok);
+  IF ok THEN
+    ASSERT(LEN(left) = NT.FindFrom(s, t, 0)); ASSERT(left + t + right = s);
+    MixText(left); MixText(right)
+  ELSE ASSERT((left = keep) & (right = keep))
+  END;
+  result := keep;
+  ok := Text.Replace(s, t, rep, result);
+  ASSERT(ok = (LEN(t) > 0)); MixFlag(ok);
+  IF ok THEN ASSERT(result = NT.Replace(s, t, rep)); MixText(result)
+  ELSE ASSERT(result = keep)
+  END;
+  Text.Reset(scan);
+  ok := Text.Fields(s, t, scan); MixFlag(ok);
+  IF ok THEN
+    fields := 0; joined := ""; item := keep;
+    more := Text.NextField(scan, item);
+    WHILE more DO
+      IF fields > 0 THEN joined := joined + t END;
+      joined := joined + item; INC(fields);
+      item := keep; more := Text.NextField(scan, item)
+    END;
+    ASSERT(item = keep);
+    ASSERT(joined = s); ASSERT(fields = NT.Count(s, t) + 1);
+    hash := N.Mix(hash, fields);
+    (* Re-scan to digest the items in order. *)
+    ok := Text.Fields(s, t, scan); ASSERT(ok);
+    WHILE Text.NextField(scan, item) DO MixText(item) END
+  ELSE
+    item := keep;
+    ASSERT(~Text.NextField(scan, item) & (item = keep))
+  END
+END Regressions;
+
+(* words[2^l - 1 + code] spells code over {x, y}, bit i choosing scalar i. *)
+PROCEDURE Spell(x, y: CHAR);
+VAR l, code, base, shorter: INTEGER;
+BEGIN
+  words[0] := "";
+  FOR l := 1 TO MaxHay DO
+    base := LSL(1, l) - 1; shorter := LSL(1, l - 1) - 1;
+    FOR code := 0 TO LSL(1, l) - 1 DO
+      IF ODD(code) THEN words[base + code] := STR(y) + words[shorter + code DIV 2]
+      ELSE words[base + code] := STR(x) + words[shorter + code DIV 2]
+      END
+    END
+  END
+END Spell;
+
+PROCEDURE Exhaustive(x, y: CHAR);
+VAR i, j: INTEGER;
+BEGIN
+  Spell(x, y);
+  FOR i := 0 TO Words - 1 DO
+    FOR j := 0 TO Needles - 1 DO
+      Searches(words[i], words[j]);
+      IF ODD(i + j) THEN Regressions(words[i], words[j], "")
+      ELSE Regressions(words[i], words[j], "#")
+      END;
+      INC(cases)
+    END
+  END
+END Exhaustive;
+
+PROCEDURE Symbol(index: INTEGER): STRING;
+VAR v: CHAR;
+BEGIN
+  CASE index OF
+    0: v := "a" | 1: v := "b" | 2: v := 0X | 3: v := CHR(1F642H)
+  | 4: v := CHR(0E9H) | 5: v := CHR(301H)
+  END;
+  RETURN STR(v)
+END Symbol;
+
+(* Seeded random cases; check.py replays the same draws (random_text). *)
+PROCEDURE Random(seed, total: INTEGER);
+VAR x, c, i, k, off, n, m, mode, at, period, start, r: INTEGER; s, t: STRING;
+BEGIN
+  x := seed;
+  FOR c := 1 TO total DO
+    n := N.Draw(x, 401); k := 1 + N.Draw(x, 3); off := N.Draw(x, 4);
+    s := "";
+    FOR i := 0 TO n - 1 DO s := s + Symbol(off + N.Draw(x, k)) END;
+    mode := N.Draw(x, 4); m := N.Draw(x, 13); t := "";
+    IF (mode = 0) OR (m > n) THEN
+      FOR i := 0 TO m - 1 DO t := t + Symbol(off + N.Draw(x, k)) END
+    ELSIF mode <= 2 THEN
+      at := N.Draw(x, n - m + 1);
+      IF (mode = 2) & (m > 0) THEN
+        t := NT.Slice(s, at, at + m - 1) + Symbol(off + N.Draw(x, k))
+      ELSE t := NT.Slice(s, at, at + m)
+      END
+    ELSE
+      period := 1 + N.Draw(x, 3);
+      FOR i := 0 TO m - 1 DO t := t + STR(s[i MOD period]) END
+    END;
+    start := N.Draw(x, n + 4) - 2;
+    r := Text.Find(s, t); ASSERT(r = NT.FindFrom(s, t, 0)); hash := N.Mix(hash, r);
+    r := Text.FindFrom(s, t, start); ASSERT(r = NT.FindFrom(s, t, start)); hash := N.Mix(hash, r);
+    r := Text.LastIndex(s, t); ASSERT(r = NT.LastIndex(s, t)); hash := N.Mix(hash, r);
+    r := Text.Count(s, t); ASSERT(r = NT.Count(s, t)); hash := N.Mix(hash, r);
+    INC(cases)
+  END
+END Random;
+
+PROCEDURE Section(digest, count: INTEGER);
+BEGIN
+  ASSERT(cases = count);
+  ASSERT(hash = digest);
+  hash := 0; cases := 0
+END Section;
+
+PROCEDURE main*(): INTEGER;
+VAR i: INTEGER;
+BEGIN
+  keep := "keep"; hash := 0; cases := 0;
+  Exhaustive("a", "b"); Section(E.TextAB, E.TextABCases);
+  Exhaustive(0X, CHR(1F642H)); Section(E.TextNul, E.TextNulCases);
+  Random(E.TextSeed, E.TextRandomCases); Section(E.TextRandom, E.TextRandomCases);
+  TextHand.Run;
+  FOR i := 0 TO Words - 1 DO words[i] := "" END;
+  keep := ""
+RETURN 0 END main;
+END Main.

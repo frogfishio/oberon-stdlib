@@ -1,0 +1,48 @@
+MODULE Main;
+IMPORT L := IO.Lines, LT := IO.Lines.Text, Bytes;
+
+PROCEDURE Retained(): STRING;
+VAR scan: L.Scanner; line: L.Line; p: Bytes.Range;
+    input: ARRAY 9 OF BYTE; scratch: ARRAY 5 OF BYTE;
+    value, saved: STRING; at, status, i: INTEGER;
+BEGIN
+  input[0] := 99; input[1] := 97; input[2] := 102; input[3] := 195;
+  input[4] := 169; input[5] := 13; input[6] := 10; input[7] := 120; input[8] := 10;
+  L.Reset(scan); value := "keep"; p.start := 0; p.count := 4; at := 77;
+  status := LT.NextText(scan, input, p, FALSE, scratch, line, value, at);
+  ASSERT((status = L.NeedInput) & (at = -1) & (value = "keep"));
+  p.count := 5;
+  status := LT.NextText(scan, input, p, TRUE, scratch, line, value, at);
+  ASSERT((status = L.Ready) & (line.number = 1) & (line.ending = L.CRLF));
+  ASSERT((at = -1) & (value = "café") & (p.count = 2)); saved := value;
+  status := LT.NextText(scan, input, p, TRUE, scratch, line, value, at);
+  ASSERT((status = L.Ready) & (value = "x") & (line.part.count = 1));
+  ASSERT((scratch[1] = 97) & (line.number = 2) & (line.ending = L.LF));
+  FOR i := 0 TO 4 DO scratch[i] := 255 END;
+  status := LT.NextText(scan, input, p, TRUE, scratch, line, value, at);
+  ASSERT((status = L.End) & (value = "x") & (at = -1));
+  RETURN saved
+END Retained;
+
+PROCEDURE BoundedText;
+VAR scan: L.Scanner; line: L.Line; p: Bytes.Range; value: STRING;
+    input: ARRAY 7 OF BYTE; scratch: ARRAY 2 OF BYTE; at, status: INTEGER;
+BEGIN
+  ASSERT(Retained() = "café");
+  L.Reset(scan); value := "keep"; p.start := -1; p.count := 7;
+  status := LT.NextText(scan, input, p, TRUE, scratch, line, value, at);
+  ASSERT((status = L.InvalidRange) & (p.start = -1) & (at = -1) & (value = "keep"));
+  input[0] := 255; input[1] := 97; input[2] := 98; input[3] := 10;
+  input[4] := 195; input[5] := 10; input[6] := 122; p.start := 0;
+  status := LT.NextText(scan, input, p, TRUE, scratch, line, value, at);
+  ASSERT((status = L.TooLong) & (at = 2) & (line.number = 1) & (p.start = 3));
+  ASSERT(value = "keep");
+  status := LT.NextText(scan, input, p, FALSE, scratch, line, value, at);
+  ASSERT((status = L.InvalidState) & (at = -1) & (p.start = 3) & (value = "keep"));
+  status := LT.NextText(scan, input, p, TRUE, scratch, line, value, at);
+  ASSERT((status = LT.InvalidUTF8) & (line.number = 2) & (at = 0) & (value = "keep"));
+  status := LT.NextText(scan, input, p, TRUE, scratch, line, value, at);
+  ASSERT((status = L.Ready) & (line.number = 3) & (line.ending = L.Unterminated));
+  ASSERT((at = -1) & (value = "z"))
+END BoundedText;
+END Main.

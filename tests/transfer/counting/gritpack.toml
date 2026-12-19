@@ -1,0 +1,10 @@
+[package]
+name = "@oberon/test-transfer-counting"
+version = "0.1.0"
+dialect = "oberon/07z"
+encoding = "source/utf8"
+description = "A third-party counting wrapper written only against the public IO.Transfer and IO.Memory surface."
+files = ["src/**"]
+
+[dependencies]
+"@oberon/stdlib" = "=1.0.0-rc.3"

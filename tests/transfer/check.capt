@@ -1,0 +1,675 @@
+;; One exact-transfer algorithm (IO.Transfer) across scripted, memory, ring,
+;; counting and file providers, as tests/transfer/check.py checks it.
+;;
+;; The oracle below is ported from check.py, which wrote it from IO-TESTS.md
+;; and IO-TRANSFER-TESTS.md. It is first checked against the literal spec
+;; tables (ported as data), then generates the vector module that the
+;; heap-free native client replays, one source line per vector, so that a
+;; native assertion names the failing vector.
+;;
+;;   models stdlib: P     the oracle against the spec tables, the vectors
+;;                        generated, the IO status names; reads only
+;;   native stdlib: P scratch: S gritpack: G [compiler: C]
+;;                        check.py: the deterministic Host.Files fault binding
+;;   provided stdlib: P scratch: S gritpack: G [compiler: C]
+;;                        check.py --provided: the real Host.Files
+module Oberon::TransferCheck.
+
+use Oberon::Suite.
+use Std::FileTree.
+
+;; --- scripts -----------------------------------------------------------------------
+
+;; One provider answer: a status and the bytes it reports.
+struct Item { status: Text, k: i64 }.
+
+;; A spec row: its id, the directions it applies to, its script in check.py's
+;; notation and the answer.
+struct Spec { id: Text, which: Text, script: Text, status: Text, n: i64, calls: i64 }.
+
+;; One generated vector, as check.py's tuple.
+struct Vector {
+  id: Text, d: Text, form: Text, length: i64, start: i64, count: i64,
+  script: List[Item], notation: Text, status: Text, n: i64, calls: i64
+}.
+
+struct Outcome { status: Text, n: i64, calls: i64 }.
+
+;; check.py's script notation: an integer k is Ok with k bytes, a name is that
+;; status with zero bytes, `Name:k` is the explicit pair (Name, k).
+parseItem token: Text -> Result[Item] [
+  ("^-?\d+$"#regex matches: token) ifTrue: [
+    k := try Int parse: token radix: 10.
+    ret Ok { v: Item { status: "Ok", k: k } }.
+  ].
+  ("^([A-Za-z]+):(-?\d+)$"#regex find: token) ifSome: [ :m |
+    k := try Int parse: ((m groups) at: 2) radix: 10.
+    ret Ok { v: Item { status: ((m groups) at: 1), k: k } }.
+  ] ifNone: [ ].
+  ("^[A-Za-z]+$"#regex matches: token) ifTrue: [ ret Ok { v: Item { status: token, k: (0 as: i64) } } ].
+  ret Fail { err: (Suite::problem why: ("bad script item " append: token)) }.
+].
+
+parseScript notation: Text -> Result[List[Item]] [
+  out := List empty: Item.
+  (notation splitOn: ",") forEach: [ :token |
+    item := try parseItem token: token.
+    out := out push: item.
+  ].
+  ret Ok { v: out }.
+].
+
+itemNotation item: Item -> Text [
+  ((item status) = "Ok") ifTrue: [ ret Text from: (item k) ].
+  ((item k) = 0) ifTrue: [ ret (item status) ].
+  ret ((item status) append: ":") append: (Text from: (item k)).
+].
+
+notationOf script: List[Item] -> Text [
+  ret (script collect: [ :i | itemNotation item: i ]) join: ",".
+].
+
+;; --- the oracle --------------------------------------------------------------------
+
+common set: Symbol -> List[Text] [
+  ret #( "Ok", "WouldBlock", "Busy", "Closed", "Failed", "InvalidRange", "NoProgress", "ProviderError" ).
+].
+
+;; Every status the client knows, in check.py's NAMES order; a status's number
+;; in the packed script is its index here.
+names set: Symbol -> List[Text] [
+  ret #( "Ok", "End", "Truncated", "WouldBlock", "NoSpace", "Closed", "Failed",
+    "InvalidRange", "NoProgress", "ProviderError", "Busy", "Unknown" ).
+].
+
+outcome status: Text n: i64 calls: i64 -> Outcome [ ret Outcome { status: status, n: n, calls: calls } ].
+
+;; IO.md exact transfer: (status, n, calls) for one call.
+oracle direction: Text length: i64 start: i64 count: i64 script: List[Item] -> Result[Outcome] [
+  zero := 0 as: i64.
+  ;; 0 <= start <= length and 0 <= count <= length - start, in check.py's
+  ;; order, so that length - start is formed only for 0 <= start <= length.
+  valid := false.
+  ((start >= 0) & (start <= length)) ifTrue: [
+    valid := (count >= 0) & (count <= (length - start)).
+  ].
+  valid ifFalse: [ ret Ok { v: (outcome status: "InvalidRange" n: zero calls: zero) } ].
+  (count = 0) ifTrue: [ ret Ok { v: (outcome status: "Ok" n: zero calls: zero) } ].
+  done := zero.
+  calls := zero.
+  script forEach: [ :item |
+    status := (item status).
+    k := (item k).
+    calls := calls + 1.
+    want := count - done.
+    legal := (((common set: #common) includes: status) | ((status = "End") & (direction = "Read")))
+      | ((status = "NoSpace") & (direction = "Write")).
+    (((legal not) | (k < 0)) | ((k > want) | ((status != "Ok") & (k != 0))))
+      ifTrue: [ ret Ok { v: (outcome status: "ProviderError" n: done calls: calls) } ].
+    ((status = "Ok") & (k = 0)) ifTrue: [ ret Ok { v: (outcome status: "NoProgress" n: done calls: calls) } ].
+    (status != "Ok") ifTrue: [
+      final := ((status = "End") & (done != 0)) ifTrue: [ "Truncated" ] ifFalse: [ status ].
+      ret Ok { v: (outcome status: final n: done calls: calls) }.
+    ].
+    done := done + k.
+    (done = count) ifTrue: [ ret Ok { v: (outcome status: "Ok" n: done calls: calls) } ].
+  ].
+  ret Fail { err: (Suite::problem why: ("script exhausted " append: (notationOf script: script))) }.
+].
+
+same got: Outcome as: Outcome -> bool [
+  ret (((got status) = (as status)) & ((got n) = (as n))) & ((got calls) = (as calls)).
+].
+
+shown o: Outcome -> Text [
+  ret (((((o status) append: " ") append: (Text from: (o n))) append: " ") append: (Text from: (o calls))).
+].
+
+;; --- the spec tables, as data --------------------------------------------------------
+
+spec id: Text which: Text script: Text status: Text n: i32 calls: i32 -> Spec [
+  ret Spec { id: id, which: which, script: script, status: status, n: (n as: i64), calls: (calls as: i64) }.
+].
+
+;; IO-TESTS.md · E. Both rows run on both directions, (1,4) in six and whole four.
+tableE part: Text -> List[Spec] [
+  t := List empty: Spec.
+  t := t push: (spec id: "E01" which: "Both" script: "4,Failed" status: "Ok" n: 4 calls: 1).
+  t := t push: (spec id: "E02" which: "Both" script: "1,2,1,Failed" status: "Ok" n: 4 calls: 3).
+  t := t push: (spec id: "E03" which: "Both" script: "1,1,1,1" status: "Ok" n: 4 calls: 4).
+  t := t push: (spec id: "E04" which: "Read" script: "End" status: "End" n: 0 calls: 1).
+  t := t push: (spec id: "E05" which: "Read" script: "1,End" status: "Truncated" n: 1 calls: 2).
+  t := t push: (spec id: "E06" which: "Read" script: "2,1,End" status: "Truncated" n: 3 calls: 3).
+  t := t push: (spec id: "E07" which: "Both" script: "1,2,Failed,1" status: "Failed" n: 3 calls: 3).
+  t := t push: (spec id: "E08" which: "Both" script: "WouldBlock,4" status: "WouldBlock" n: 0 calls: 1).
+  t := t push: (spec id: "E09" which: "Both" script: "2,WouldBlock,2" status: "WouldBlock" n: 2 calls: 2).
+  t := t push: (spec id: "E10" which: "Write" script: "3,NoSpace" status: "NoSpace" n: 3 calls: 2).
+  t := t push: (spec id: "E11" which: "Both" script: "1,Closed" status: "Closed" n: 1 calls: 2).
+  t := t push: (spec id: "E12" which: "Both" script: "2,0,2" status: "NoProgress" n: 2 calls: 2).
+  t := t push: (spec id: "E13" which: "Both" script: "3,2" status: "ProviderError" n: 3 calls: 2).
+  t := t push: (spec id: "E14" which: "Both" script: "4,WouldBlock" status: "Ok" n: 4 calls: 1).
+  ret t.
+].
+
+;; IO-TESTS.md · P, applied through the exact helpers: one call, no progress.
+tableP part: Text -> List[Spec] [
+  t := List empty: Spec.
+  t := t push: (spec id: "P03" which: "Read" script: "End" status: "End" n: 0 calls: 1).
+  t := t push: (spec id: "P04" which: "Both" script: "WouldBlock,4" status: "WouldBlock" n: 0 calls: 1).
+  t := t push: (spec id: "P05" which: "Both" script: "Failed" status: "Failed" n: 0 calls: 1).
+  t := t push: (spec id: "P06" which: "Both" script: "Closed" status: "Closed" n: 0 calls: 1).
+  t := t push: (spec id: "P07" which: "Write" script: "NoSpace" status: "NoSpace" n: 0 calls: 1).
+  t := t push: (spec id: "P08" which: "Both" script: "0,4" status: "NoProgress" n: 0 calls: 1).
+  t := t push: (spec id: "P09" which: "Both" script: "5" status: "ProviderError" n: 0 calls: 1).
+  t := t push: (spec id: "P10" which: "Both" script: "-1" status: "ProviderError" n: 0 calls: 1).
+  t := t push: (spec id: "P11" which: "Write" script: "End" status: "ProviderError" n: 0 calls: 1).
+  t := t push: (spec id: "P12" which: "Read" script: "NoSpace" status: "ProviderError" n: 0 calls: 1).
+  t := t push: (spec id: "P13" which: "Both" script: "Truncated" status: "ProviderError" n: 0 calls: 1).
+  t := t push: (spec id: "P14" which: "Both" script: "Failed:1" status: "ProviderError" n: 0 calls: 1).
+  ret t.
+].
+
+;; IO-TRANSFER-TESTS.md · X. Provider-reported outcomes beyond IO-TESTS.md.
+tableX part: Text -> List[Spec] [
+  t := List empty: Spec.
+  t := t push: (spec id: "X01" which: "Both" script: "Busy,4" status: "Busy" n: 0 calls: 1).
+  t := t push: (spec id: "X02" which: "Both" script: "1,Busy" status: "Busy" n: 1 calls: 2).
+  t := t push: (spec id: "X03" which: "Both" script: "InvalidRange" status: "InvalidRange" n: 0 calls: 1).
+  t := t push: (spec id: "X04" which: "Both" script: "2,NoProgress" status: "NoProgress" n: 2 calls: 2).
+  t := t push: (spec id: "X05" which: "Both" script: "2,ProviderError" status: "ProviderError" n: 2 calls: 2).
+  t := t push: (spec id: "X06" which: "Both" script: "2,Unknown:0" status: "ProviderError" n: 2 calls: 2).
+  t := t push: (spec id: "X07" which: "Read" script: "2,End:1" status: "ProviderError" n: 2 calls: 2).
+  t := t push: (spec id: "X08" which: "Write" script: "2,NoSpace:1" status: "ProviderError" n: 2 calls: 2).
+  t := t push: (spec id: "X09" which: "Both" script: "2,3" status: "ProviderError" n: 2 calls: 2).
+  t := t push: (spec id: "X10" which: "Both" script: "2,-2" status: "ProviderError" n: 2 calls: 2).
+  t := t push: (spec id: "X11" which: "Read" script: "2,End" status: "Truncated" n: 2 calls: 2).
+  t := t push: (spec id: "X12" which: "Write" script: "2,End" status: "ProviderError" n: 2 calls: 2).
+  t := t push: (spec id: "X13" which: "Read" script: "3,NoSpace" status: "ProviderError" n: 3 calls: 2).
+  t := t push: (spec id: "X14" which: "Both" script: "Busy:1" status: "ProviderError" n: 0 calls: 1).
+  ret t.
+].
+
+;; INTEGER's largest value, or its smallest, -2^63.
+extreme high: bool -> i64 [
+  max := 9223372036854775807 as: i64.
+  high ifTrue: [ ret max ].
+  ret ((0 as: i64) - max) - 1.
+].
+
+struct Range { start: i64, count: i64 }.
+
+range start: i64 count: i64 -> Range [ ret Range { start: start, count: count } ].
+
+;; The R02 ranges, each invalid in a six-byte buffer.
+rangesR02 row: Text -> List[Range] [
+  one := 1 as: i64.
+  zero := 0 as: i64.
+  t := List empty: Range.
+  t := t push: (range start: (zero - one) count: zero).
+  t := t push: (range start: zero count: (zero - one)).
+  t := t push: (range start: (7 as: i64) count: zero).
+  t := t push: (range start: (6 as: i64) count: one).
+  t := t push: (range start: (5 as: i64) count: (2 as: i64)).
+  t := t push: (range start: (extreme high: true) count: one).
+  t := t push: (range start: one count: (extreme high: true)).
+  t := t push: (range start: (extreme high: false) count: zero).
+  t := t push: (range start: zero count: (extreme high: false)).
+  ret t.
+].
+
+stops direction: Text -> List[Text] [
+  (direction = "Read") ifTrue: [ ret #( "End", "WouldBlock", "Closed", "Failed" ) ].
+  ret #( "NoSpace", "WouldBlock", "Closed", "Failed" ).
+].
+
+directions which: Text -> List[Text] [
+  (which = "Both") ifTrue: [ ret #( "Read", "Write" ) ].
+  ret #( which ).
+].
+
+;; Every composition of n into positive parts, in check.py's order: the first
+;; part from 1 to n, each followed by the compositions of the rest.
+partitions n: i64 -> List[List[i64]] [
+  (n = 0) ifTrue: [ ret #( (List empty: i64) ) ].
+  out := List empty: List[i64].
+  first := 1 as: i64.
+  [ first <= n ] whileTrue: [
+    (partitions n: n - first) forEach: [ :rest |
+      whole := (List empty: i64) push: first.
+      rest forEach: [ :x | whole := whole push: x ].
+      out := out push: whole.
+    ].
+    first := first + 1.
+  ].
+  ret out.
+].
+
+vector id: Text d: Text form: Text length: i64 start: i64 count: i64 script: List[Item] o: Outcome -> Vector [
+  ret Vector { id: id, d: d, form: form, length: length, start: start, count: count, script: script,
+    notation: (notationOf script: script), status: (o status), n: (o n), calls: (o calls) }.
+].
+
+expect got: Outcome want: Outcome where: Text -> Result[i32] [
+  ret Suite::require that: (same got: got as: want)
+    else: ((((where append: ": the oracle gives ") append: (shown o: got)) append: ", the spec says ") append: (shown o: want)).
+].
+
+;; check.py's vectors(): (id, direction, form, length, start, count, script,
+;; status, n, calls), each first checked against the spec.
+vectors set: Text -> Result[List[Vector]] [
+  out := List empty: Vector.
+  six := 6 as: i64.
+  one := 1 as: i64.
+  four := 4 as: i64.
+  zero := 0 as: i64.
+  ex := tableE part: "E".
+  (tableX part: "X") forEach: [ :row | ex := ex push: row ].
+  ex forEach: [ :row |
+    script := try parseScript notation: (row script).
+    want := outcome status: (row status) n: (row n) calls: (row calls).
+    (directions which: (row which)) forEach: [ :d |
+      got := try oracle direction: d length: six start: one count: four script: script.
+      try expect got: got want: want where: (((row id) append: " ") append: d).
+      out := out push: (vector id: (row id) d: d form: "Range" length: six start: one count: four script: script o: want).
+      out := out push: (vector id: (row id) d: d form: "Whole" length: four start: zero count: four script: script o: want).
+    ].
+  ].
+  (tableP part: "P") forEach: [ :row |
+    script := try parseScript notation: (row script).
+    want := outcome status: (row status) n: zero calls: one.
+    (directions which: (row which)) forEach: [ :d |
+      got := try oracle direction: d length: six start: one count: four script: script.
+      try expect got: got want: want where: (((row id) append: " ") append: d).
+      out := out push: (vector id: (row id) d: d form: "Range" length: six start: one count: four script: script o: want).
+    ].
+  ].
+  okNothing := outcome status: "Ok" n: zero calls: zero.
+  #( "Read", "Write" ) forEach: [ :d |
+    (((List empty: i64) push: zero) push: six) forEach: [ :s |
+      #( "Failed", "Closed", "End" ) forEach: [ :pending |
+        script := (List empty: Item) push: Item { status: pending, k: zero }.
+        got := try oracle direction: d length: six start: s count: zero script: script.
+        try expect got: got want: okNothing where: ("R01 " append: d).
+        out := out push: (vector id: "R01" d: d form: "Range" length: six start: s count: zero script: script o: okNothing).
+      ].
+    ].
+  ].
+  invalid := outcome status: "InvalidRange" n: zero calls: zero.
+  #( "Read", "Write" ) forEach: [ :d |
+    (rangesR02 row: "R02") forEach: [ :r |
+      script := (List empty: Item) push: Item { status: "Failed", k: zero }.
+      got := try oracle direction: d length: six start: (r start) count: (r count) script: script.
+      try expect got: got want: invalid where: ("R02 " append: d).
+      out := out push: (vector id: "R02" d: d form: "Range" length: six start: (r start) count: (r count) script: script o: invalid).
+    ].
+  ].
+  ten := 10 as: i64.
+  #( "Read", "Write" ) forEach: [ :d |
+    total := one.
+    [ total <= (8 as: i64) ] whileTrue: [
+      (((List empty: i64) push: zero) push: one) forEach: [ :offset |
+        (partitions n: total) forEach: [ :chunks |
+          items := chunks collect: [ :k | Item { status: "Ok", k: k } ].
+          script := items push: Item { status: "Failed", k: zero }.
+          want := outcome status: "Ok" n: total calls: ((chunks count) as: i64).
+          got := try oracle direction: d length: ten start: offset count: total script: script.
+          try expect got: got want: want where: ("R04 " append: d).
+          out := out push: (vector id: "R04" d: d form: "Range" length: ten start: offset count: total script: script o: want).
+          (total <= (5 as: i64)) ifTrue: [
+            j := 0.
+            [ j < (chunks count) ] whileTrue: [
+              (stops direction: d) forEach: [ :stop |
+                done := zero.
+                prefix := List empty: Item.
+                i := 0.
+                [ i < j ] whileTrue: [
+                  done := done + (chunks at: i).
+                  prefix := prefix push: (items at: i).
+                  i := i + 1.
+                ].
+                status := ((stop = "End") & (done != 0)) ifTrue: [ "Truncated" ] ifFalse: [ stop ].
+                stopped := outcome status: status n: done calls: (((j + 1)) as: i64).
+                cut := prefix push: Item { status: stop, k: zero }.
+                seen := try oracle direction: d length: ten start: offset count: total script: cut.
+                try expect got: seen want: stopped where: ("R04 " append: d).
+                out := out push: (vector id: "R04" d: d form: "Range" length: ten start: offset count: total script: cut o: stopped).
+              ].
+              j := j + 1.
+            ].
+          ].
+        ].
+      ].
+      total := total + 1.
+    ].
+  ].
+  ret Ok { v: out }.
+].
+
+;; The spec rows the vectors cover: E, P and X rows by their id, R rows by theirs.
+kinds vs: List[Vector] -> i32 [
+  ret (((vs collect: [ :v | (v id) ]) distinct) count).
+].
+
+;; --- the generated module ----------------------------------------------------------
+
+;; Two words of up to seven items: byte = status index * 16 + count + 4, the
+;; i-th byte of a word worth 256^i.
+pack script: List[Item] -> Result[List[i64]] [
+  codes := List empty: i64.
+  script forEach: [ :item |
+    k := (item k).
+    try Suite::require that: ((k >= ((0 as: i64) - 4)) & (k <= (11 as: i64))) else: ("script count out of range: " append: (notationOf script: script)).
+    position := 0.
+    found := false.
+    (names set: #all) forEach: [ :n |
+      (found not) ifTrue: [
+        (n = (item status)) ifTrue: [ found := true ] ifFalse: [ position := position + 1 ].
+      ].
+    ].
+    try Suite::require that: found else: ("unknown status " append: (item status)).
+    codes := codes push: ((((position as: i64) * 16) + k) + 4).
+  ].
+  try Suite::require that: (((codes select: [ :c | c = 0 ]) isEmpty) & ((codes count) <= 14))
+    else: ("script does not pack: " append: (notationOf script: script)).
+  words := List empty: i64.
+  #( 0, 7 ) forEach: [ :from |
+    word := 0 as: i64.
+    weight := 1 as: i64.
+    i := from.
+    [ (i < (from + 7)) & (i < (codes count)) ] whileTrue: [
+      word := word + ((codes at: i) * weight).
+      (i < (from + 6)) ifTrue: [ weight := weight * 256 ].
+      i := i + 1.
+    ].
+    words := words push: word.
+  ].
+  ret Ok { v: words }.
+].
+
+literal v: i64 -> Text [
+  (v = (extreme high: false)) ifTrue: [ ret "-9223372036854775807 - 1" ].
+  ret Text from: v.
+].
+
+statusIndex status: Text -> i32 [
+  position := 0.
+  found := false.
+  (names set: #all) forEach: [ :n |
+    (found not) ifTrue: [
+      (n = status) ifTrue: [ found := true ] ifFalse: [ position := position + 1 ].
+    ].
+  ].
+  ret position.
+].
+
+;; The generated source and, for each vector, the line it is on.
+struct Located { line: i32, vector: Vector }.
+struct Generated { source: Text, where: List[Located] }.
+
+generate vs: List[Vector] -> Result[Generated] [
+  lines := #( "MODULE Vectors;", "IMPORT H := Harness;", "",
+    "(* Generated by check.py from the oracle. Do not edit. *)",
+    (("CONST Count* = " append: (Text from: (vs count))) append: ";"), "VAR ok: BOOLEAN;", "" ).
+  where := List empty: Located.
+  per := 200.
+  parts := ((vs count) + per - 1) / per.
+  p := 0.
+  [ p < parts ] whileTrue: [
+    lines := lines push: (("PROCEDURE Part" append: (Text from: p)) append: ";").
+    lines := lines push: "BEGIN".
+    i := p * per.
+    [ (i < ((p + 1) * per)) & (i < (vs count)) ] whileTrue: [
+      v := vs at: i.
+      words := try pack script: (v script).
+      where := where push: Located { line: ((lines count) + 1), vector: v }.
+      fields := (((((((((((List empty: Text) push: ("H." append: (v d))) push: ("H." append: (v form)))
+        push: (Text from: (v length))) push: (literal v: (v start))) push: (literal v: (v count)))
+        push: (Text from: (statusIndex status: (v status)))) push: (Text from: (v n)))
+        push: (Text from: (v calls))) push: (Text from: (words at: 0))) push: (Text from: (words at: 1))).
+      call := ("  ok := H.V(" append: (fields join: ", ")) append: "); ASSERT(ok);".
+      lines := lines push: call.
+      i := i + 1.
+    ].
+    lines := lines push: (("END Part" append: (Text from: p)) append: ";").
+    lines := lines push: "".
+    p := p + 1.
+  ].
+  lines := lines push: "PROCEDURE Run*;".
+  lines := lines push: "BEGIN".
+  calls := List empty: Text.
+  q := 0.
+  [ q < parts ] whileTrue: [
+    calls := calls push: ("Part" append: (Text from: q)).
+    q := q + 1.
+  ].
+  lines := lines push: ("  " append: (calls join: "; ")).
+  lines := lines push: "END Run;".
+  lines := lines push: "END Vectors.".
+  ret Ok { v: Generated { source: ((lines join: "\n") append: "\n"), where: where } }.
+].
+
+shownVector v: Vector -> Text [
+  parts := ((((((((((List empty: Text) push: (v id)) push: (v d)) push: (v form)) push: (Text from: (v length)))
+    push: (Text from: (v start))) push: (Text from: (v count))) push: (("[" append: (v notation)) append: "]"))
+    push: (v status)) push: (Text from: (v n))) push: (Text from: (v calls)).
+  ret parts join: " ".
+].
+
+;; The vector on the line a native assertion names, as check.py's explain().
+explain stderr: Text where: List[Located] -> Text [
+  ("Vectors\.ob:(\d+):"#regex find: stderr) ifSome: [ :m |
+    line := (Int parse: ((m groups) at: 1)) ifOk: [ :n | n ] ifFail: [ :e | 0 - 1 ].
+    (where detect: [ :l | (l line) = line ]) ifSome: [ :l |
+      ret "failing vector " append: (shownVector v: (l vector)).
+    ] ifNone: [ ].
+  ] ifNone: [ ].
+  ret "no vector location".
+].
+
+;; --- the status names --------------------------------------------------------------
+
+;; Status names only. Numbers come from src/IO.ob through the generated source.
+checkNames stdlib: Path -> Result[i32] [
+  source := try Suite::readText root: stdlib relative: "src/IO.ob".
+  declared := ("(\w+)\* = \d+"#regex findAll: source) collect: [ :m | (m groups) at: 1 ].
+  wanted := (common set: #common) inject: #( "End", "Truncated", "NoSpace" ) into: [ :all :x | all push: x ].
+  missing := wanted reject: [ :n | declared includes: n ].
+  try Suite::require that: (missing isEmpty) else: ("src/IO.ob does not declare " append: (missing join: ", ")).
+  ret Ok { v: 0 }.
+].
+
+;; The oracle against the spec tables, and the generated module.
+oracleVectors stdlib: Path -> Result[Generated] [
+  try checkNames stdlib: stdlib.
+  vs := try vectors set: "all".
+  generated := try generate vs: vs.
+  report text: (((("Oracle reproduced the spec tables; generated " append: (Text from: (vs count)))
+    append: " vectors (") append: (Text from: (kinds vs: vs))) append: " spec rows)").
+  ret Ok { v: generated }.
+].
+
+;; --- the native client ---------------------------------------------------------------
+
+;; The test package's own src.
+src workspace: Suite::Workspace -> Text [ ret (Suite::suiteName workspace: workspace) append: "/src". ].
+
+stage workspace: Suite::Workspace host: bool -> Result[i32] [
+  try Suite::addBoth workspace: workspace.
+  counting := try FileTree::join root: (workspace suite) relative: "counting".
+  try Suite::addPackage workspace: workspace from: counting as: "counting".
+  host ifFalse: [
+    ;; The deterministic Linux Host.Files test binding of the files suite.
+    try Suite::copy workspace: workspace root: (workspace stdlib) relative: "tests/files/profile/HostFiles.ob"
+      to: ((Suite::stdlibName workspace: workspace) append: "/src/HostFiles.ob").
+  ].
+  ret Ok { v: 0 }.
+].
+
+;; A fresh Gritpack workspace and capture, with these modules resolved.
+graph workspace: Suite::Workspace required: List[Text] -> Result[Suite::Graph] [
+  try Suite::dropIfPresent workspace: workspace relative: "gritpack-workspace.toml".
+  try Suite::initialise workspace: workspace.
+  g := try Suite::capture workspace: workspace.
+  names := Suite::resolvedNames graph: g.
+  missing := required reject: [ :n | names includes: n ].
+  try Suite::require that: (missing isEmpty) else: ("Gritpack did not resolve " append: (missing join: ", ")).
+  ret Ok { v: g }.
+].
+
+;; The bytes (k + 1) * 17 mod 256 for k below n.
+stream n: i32 -> Octets [
+  out := Octets fromHex: "".
+  bytes := (out ifOk: [ :o | o ] ifFail: [ :e | Octets fromUtf8: "" ]).
+  k := 0.
+  [ k < n ] whileTrue: [
+    v := (k + 1) * 17.
+    bytes := bytes append: (Octets fromU8: (v - ((v / 256) * 256))).
+    k := k + 1.
+  ].
+  ret bytes.
+].
+
+frame cut: i32 -> Octets [ whole := (Octets fromHex: "0003414243") ifOk: [ :o | o ] ifFail: [ :e | Octets fromUtf8: "" ].
+  ret whole sliceFrom: 0 to: cut. ].
+
+replay workspace: Suite::Workspace generated: Generated -> Result[i32] [
+  count := ((generated where) count).
+  #( "", "-O" ) forEach: [ :opt |
+    flags := (opt isEmpty) ifTrue: [ #( "--heap", "none" ) ] ifFalse: [ #( "--heap", "none", opt ) ].
+    program := try Suite::build workspace: workspace flags: flags out: "transfer-test" timeout: 300s.
+    o := Suite::observe workspace: workspace program: program args: (List empty: Text) timeout: 60s.
+    ((Suite::exitOf o: o) = 0) ifFalse: [
+      ret Fail { err: (Suite::problem why: ((((Suite::said o: o) append: " ")
+        append: (explain stderr: ((o stderr) utf8Lossy) where: (generated where))))) }.
+    ].
+  ].
+  report text: (("Heap-free client replayed " append: (Text from: count))
+    append: " vectors twice each and the hand cases at both optimization levels").
+  ret Ok { v: 0 }.
+].
+
+;; Negative control: one corrupted expectation must be caught and located.
+corrupted workspace: Suite::Workspace generated: Generated -> Result[i32] [
+  vectorsOb := (src workspace: workspace) append: "/Vectors.ob".
+  first := ((generated where) at: 0).
+  lines := (generated source) splitOn: "\n".
+  original := lines at: (first line) - 1.
+  broken := original.
+  ("(\d+), (\d+), (\d+)\); ASSERT"#regex find: original) ifSome: [ :m |
+    n := try Int parse: ((m groups) at: 1) radix: 10.
+    from := ((((((m groups) at: 1) append: ", ") append: ((m groups) at: 2)) append: ", ") append: ((m groups) at: 3)) append: "); ASSERT".
+    to := (((((Text from: (n + 1)) append: ", ") append: ((m groups) at: 2)) append: ", ") append: ((m groups) at: 3)) append: "); ASSERT".
+    broken := original replace: from with: to.
+  ] ifNone: [ ].
+  try Suite::require that: (broken != original) else: "the first vector line has no call count to corrupt".
+  changed := lines at: (first line) - 1 put: broken.
+  try Suite::write workspace: workspace relative: vectorsOb content: (changed join: "\n").
+  program := try Suite::build workspace: workspace flags: #( "--heap", "none" ) out: "transfer-test" timeout: 300s.
+  o := Suite::observe workspace: workspace program: program args: (List empty: Text) timeout: 60s.
+  located := explain stderr: ((o stderr) utf8Lossy) where: (generated where).
+  try Suite::require that: ((Suite::exitOf o: o) != 0) else: "the corrupted vector passed".
+  try Suite::require that: (located = ("failing vector " append: (shownVector v: (first vector))))
+    else: ("the corrupted vector was not located: " append: ((o stderr) utf8Lossy)).
+  report text: "Negative control: a corrupted call count failed at its own vector".
+  try Suite::write workspace: workspace relative: vectorsOb content: (generated source).
+  ret Ok { v: 0 }.
+].
+
+;; The file provider client needs the heap for paths.
+files workspace: Suite::Workspace host: bool rustc: Option[Path] -> Result[i32] [
+  dir := src workspace: workspace.
+  sources := try FileTree::entries root: (workspace root) prefix: dir excludedRoot: (List empty: Text).
+  (sources select: [ :e | ((e kind) = #file) & ((e path) endsWith: ".ob") ]) forEach: [ :e |
+    parts := (e path) splitOn: "/".
+    name := parts at: (parts count) - 1.
+    ((name = "Script.ob") | (name = "Frame.ob")) ifFalse: [ try Suite::drop workspace: workspace relative: (e path) ].
+  ].
+  try Suite::copy workspace: workspace root: (workspace suite) relative: "FileCases.ob" to: (dir append: "/FileCases.ob").
+  try Suite::copy workspace: workspace root: (workspace suite) relative: (host ifTrue: [ "FileHost.ob" ] ifFalse: [ "FileFaults.ob" ])
+    to: (dir append: "/Main.ob").
+  fileGraph := try graph workspace: workspace required: #( "Main", "IO.Files", "IO.Transfer", "Frame", "FileCases" ).
+  try Suite::requireProvider graph: fileGraph provider: "Host.Files" supplied: host.
+  flags := List empty: Text.
+  host ifFalse: [
+    ;; host.rs, built as a static archive by the declared rustc the entry was given
+    ;; (coordinator ruling: entry contract), linked into the client.
+    source := try FileTree::join root: (workspace stdlib) relative: "tests/files/profile/host.rs".
+    flags := try Suite::rustFixture workspace: workspace rustc: rustc source: source.
+  ].
+  try createDirectories root: (workspace root) relativePath: "fixtures" mode: 493.
+  work := try Suite::path workspace: workspace relative: "fixtures".
+  try Suite::writeOctets workspace: workspace relative: "fixtures/stream" content: (stream n: 10).
+  cut := 0.
+  [ cut < 6 ] whileTrue: [
+    try Suite::writeOctets workspace: workspace relative: ("fixtures/frame-" append: (Text from: cut))
+      content: (frame cut: cut).
+    cut := cut + 1.
+  ].
+  try Suite::writeOctets workspace: workspace relative: "fixtures/two-frames" content: ((frame cut: 5) append: (frame cut: 5)).
+  #( "", "-O" ) forEach: [ :opt |
+    args := #( "--heap-stats" ) inject: flags into: [ :all :f | all push: f ].
+    (opt isEmpty) ifFalse: [ args := args push: opt ].
+    program := try Suite::build workspace: workspace flags: args out: "transfer-test" timeout: 300s.
+    o := observeProcess program: program args: (List empty: Text) directory: work timeout: 60s
+      stdoutLimit: 16MiB stderrLimit: 16MiB.
+    stderr := ((o stderr) utf8Lossy).
+    ((stderr trimmed) isEmpty) ifFalse: [ report text: (stderr trimmed) ].
+    try Suite::require that: (((Suite::exitOf o: o) = 0) & (Suite::clean stderr: stderr))
+      else: stderr.
+    expected := #( "written", "range" ).
+    payloads := ((List empty: Octets) push: ((stream n: 4) append: (stream n: 4))) push: (stream n: 6).
+    host ifFalse: [
+      expected := (expected push: "resumed") push: "faulted".
+      payloads := (payloads push: (stream n: 8)) push: (stream n: 2).
+    ].
+    i := 0.
+    [ i < (expected count) ] whileTrue: [
+      name := expected at: i.
+      seen := try readFileOctets root: work relativePath: name maxBytes: 1MiB.
+      try Suite::require that: (((seen content) hex) = ((payloads at: i) hex))
+        else: ((name append: " holds ") append: ((seen content) hex)).
+      try Suite::drop workspace: workspace relative: ("fixtures/" append: name).
+      i := i + 1.
+    ].
+  ].
+  mode := host ifTrue: [ "real Host.Files" ] ifFalse: [ "the deterministic Host.Files fault binding" ].
+  report text: (("File provider passed with " append: mode) append: " at both optimization levels").
+  ret Ok { v: 0 }.
+].
+
+inside workspace: Suite::Workspace host: bool generated: Generated rustc: Option[Path] -> Result[Text] [
+  try stage workspace: workspace host: host.
+  try Suite::write workspace: workspace relative: ((src workspace: workspace) append: "/Vectors.ob") content: (generated source).
+  g := try graph workspace: workspace required: #( "Main", "IO.Transfer", "IO.Memory", "IO.Buffered",
+    "Counting", "Script", "Frame", "Vectors" ).
+  names := Suite::resolvedNames graph: g.
+  managed := #( "IO.Files", "Bytes.Managed", "Text", "Host.Files" ) select: [ :n | names includes: n ].
+  try Suite::require that: (managed isEmpty) else: "the heap-free client must not reach managed declarations".
+  report text: (("Checked " append: (Text from: ((g imports) count))) append: " imports of the heap-free client").
+  (workspace compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: "passed, without a compiler" } ].
+  try replay workspace: workspace generated: generated.
+  try corrupted workspace: workspace generated: generated.
+  try files workspace: workspace host: host rustc: rustc.
+  ret Ok { v: "passed" }.
+].
+
+run stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] host: bool rustc: Option[Path] -> Result[Text] [
+  generated := try oracleVectors stdlib: stdlib.
+  w := try Suite::open stdlib: stdlib suite: "transfer" scratch: scratch gritpack: gritpack compiler: compiler.
+  ret Suite::close workspace: w outcome: (inside workspace: w host: host generated: generated rustc: rustc).
+].
+
+;; --- entries ------------------------------------------------------------------------------
+
+export models stdlib: Path -> Result[Text] [
+  try oracleVectors stdlib: stdlib.
+  ret Ok { v: "passed" }.
+].
+
+export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] rustc: Path -> Result[Text] [
+  ret run stdlib: stdlib scratch: scratch gritpack: gritpack compiler: compiler host: false rustc: Some { v: rustc }.
+].
+
+export provided stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
+  ret run stdlib: stdlib scratch: scratch gritpack: gritpack compiler: compiler host: true rustc: None.
+].

@@ -1,0 +1,147 @@
+MODULE Bytes;
+
+(* Private spans have already been validated against their respective arrays. *)
+PROCEDURE CompareSpans(a: ARRAY OF BYTE; first, n: INTEGER;
+                       b: ARRAY OF BYTE; second, m: INTEGER): INTEGER;
+VAR i, order: INTEGER; x, y: BYTE;
+BEGIN
+  i := 0; order := 0;
+  WHILE (i < n) & (i < m) & (order = 0) DO
+    x := a[first + i]; y := b[second + i];
+    IF x < y THEN order := -1 ELSIF x > y THEN order := 1 END;
+    INC(i)
+  END;
+  IF order = 0 THEN
+    IF n < m THEN order := -1 ELSIF n > m THEN order := 1 END
+  END;
+  RETURN order
+END CompareSpans;
+
+PROCEDURE Compare*(a, b: ARRAY OF BYTE): INTEGER;
+BEGIN
+  RETURN CompareSpans(a, 0, LEN(a), b, 0, LEN(b))
+END Compare;
+
+PROCEDURE Equal*(a, b: ARRAY OF BYTE): BOOLEAN;
+BEGIN
+  RETURN (LEN(a) = LEN(b)) & (Compare(a, b) = 0)
+END Equal;
+
+PROCEDURE StartsWith*(src, prefix: ARRAY OF BYTE): BOOLEAN;
+BEGIN
+  RETURN (LEN(prefix) <= LEN(src))
+         & (CompareSpans(src, 0, LEN(prefix), prefix, 0, LEN(prefix)) = 0)
+END StartsWith;
+
+PROCEDURE EndsWith*(src, suffix: ARRAY OF BYTE): BOOLEAN;
+BEGIN
+  RETURN (LEN(suffix) <= LEN(src))
+         & (CompareSpans(src, LEN(src) - LEN(suffix), LEN(suffix), suffix, 0, LEN(suffix)) = 0)
+END EndsWith;
+
+PROCEDURE ScanByte(src: ARRAY OF BYTE; start, count: INTEGER; value: BYTE): INTEGER;
+VAR i, endPos: INTEGER;
+BEGIN
+  i := start; endPos := start + count;
+  WHILE (i < endPos) & (src[i] # value) DO INC(i) END;
+  IF i = endPos THEN i := -1 END;
+  RETURN i
+END ScanByte;
+
+PROCEDURE FindByte*(src: ARRAY OF BYTE; value: BYTE): INTEGER;
+BEGIN
+  RETURN ScanByte(src, 0, LEN(src), value)
+END FindByte;
+
+(* Same and Less are the only element reads of the substring search below. Each body
+   is one comparison and nothing else, so a counting copy measures this code. *)
+PROCEDURE Same(a: ARRAY OF BYTE; i: INTEGER; b: ARRAY OF BYTE; j: INTEGER): BOOLEAN;
+BEGIN
+  RETURN a[i] = b[j]
+END Same;
+
+PROCEDURE Less(a: ARRAY OF BYTE; i: INTEGER; b: ARRAY OF BYTE; j: INTEGER): BOOLEAN;
+BEGIN
+  RETURN a[i] < b[j]
+END Less;
+
+(* Start, relative to offset, of the lexicographically largest suffix of the pattern
+   needle[offset, offset + size), under the byte order or under its reverse; period is
+   set to the period of that suffix. Needs size >= 1; it makes fewer than 2 * size steps.
+   Throughout, 1 <= k <= p <= j - ms, so every read lies inside the pattern. *)
+PROCEDURE MaxSuffix(needle: ARRAY OF BYTE; offset, size: INTEGER; reverse: BOOLEAN;
+                    VAR period: INTEGER): INTEGER;
+VAR ms, j, k, p: INTEGER; smaller: BOOLEAN;
+BEGIN
+  ms := -1; j := 0; k := 1; p := 1;
+  WHILE k < size - j DO
+    IF reverse THEN smaller := Less(needle, offset + ms + k, needle, offset + j + k)
+    ELSE smaller := Less(needle, offset + j + k, needle, offset + ms + k)
+    END;
+    IF smaller THEN j := j + k; k := 1; p := j - ms
+    ELSIF Same(needle, offset + j + k, needle, offset + ms + k) THEN
+      IF k # p THEN INC(k) ELSE j := j + p; k := 1 END
+    ELSE ms := j; INC(j); k := 1; p := 1
+    END
+  END;
+  period := p;
+  RETURN ms + 1
+END MaxSuffix;
+
+(* First index of the pattern needle[offset, offset + size) inside src[start, start + count),
+   as an absolute index of src, or -1. Both spans have been validated by the caller. Bytes
+   outside the spans are never read; src and needle may be the same array.
+
+   Two or more pattern bytes use the Crochemore-Perrin two-way search. The pattern is cut at
+   the critical position left: the start of the larger of its two maximal suffixes, one per
+   byte order, so left < period of the pattern. If the bytes before left repeat at period,
+   the pattern has that period, and after a complete match the next period window shares
+   size - period known bytes (memory). Otherwise every shift is at least max(left,
+   size - left) + 1 and nothing is remembered. A window compares its right part first,
+   from max(left, memory) upward, then its left part downward to memory.
+   Work: at most 3 * count + 8 * size Same/Less calls in all (both MaxSuffix passes, the
+   periodicity test and matching); size 1 instead makes at most count ScanByte comparisons.
+   The bound is Crochemore and Perrin's two-way theorem (1991); the search suite
+   checks it exhaustively on small cases. *)
+PROCEDURE Locate(src: ARRAY OF BYTE; start, count: INTEGER;
+                 needle: ARRAY OF BYTE; offset, size: INTEGER): INTEGER;
+VAR index, left, period, other, otherPeriod, shift, keep, memory, last, i, j: INTEGER;
+BEGIN
+  index := -1;
+  IF size = 0 THEN index := start
+  ELSIF (size = 1) & (count > 0) THEN index := ScanByte(src, start, count, needle[offset])
+  ELSIF size <= count THEN
+    left := MaxSuffix(needle, offset, size, FALSE, period);
+    other := MaxSuffix(needle, offset, size, TRUE, otherPeriod);
+    IF left <= other THEN left := other; period := otherPeriod END;
+    i := 0;
+    WHILE (i < left) & Same(needle, offset + i, needle, offset + period + i) DO INC(i) END;
+    IF i = left THEN shift := period; keep := size - period
+    ELSIF left > size - left THEN shift := left + 1; keep := 0
+    ELSE shift := size - left + 1; keep := 0
+    END;
+    last := count - size; j := 0; memory := 0;
+    WHILE (index < 0) & (j <= last) DO
+      IF left > memory THEN i := left ELSE i := memory END;
+      WHILE (i < size) & Same(needle, offset + i, src, start + j + i) DO INC(i) END;
+      IF i < size THEN j := j + (i - left) + 1; memory := 0
+      ELSE
+        i := left;
+        WHILE (i > memory) & Same(needle, offset + i - 1, src, start + j + i - 1) DO DEC(i) END;
+        IF i <= memory THEN index := start + j ELSE j := j + shift; memory := keep END
+      END
+    END
+  END;
+  RETURN index
+END Locate;
+
+PROCEDURE Find*(src, needle: ARRAY OF BYTE): INTEGER;
+BEGIN
+  RETURN Locate(src, 0, LEN(src), needle, 0, LEN(needle))
+END Find;
+
+PROCEDURE Contains*(src, needle: ARRAY OF BYTE): BOOLEAN;
+BEGIN
+  RETURN Find(src, needle) >= 0
+END Contains;
+END Bytes.

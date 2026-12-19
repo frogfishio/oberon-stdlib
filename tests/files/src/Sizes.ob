@@ -1,0 +1,80 @@
+MODULE Main;
+IMPORT IO, F := IO.Files, M := Bytes.Managed, Text;
+
+(* Observations only. check.py derives every expected line independently
+   from the fixture sizes and the documented limit rule. *)
+CONST MaxPattern = 4097;
+
+PROCEDURE Pattern(size: INTEGER; VAR value: BYTES);
+VAR buf: ARRAY MaxPattern OF BYTE; i: INTEGER;
+BEGIN
+  FOR i := 0 TO size - 1 DO buf[i] := (i * 7 + 3) MOD 256 END;
+  ASSERT(M.Freeze(buf, size, value) = M.Ok)
+END Pattern;
+
+PROCEDURE Matches(value: BYTES; size: INTEGER): BOOLEAN;
+VAR i: INTEGER; ok: BOOLEAN;
+BEGIN
+  ok := LEN(value) = size; i := 0;
+  WHILE ok & (i < size) DO ok := value[i] = (i * 7 + 3) MOD 256; INC(i) END;
+  RETURN ok
+END Matches;
+
+PROCEDURE Field(VAR log: STRING; value: INTEGER);
+BEGIN log := log + " " + Text.FromInt(value) END Field;
+
+PROCEDURE Line(VAR log: STRING; kind: STRING; size, limit, tag, status: INTEGER;
+               report: F.Report; length: INTEGER; ok: BOOLEAN);
+BEGIN
+  log := log + kind; Field(log, size); Field(log, limit); Field(log, tag);
+  IF status = IO.Ok THEN log := log + " Ok"
+  ELSIF status = IO.Failed THEN log := log + " Failed"
+  ELSE log := log + " unexpected" END;
+  Field(log, report.stage); Field(log, report.reason); Field(log, report.closeReason);
+  Field(log, report.cleanupReason); Field(log, report.publication); Field(log, report.errorAt);
+  Field(log, length);
+  IF ok THEN log := log + " 1" ELSE log := log + " 0" END;
+  log := log + STR(0AX)
+END Line;
+
+(* Preseed both outputs with unrelated values before each call. *)
+PROCEDURE ReadCase*(VAR log: STRING; size, limit, tag: INTEGER);
+VAR data, keep: BYTES; report: F.Report; status: INTEGER; ok: BOOLEAN;
+BEGIN
+  keep := Text.Encode("keep"); data := keep;
+  report.stage := 77; report.reason := 77; report.closeReason := 77;
+  report.cleanupReason := 77; report.publication := 77; report.errorAt := 77;
+  status := F.ReadAll("pattern-" + Text.FromInt(size), limit, data, report);
+  IF status = IO.Ok THEN ok := Matches(data, size) ELSE ok := data = keep END;
+  Line(log, "readall", size, limit, tag, status, report, LEN(data), ok)
+END ReadCase;
+
+PROCEDURE ReadMatrix*(VAR log: STRING; tag: INTEGER);
+VAR sizes: ARRAY 8 OF INTEGER; i: INTEGER;
+BEGIN
+  sizes[0] := 0; sizes[1] := 1; sizes[2] := 511; sizes[3] := 512;
+  sizes[4] := 513; sizes[5] := 4095; sizes[6] := 4096; sizes[7] := 4097;
+  FOR i := 0 TO LEN(sizes) - 1 DO
+    ReadCase(log, sizes[i], sizes[i] - 1, tag);
+    ReadCase(log, sizes[i], sizes[i], tag);
+    ReadCase(log, sizes[i], sizes[i] + 1, tag)
+  END
+END ReadMatrix;
+
+PROCEDURE ReplaceCase*(VAR log: STRING; size, tag: INTEGER);
+VAR value: BYTES; report: F.Report; status: INTEGER;
+BEGIN
+  Pattern(size, value);
+  report.stage := 77; report.reason := 77; report.closeReason := 77;
+  report.cleanupReason := 77; report.publication := 77; report.errorAt := 77;
+  status := F.Replace("out-" + Text.FromInt(size), value, report);
+  Line(log, "replace", size, -1, tag, status, report, LEN(value), Matches(value, size))
+END ReplaceCase;
+
+PROCEDURE Sizes*(VAR log: STRING);
+BEGIN
+  ReadMatrix(log, 0);
+  ReplaceCase(log, 0, 0); ReplaceCase(log, 1, 0); ReplaceCase(log, 4095, 0);
+  ReplaceCase(log, 4096, 0); ReplaceCase(log, 4097, 0)
+END Sizes;
+END Main.

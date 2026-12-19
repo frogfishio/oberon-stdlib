@@ -1,0 +1,136 @@
+MODULE Main;
+IMPORT M := IO.Memory.Lines, Text;
+
+PROCEDURE StateIs(VAR r: M.Reader; status, number, at: INTEGER);
+VAR i: INTEGER;
+BEGIN
+  FOR i := 1 TO 2 DO
+    ASSERT((M.Status(r) = status) & (M.Number(r) = number) & (M.ErrorAt(r) = at))
+  END
+END StateIs;
+
+PROCEDURE Step(VAR r: M.Reader; VAR value: STRING;
+               status, number, at: INTEGER; expected: STRING);
+VAR old: STRING; ready: BOOLEAN;
+BEGIN
+  old := value; ready := M.NextText(r, value);
+  ASSERT(ready = (status = M.Ready)); StateIs(r, status, number, at);
+  IF ready THEN ASSERT(value = expected) ELSE ASSERT(value = old) END
+END Step;
+
+PROCEDURE Complete(VAR r: M.Reader; VAR value: STRING; number: INTEGER);
+BEGIN
+  Step(r, value, M.End, number, -1, "");
+  Step(r, value, M.End, number, -1, "")
+END Complete;
+
+PROCEDURE RepeatBytes(piece: STRING; n: INTEGER): BYTES;
+VAR block, result: BYTES; left: INTEGER;
+BEGIN
+  block := Text.Encode(piece); left := n;
+  WHILE left > 0 DO
+    IF ODD(left) THEN result := result + block END;
+    left := left DIV 2;
+    IF left > 0 THEN block := block + block END
+  END;
+  RETURN result
+END RepeatBytes;
+
+PROCEDURE MemoryCases;
+VAR r, other: M.Reader; source, empty: BYTES; value, saved: STRING;
+    i: INTEGER; bad: ARRAY 1 OF BYTE;
+BEGIN
+  value := "keep";
+  Step(r, value, M.Inactive, 0, -1, "");
+  M.Init(r, empty); StateIs(r, M.Start, 0, -1); Complete(r, value, 0);
+  M.Init(r, Text.Encode("name=café\r\nport=443")); i := 0;
+  WHILE M.NextText(r, value) DO
+    INC(i); StateIs(r, M.Ready, i, -1);
+    IF i = 1 THEN ASSERT(value = "name=café") ELSE ASSERT(value = "port=443") END
+  END;
+  ASSERT((i = 2) & (value = "port=443")); StateIs(r, M.End, 2, -1);
+  M.Init(r, Text.Encode("\n\r\n\n"));
+  FOR i := 1 TO 3 DO Step(r, value, M.Ready, i, -1, "") END;
+  Complete(r, value, 3);
+  M.Init(r, Text.Encode("a\0b\r")); Step(r, value, M.Ready, 1, -1, "a\0b\r");
+  Complete(r, value, 1);
+  M.Init(r, Text.Encode("\u{FEFF}a\n")); Step(r, value, M.Ready, 1, -1, "\u{FEFF}a");
+  Complete(r, value, 1);
+  source := Text.Encode("longer\nx\n"); M.Init(r, source); source := empty;
+  Step(r, value, M.Ready, 1, -1, "longer"); saved := value;
+  Step(r, value, M.Ready, 2, -1, "x"); M.Clear(r);
+  Step(r, value, M.Inactive, 0, -1, ""); ASSERT((saved = "longer") & (value = "x"));
+  source := Text.Encode("a\nb\nc\n"); M.Init(r, source); M.Init(other, source);
+  Step(r, value, M.Ready, 1, -1, "a"); saved := value;
+  M.Init(r, Text.Encode("c")); StateIs(r, M.Start, 0, -1);
+  Step(r, value, M.Ready, 1, -1, "c"); Complete(r, value, 1); ASSERT(saved = "a");
+  Step(other, value, M.Ready, 1, -1, "a");
+  r := other;
+  Step(other, value, M.Ready, 2, -1, "b"); Step(other, value, M.Ready, 3, -1, "c");
+  M.Clear(other); Step(r, value, M.Ready, 2, -1, "b");
+  Step(r, value, M.Ready, 3, -1, "c"); Complete(r, value, 3);
+  bad[0] := 255; M.Init(r, Text.Encode("ok\n") + BYTES(bad) + Text.Encode("\nz"));
+  i := 0;
+  WHILE M.NextText(r, value) DO INC(i); ASSERT(value = "ok") END;
+  ASSERT((i = 1) & (value = "ok")); StateIs(r, M.InvalidUTF8, 2, 0);
+  Step(r, value, M.Ready, 3, -1, "z"); Complete(r, value, 3)
+END MemoryCases;
+
+PROCEDURE Boundaries;
+VAR r: M.Reader; value, x, y: STRING; prefix: BYTES; i: INTEGER;
+BEGIN
+  value := "keep"; x := "x"; y := "y";
+  FOR i := 1 TO 12 DO x := x + x; y := y + y END;
+  ASSERT(M.MaxLineBytes = 4096);
+  M.Init(r, Text.Encode(x + "\r\n" + y));
+  Step(r, value, M.Ready, 1, -1, x); Step(r, value, M.Ready, 2, -1, y);
+  Complete(r, value, 2);
+  M.Init(r, Text.Encode(x + "\r"));
+  Step(r, value, M.TooLong, 1, 4096, ""); Complete(r, value, 1);
+  prefix := RepeatBytes("x", 4095);
+  M.Init(r, prefix + Text.Encode("é\nz"));
+  Step(r, value, M.TooLong, 1, 4096, ""); Step(r, value, M.Ready, 2, -1, "z");
+  Complete(r, value, 2);
+  prefix := RepeatBytes("x", 511);
+  ASSERT(Text.Substr(x, 0, 511, value)); x := value;
+  M.Init(r, prefix + Text.Encode("\r\ny"));
+  Step(r, value, M.Ready, 1, -1, x); Step(r, value, M.Ready, 2, -1, "y");
+  Complete(r, value, 2);
+  M.Init(r, prefix + Text.Encode("🙂\n"));
+  Step(r, value, M.Ready, 1, -1, x + "🙂");
+  ASSERT((LEN(value) = 512) & (Text.UTF8Length(value) = 515)); Complete(r, value, 1)
+END Boundaries;
+
+PROCEDURE RejectedLines;
+VAR r: M.Reader; value: STRING; bad: ARRAY 1 OF BYTE; data: ARRAY 8 OF BYTE;
+    huge: BYTES;
+BEGIN
+  value := "keep"; bad[0] := 255;
+  data[0] := 97; data[1] := 226; data[2] := 130; data[3] := 10;
+  data[4] := 255; data[5] := 10; data[6] := 122; data[7] := 10;
+  M.Init(r, BYTES(data));
+  Step(r, value, M.InvalidUTF8, 1, 1, ""); Step(r, value, M.InvalidUTF8, 2, 0, "");
+  Step(r, value, M.Ready, 3, -1, "z"); Complete(r, value, 3);
+  data[1] := 195; data[2] := 40; data[3] := 13; data[4] := 10;
+  data[5] := 98; data[6] := 226; data[7] := 130;
+  M.Init(r, BYTES(data)); Step(r, value, M.InvalidUTF8, 1, 1, "");
+  Step(r, value, M.InvalidUTF8, 2, 1, ""); Complete(r, value, 2);
+  M.Init(r, BYTES(bad) + RepeatBytes("x", 4096) + Text.Encode("\nok\n"));
+  Step(r, value, M.TooLong, 1, 4096, ""); Step(r, value, M.Ready, 2, -1, "ok");
+  Complete(r, value, 2);
+  huge := Text.Encode("a\n") + RepeatBytes("x", 1000000) + Text.Encode("\n")
+          + BYTES(bad) + Text.Encode("\nb\n");
+  M.Init(r, huge); Step(r, value, M.Ready, 1, -1, "a");
+  Step(r, value, M.TooLong, 2, 4096, ""); Step(r, value, M.InvalidUTF8, 3, 0, "");
+  Step(r, value, M.Ready, 4, -1, "b"); Complete(r, value, 4);
+  M.Init(r, huge); Step(r, value, M.Ready, 1, -1, "a");
+  Step(r, value, M.TooLong, 2, 4096, "");
+  M.Init(r, Text.Encode("new")); Step(r, value, M.Ready, 1, -1, "new");
+  Complete(r, value, 1)
+END RejectedLines;
+
+PROCEDURE Managed;
+BEGIN
+  MemoryCases; Boundaries; RejectedLines
+END Managed;
+END Main.

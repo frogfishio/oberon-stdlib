@@ -1,0 +1,87 @@
+MODULE Main;
+IMPORT Bits;
+CONST High = 9223372036854775807; Low = -High - 1;
+
+PROCEDURE Invalid(k: INTEGER);
+VAR x: INTEGER; flag: BOOLEAN;
+BEGIN
+  x := 37; flag := TRUE;
+  ASSERT(~Bits.Test(0, k, flag)); ASSERT(flag);
+  flag := FALSE; ASSERT(~Bits.Test(-1, k, flag)); ASSERT(~flag);
+  ASSERT(~Bits.Set(x, k)); ASSERT(x = 37);
+  ASSERT(~Bits.Clear(x, k)); ASSERT(x = 37);
+  ASSERT(~Bits.Toggle(x, k)); ASSERT(x = 37);
+  ASSERT(~Bits.ShiftLeft(-1, k, x)); ASSERT(x = 37);
+  ASSERT(~Bits.ShiftRight(-1, k, x)); ASSERT(x = 37);
+  ASSERT(~Bits.RotateLeft(-1, k, x)); ASSERT(x = 37);
+  ASSERT(~Bits.RotateRight(-1, k, x)); ASSERT(x = 37)
+END Invalid;
+
+PROCEDURE Range(start, count: INTEGER);
+VAR ok: BOOLEAN; x, i: INTEGER;
+BEGIN
+  x := 37;
+  ok := Bits.Mask(start, count, x);
+  IF (start < 0) OR (start > 64) OR (count < 0) OR (count > 64) THEN
+    ASSERT(~ok); ASSERT(x = 37)
+  ELSIF start + count > 64 THEN
+    ASSERT(~ok); ASSERT(x = 37)
+  ELSE
+    ASSERT(ok); ASSERT(Bits.PopCount(x) = count);
+    FOR i := 0 TO 63 DO
+      ASSERT((i IN BITS(x)) = ((i >= start) & (i < start + count)))
+    END;
+    IF count = 0 THEN ASSERT(x = 0)
+    ELSE
+      ASSERT(Bits.TrailingZeros(x) = start);
+      ASSERT(Bits.LeadingZeros(x) = 64 - start - count)
+    END
+  END
+END Range;
+
+PROCEDURE Positions;
+VAR i, k, x, bit, y: INTEGER; flag: BOOLEAN;
+BEGIN
+  FOR i := 0 TO 63 DO
+    bit := LSL(1, i);
+    x := 0; ASSERT(Bits.Set(x, i)); ASSERT(x = bit);
+    ASSERT(Bits.Set(x, i)); ASSERT(x = bit);
+    ASSERT(Bits.Clear(x, i)); ASSERT(x = 0);
+    ASSERT(Bits.Clear(x, i)); ASSERT(x = 0);
+    x := -1; ASSERT(Bits.Toggle(x, i)); ASSERT(x = ORD(-BITS(bit)));
+    ASSERT(Bits.PopCount(x) = 63);
+    ASSERT(Bits.Toggle(x, i)); ASSERT(x = (-1));
+    FOR k := 0 TO 63 DO
+      ASSERT(Bits.Test(bit, k, flag)); ASSERT(flag = (i = k));
+      ASSERT(Bits.ShiftLeft(bit, k, x));
+      IF i + k < 64 THEN ASSERT(x = LSL(1, i + k)) ELSE ASSERT(x = 0) END;
+      ASSERT(Bits.ShiftRight(bit, k, x));
+      IF i >= k THEN ASSERT(x = LSL(1, i - k)) ELSE ASSERT(x = 0) END;
+      ASSERT(Bits.RotateLeft(bit, k, x)); ASSERT(x = LSL(1, (i + k) MOD 64));
+      ASSERT(Bits.RotateRight(x, k, x)); ASSERT(x = bit);
+      ASSERT(Bits.RotateRight(bit, k, y)); ASSERT(y = LSL(1, (i + 64 - k) MOD 64));
+      ASSERT(Bits.RotateLeft(y, k, y)); ASSERT(y = bit)
+    END
+  END
+END Positions;
+
+PROCEDURE main*(): INTEGER;
+VAR i, j, x: INTEGER;
+BEGIN
+  ASSERT(Bits.Width = 64);
+  ASSERT(Bits.LeadingZeros(0) = 64); ASSERT(Bits.TrailingZeros(0) = 64);
+  ASSERT(Bits.PopCount(0) = 0); ASSERT(Bits.PopCount(-1) = 64);
+  ASSERT(Bits.ShiftRight(Low, 63, x)); ASSERT(x = 1);
+  ASSERT(Bits.Mask(0, 64, x)); ASSERT(x = (-1));
+  ASSERT(Bits.Mask(63, 1, x)); ASSERT(x = Low);
+  ASSERT(Bits.Mask(64, 0, x)); ASSERT(x = 0);
+  Invalid(Low); Invalid(-1); Invalid(64); Invalid(65); Invalid(High);
+  FOR i := -1 TO 65 DO
+    FOR j := -1 TO 65 DO Range(i, j) END;
+    Range(Low, i); Range(High, i); Range(i, Low); Range(i, High)
+  END;
+  Range(Low, Low); Range(Low, High); Range(High, Low); Range(High, High);
+  Positions;
+  RETURN 0
+END main;
+END Main.

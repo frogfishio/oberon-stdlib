@@ -1,0 +1,101 @@
+MODULE Scripted;
+IMPORT L := IO.Lines, LT := IO.Lines.Text, Bytes;
+
+(* Test-only stream. Short positive transfers, scheduled pauses and a
+   terminal reason let us exercise the same scanner without an OS handle. *)
+CONST MaxLineBytes* = 4096;
+  Inactive* = 0; Start* = 1; Ready* = 2; TooLong* = 3;
+  InvalidUTF8* = 4; End* = 5; NumberOverflow* = 6; WouldBlock* = 7; ReadError* = 8;
+  Failed* = 11; Closed* = 12; ProviderError* = 13; NoProgress* = 14;
+
+TYPE Reader* = RECORD
+  source: BYTES;
+  scanFinal: BOOLEAN;
+  pos, pauseAt, pauses, failure, calls, status, number, at: INTEGER;
+  scan: L.Scanner; pending: Bytes.Range;
+  chunk: ARRAY 127 OF BYTE; scratch: ARRAY MaxLineBytes OF BYTE
+END;
+
+PROCEDURE Status*(VAR r: Reader): INTEGER;
+BEGIN RETURN r.status END Status;
+
+PROCEDURE Number*(VAR r: Reader): INTEGER;
+BEGIN RETURN r.number END Number;
+
+PROCEDURE ErrorAt*(VAR r: Reader): INTEGER;
+VAR at: INTEGER;
+BEGIN
+  at := -1;
+  IF (r.status = TooLong) OR (r.status = InvalidUTF8) THEN at := r.at END;
+  RETURN at
+END ErrorAt;
+
+PROCEDURE Calls*(VAR r: Reader): INTEGER;
+BEGIN RETURN r.calls END Calls;
+
+PROCEDURE ReadStatus*(VAR r: Reader): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  status := 0;
+  IF r.status = ReadError THEN status := r.failure
+  ELSIF (r.status = WouldBlock) OR (r.status = End) THEN status := r.status
+  END;
+  RETURN status
+END ReadStatus;
+
+PROCEDURE Clear*(VAR r: Reader);
+VAR empty: BYTES;
+BEGIN
+  L.Reset(r.scan); r.scanFinal := FALSE; r.source := empty; r.pos := 0; r.pending.start := 0; r.pending.count := 0;
+  r.pauses := 0; r.failure := 0; r.calls := 0; r.status := Inactive; r.number := 0; r.at := -1
+END Clear;
+
+PROCEDURE Init*(VAR r: Reader; source: BYTES);
+BEGIN Clear(r); r.source := source; r.status := Start END Init;
+
+PROCEDURE Schedule*(VAR r: Reader; pauseAt, pauses, failure: INTEGER);
+BEGIN r.pauseAt := pauseAt; r.pauses := pauses; r.failure := failure END Schedule;
+
+PROCEDURE Read(VAR r: Reader);
+VAR i, n: INTEGER;
+BEGIN
+  INC(r.calls);
+  IF (r.pauses > 0) & (r.pos = r.pauseAt) THEN DEC(r.pauses); r.status := WouldBlock
+  ELSIF r.pos = LEN(r.source) THEN
+    IF r.failure # 0 THEN r.status := ReadError ELSE r.status := End END
+  ELSE
+    n := LEN(r.source) - r.pos;
+    IF n > LEN(r.chunk) THEN n := LEN(r.chunk) END;
+    IF (r.pauses > 0) & (n > r.pauseAt - r.pos) THEN n := r.pauseAt - r.pos END;
+    ASSERT(n > 0);
+    FOR i := 0 TO n - 1 DO r.chunk[i] := r.source[r.pos + i] END;
+    r.pos := r.pos + n; r.pending.start := 0; r.pending.count := n
+  END
+END Read;
+
+PROCEDURE NextText*(VAR r: Reader; VAR value: STRING): BOOLEAN;
+VAR event: INTEGER; line: L.Line;
+BEGIN
+  IF (r.status # Inactive) & (r.status # End) & (r.status # ReadError)
+     & (r.status # NumberOverflow) THEN
+    r.status := Start;
+    REPEAT
+      event := LT.NextText(r.scan, r.chunk, r.pending, r.scanFinal,
+                           r.scratch, line, value, r.at);
+      IF event = L.NeedInput THEN
+        Read(r);
+        IF r.status = End THEN r.scanFinal := TRUE; r.status := Start END
+      ELSIF event = L.End THEN r.status := End
+      ELSIF event = L.NumberOverflow THEN r.status := NumberOverflow
+      ELSE
+        r.number := line.number;
+        IF event = L.Ready THEN r.status := Ready
+        ELSIF event = L.TooLong THEN r.status := TooLong
+        ELSE ASSERT(event = LT.InvalidUTF8); r.status := InvalidUTF8
+        END
+      END
+    UNTIL r.status # Start
+  END;
+  RETURN r.status = Ready
+END NextText;
+END Scripted.

@@ -1,0 +1,53 @@
+MODULE Main;
+IMPORT C := IO.Console, T := Host.Console, Fmt := IO.Fmt, IO, Bytes, Text;
+
+PROCEDURE Hex(scenario: STRING);
+VAR d: Dump; data: ARRAY 18 OF BYTE; short: ARRAY 57 OF BYTE;
+    i, status: INTEGER; full: STRING; first: ARRAY 16 OF BYTE; one: ARRAY 1 OF BYTE;
+BEGIN
+  full := "00000000: 00 01 02 03 04 05 06 07 08 09 0a 0b 0c 0d 0e 0f\n";
+  FOR i := 0 TO 15 DO data[i] := i; first[i] := i END;
+  one[0] := 255; data[16] := 0; data[17] := 255;
+  IF scenario = "dump-empty" THEN
+    ASSERT(Pump(d) = IO.End); ASSERT(T.Calls(C.Stdout) = 0)
+  ELSIF scenario = "dump-one" THEN
+    T.Source(BYTES(one)); ASSERT(Pump(d) = IO.End);
+    ASSERT(T.Matches(C.Stdout,Text.Encode("00000000: ff\n")))
+  ELSIF scenario = "dump-row" THEN
+    T.Source(BYTES(first)); ASSERT(Pump(d) = IO.End);
+    ASSERT(T.Matches(C.Stdout,Text.Encode(full)))
+  ELSIF (scenario = "limit") OR (scenario = "excess-byte") THEN
+    short[0] := 99; short[56] := 98;
+    ASSERT(Fmt.HexPrefix(Limit-16,16,data,short) = -1);
+    ASSERT((short[0] = 99) & (short[56] = 98) & (T.Calls(C.Stdout) = 0));
+    d.offset := Limit-16;
+    IF scenario = "limit" THEN T.Source(BYTES(first)) ELSE T.Source(BYTES(data)) END;
+    status := Pump(d);
+    ASSERT((d.offset = Limit) & (d.written = 58) & (T.Calls(0) = 2));
+    IF scenario = "limit" THEN ASSERT((status = IO.End) & ~d.excess)
+    ELSE ASSERT((status = IO.Failed) & d.excess & (d.consumed = 17)) END
+  ELSE
+    T.Source(BYTES(data));
+    T.Offer(0,IO.Ok,1); T.Offer(0,IO.Ok,7); T.Offer(0,IO.Ok,8);
+    T.Offer(0,IO.Ok,1); T.Offer(0,IO.Ok,1);
+    T.Offer(C.Stdout,IO.Ok,5);
+    IF scenario = "dump-fail" THEN T.Offer(C.Stdout,IO.Failed,0)
+    ELSE
+      ASSERT(scenario = "dump-resume"); T.Offer(C.Stdout,IO.WouldBlock,0);
+      T.Offer(C.Stdout,IO.Ok,1); T.Offer(C.Stdout,IO.Ok,52)
+    END;
+    status := Pump(d);
+    ASSERT((T.Calls(0) = 3) & (T.Calls(C.Stdout) = 2));
+    ASSERT((d.consumed = 16) & (d.written = 5) & (d.pending.start = 5));
+    ASSERT(T.Matches(C.Stdout,Text.Encode("00000")));
+    IF scenario = "dump-fail" THEN
+      ASSERT(status = IO.Failed); ASSERT(C.ErrorLine("write failed") = IO.Ok);
+      ASSERT(T.Matches(C.Stderr,Text.Encode("write failed\n")))
+    ELSE
+      ASSERT(status = IO.WouldBlock); ASSERT(Pump(d) = IO.End);
+      ASSERT((d.written = 74) & (d.consumed = 18) & (T.Calls(C.Stdout) = 5));
+      ASSERT(T.Matches(C.Stdout,Text.Encode(full + "00000010: 00 ff\n")))
+    END
+  END
+END Hex;
+END Main.

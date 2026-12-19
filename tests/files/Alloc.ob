@@ -1,0 +1,20 @@
+MODULE Main;
+IMPORT IO, F := IO.Files, Text;
+
+(* One bounded ReadAll per process. The runner subtracts a run with a
+   negative limit, which builds the same path but never opens the file. *)
+EXTERN "C" PROCEDURE Arg(i: INTEGER): INTEGER ["fixture_arg"];
+EXTERN "C" PROCEDURE Config(limit, readError, closeError: INTEGER) ["fixture_config"];
+
+PROCEDURE main*(): INTEGER;
+VAR data: BYTES; report: F.Report; size, limit: INTEGER; status: INTEGER;
+BEGIN
+  size := Arg(1); limit := Arg(2); Config(Arg(3), 0, 0);
+  status := F.ReadAll("pattern-" + Text.FromInt(size), limit, data, report);
+  IF limit < 0 THEN ASSERT(report.reason = F.InvalidLimit)
+  ELSIF size <= limit THEN ASSERT((status = IO.Ok) & (LEN(data) = size))
+  ELSE ASSERT(report.reason = F.TooLarge)
+  END;
+  RETURN 0
+END main;
+END Main.

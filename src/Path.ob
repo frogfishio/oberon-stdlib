@@ -1,0 +1,123 @@
+MODULE Path;
+CONST POSIX* = 1; Windows* = 2;
+      Plain* = 0; PosixRoot* = 1; PosixDoubleRoot* = 2; DriveRelative* = 3;
+      CurrentRoot* = 4; DriveRoot* = 5; ShareRoot* = 6;
+      Ok* = 0; InvalidFlavor* = 1; InvalidPath* = 2; Unsupported* = 3;
+      AnchoredChild* = 4; NotQualified* = 5; DifferentRoot* = 6; TooLarge* = 7; NoMemory* = 8;
+      (* Signed 64-bit byte extent divided by four bytes per scalar. *)
+      MaxLength = 2305843009213693951;
+
+TYPE Root = RECORD kind, start: INTEGER; anchor: STRING END;
+
+PROCEDURE Separator(flavor: INTEGER; ch: CHAR): BOOLEAN;
+BEGIN RETURN (ORD(ch) = 47) OR ((flavor = Windows) & (ORD(ch) = 92)) END Separator;
+
+PROCEDURE Slash(flavor: INTEGER): STRING;
+VAR s: STRING;
+BEGIN
+  IF flavor = Windows THEN s := "\\" ELSE s := "/" END;
+  RETURN s
+END Slash;
+
+(* Transfer the unique prefix to concatenation so its storage can grow in place. *)
+PROCEDURE Take(VAR s: STRING): STRING;
+VAR old: STRING;
+BEGIN old := s; s := ""; RETURN old END Take;
+
+PROCEDURE Part(s: STRING; first, end: INTEGER): STRING;
+VAR i: INTEGER; text: STRING;
+BEGIN
+  FOR i := first TO end - 1 DO text := Take(text) + STR(s[i]) END;
+  RETURN text
+END Part;
+
+PROCEDURE ComponentEnd(flavor: INTEGER; s: STRING; first: INTEGER): INTEGER;
+VAR i: INTEGER;
+BEGIN
+  i := first;
+  WHILE (i < LEN(s)) & ~Separator(flavor, s[i]) DO INC(i) END;
+  RETURN i
+END ComponentEnd;
+
+PROCEDURE ValidSharePart(s: STRING): BOOLEAN;
+BEGIN RETURN (s # "") & (s # ".") & (s # "..") END ValidSharePart;
+
+PROCEDURE Share(s: STRING; VAR r: Root): INTEGER;
+VAR i, status: INTEGER; server, share: STRING;
+BEGIN
+  status := InvalidPath;
+  i := ComponentEnd(Windows, s, 2);
+  IF i < LEN(s) THEN
+    server := Part(s, 2, i); INC(i);
+    r.start := ComponentEnd(Windows, s, i);
+    share := Part(s, i, r.start);
+    IF ValidSharePart(server) & ValidSharePart(share) THEN
+      r.kind := ShareRoot; r.anchor := "\\\\" + server + "\\" + share + "\\";
+      status := Ok
+    END
+  END;
+  RETURN status
+END Share;
+
+PROCEDURE Letter(ch: CHAR): BOOLEAN;
+VAR n: INTEGER;
+BEGIN
+  n := ORD(ch);
+  RETURN ((n >= 65) & (n <= 90)) OR ((n >= 97) & (n <= 122))
+END Letter;
+
+PROCEDURE WindowsRoot(s: STRING; VAR r: Root): INTEGER;
+VAR i, status: INTEGER;
+BEGIN
+  status := Ok; i := 0;
+  IF (LEN(s) >= 2) & Letter(s[0]) & (ORD(s[1]) = 58) THEN
+    r.kind := DriveRelative; r.anchor := STR(s[0]) + ":"; r.start := 2; i := 2;
+    IF (LEN(s) > 2) & Separator(Windows, s[2]) THEN
+      r.kind := DriveRoot; r.anchor := r.anchor + "\\"; r.start := 3
+    END
+  ELSIF (LEN(s) > 0) & Separator(Windows, s[0]) THEN
+    IF (LEN(s) > 1) & Separator(Windows, s[1]) THEN
+      IF (LEN(s) >= 4) & ((ORD(s[2]) = 63) OR (ORD(s[2]) = 46)) & Separator(Windows, s[3]) THEN
+        status := Unsupported
+      ELSE status := Share(s, r)
+      END
+    ELSE r.kind := CurrentRoot; r.anchor := "\\"; r.start := 1
+    END
+  END;
+  WHILE (status = Ok) & (i < LEN(s)) DO
+    IF ORD(s[i]) = 58 THEN status := InvalidPath END;
+    INC(i)
+  END;
+  RETURN status
+END WindowsRoot;
+
+PROCEDURE Parse(flavor: INTEGER; s: STRING; VAR r: Root): INTEGER;
+VAR i, status: INTEGER;
+BEGIN
+  status := Ok; r.kind := Plain; r.start := 0; r.anchor := "";
+  IF (flavor # POSIX) & (flavor # Windows) THEN status := InvalidFlavor
+  ELSE
+    FOR i := 0 TO LEN(s) - 1 DO
+      IF ORD(s[i]) = 0 THEN status := InvalidPath END
+    END;
+    IF status = Ok THEN
+      IF flavor = Windows THEN status := WindowsRoot(s, r)
+      ELSE
+        WHILE (r.start < LEN(s)) & Separator(POSIX, s[r.start]) DO INC(r.start) END;
+        IF r.start = 2 THEN r.kind := PosixDoubleRoot; r.anchor := "//"
+        ELSIF r.start > 0 THEN r.kind := PosixRoot; r.anchor := "/"
+        END
+      END
+    END
+  END;
+  RETURN status
+END Parse;
+
+PROCEDURE Kind*(flavor: INTEGER; path: STRING; VAR kind: INTEGER): INTEGER;
+VAR r: Root; status: INTEGER;
+BEGIN
+  status := Parse(flavor, path, r);
+  IF status = Ok THEN kind := r.kind END;
+  RETURN status
+END Kind;
+END Path.

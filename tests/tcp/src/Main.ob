@@ -1,0 +1,250 @@
+MODULE Main;
+IMPORT S := Net.Status, TCP := Net.TCP, IP := Net.IP, IO, E := Host.Events, Frames, B := IO.Buffered, Bytes;
+
+TYPE Packet = ARRAY 12 OF BYTE;
+VAR events: E.Handle;
+
+(* At most one registration is active. Keep the test bounded even on a lost wakeup. *)
+PROCEDURE Wait(token, interest: INTEGER);
+VAR key, flags: INTEGER;
+BEGIN
+  ASSERT(S.FromHost(E.Wait(events, 3000, key, flags)) = IO.Ok);
+  ASSERT(key = token); ASSERT((BITS(flags) * BITS(interest + 12)) # {})
+END Wait;
+
+PROCEDURE Ready(VAR stream: TCP.Stream; interest: INTEGER);
+BEGIN
+  ASSERT(TCP.Watch(events, stream, interest, 11) = IO.Ok);
+  Wait(11, interest);
+  ASSERT(TCP.Unwatch(events, stream) = IO.Ok)
+END Ready;
+
+PROCEDURE Pair(VAR listener: TCP.Listener; remote: IP.Endpoint;
+               VAR client, server: TCP.Stream);
+VAR code, port: INTEGER;
+BEGIN
+  ASSERT(TCP.Accept(listener, server) = IO.WouldBlock);
+  ASSERT(TCP.WatchListener(events, listener, 12) = IO.Ok);
+  ASSERT(TCP.SetNoDelay(client, TRUE) = IO.Closed);
+  code := TCP.Connect(client, remote);
+  IF code = IO.WouldBlock THEN ASSERT(TCP.SetNoDelay(client, TRUE) = IO.Busy) END;
+  ASSERT((code = IO.Ok) OR (code = IO.WouldBlock));
+  Wait(12, TCP.Readable);
+  ASSERT(TCP.UnwatchListener(events, listener) = IO.Ok);
+  WHILE code = IO.WouldBlock DO
+    Ready(client, TCP.Writable); code := TCP.Finish(client)
+  END;
+  ASSERT(code = IO.Ok);
+  ASSERT(TCP.Accept(listener, server) = IO.Ok);
+  ASSERT(TCP.SetNoDelay(client, TRUE) = IO.Ok);
+  ASSERT(TCP.SetNoDelay(client, FALSE) = IO.Ok);
+  ASSERT(TCP.SetNoDelay(server, TRUE) = IO.Ok);
+  ASSERT(TCP.LocalPort(server, port) = IO.Ok); ASSERT(port = IP.Port(remote));
+  ASSERT(TCP.LocalPort(client, port) = IO.Ok); ASSERT(port > 0);
+  ASSERT(TCP.Connect(client, remote) = TCP.Busy);
+  ASSERT(TCP.Accept(listener, server) = TCP.Busy);
+  ASSERT(TCP.Watch(events, client, TCP.Readable, 13) = IO.Ok);
+  ASSERT(TCP.Modify(events, client, TCP.Writable, 14) = IO.Ok);
+  Wait(14, TCP.Writable);
+  ASSERT(TCP.Unwatch(events, client) = IO.Ok)
+END Pair;
+
+PROCEDURE Ranges(VAR stream: TCP.Stream);
+VAR buf: ARRAY 2 OF BYTE; n: INTEGER;
+BEGIN
+  buf[0] := 42; n := 99;
+  ASSERT(TCP.ReadSome(stream, buf, 0, 2, n) = IO.WouldBlock);
+  ASSERT((n = 0) & (buf[0] = 42));
+  ASSERT(TCP.WriteSome(stream, buf, 2, 0, n) = IO.Ok); ASSERT(n = 0);
+  ASSERT(TCP.ReadSome(stream, buf, 2, 0, n) = IO.Ok); ASSERT(n = 0);
+  ASSERT(TCP.ReadSome(stream, buf, -1, 1, n) = IO.InvalidRange); ASSERT(n = 0);
+  ASSERT(TCP.WriteSome(stream, buf, 1, 9223372036854775807, n) = IO.InvalidRange);
+  ASSERT((n = 0) & (buf[0] = 42))
+END Ranges;
+
+PROCEDURE Send(VAR stream: TCP.Stream; wire: Packet; used: INTEGER);
+VAR pos, n, code: INTEGER;
+BEGIN
+  pos := 0;
+  WHILE pos < used DO
+    code := TCP.WriteSome(stream, wire, pos, 1, n);
+    IF code = IO.WouldBlock THEN ASSERT(n = 0); Ready(stream, TCP.Writable)
+    ELSE ASSERT((code = IO.Ok) & (n = 1)); INC(pos, n)
+    END
+  END;
+  ASSERT(TCP.ShutdownWrite(stream) = IO.Ok)
+END Send;
+
+PROCEDURE Receive(VAR stream: TCP.Stream; VAR wire: Packet; VAR used: INTEGER);
+VAR code, n: INTEGER;
+BEGIN
+  used := 0;
+  REPEAT
+    ASSERT(used < LEN(wire));
+    code := TCP.ReadSome(stream, wire, used, 1, n);
+    IF code = IO.WouldBlock THEN ASSERT(n = 0); Ready(stream, TCP.Readable)
+    ELSIF code = IO.Ok THEN ASSERT(n = 1); INC(used, n)
+    ELSE ASSERT((code = IO.End) & (n = 0))
+    END
+  UNTIL code = IO.End;
+  ASSERT(TCP.ReadSome(stream, wire, used, 1, n) = IO.End); ASSERT(n = 0)
+END Receive;
+
+PROCEDURE Decode(wire: Packet; used: INTEGER; truncated: BOOLEAN);
+VAR d: Frames.Decoder; body: ARRAY 8 OF BYTE; pos, code, size, frames, limit: INTEGER;
+BEGIN
+  Frames.Reset(d); pos := 0; frames := 0;
+  WHILE pos < used DO
+    limit := pos + 1;
+    ASSERT(Frames.Feed(d, wire, pos, limit) = 1);
+    code := Frames.Next(d, FALSE, TRUE, body, size);
+    IF code = Frames.Ready THEN
+      IF frames = 0 THEN
+        ASSERT((size = 3) & (body[0] = 65) & (body[1] = 0) & (body[2] = 255))
+      ELSE ASSERT((size = 2) & (body[0] = 42) & (body[1] = 66))
+      END;
+      INC(frames)
+    ELSE ASSERT(code = Frames.NeedMore)
+    END
+  END;
+  code := Frames.Next(d, TRUE, TRUE, body, size);
+  IF truncated THEN ASSERT((frames = 1) & (code = Frames.Truncated))
+  ELSE ASSERT((frames = 2) & (code = Frames.End))
+  END
+END Decode;
+
+(* The Linux host caps a transfer at 65536 bytes. Drain each accepted
+   prefix before offering more, including on systems with small buffers. *)
+PROCEDURE ShortTransfer(VAR client, server: TCP.Stream);
+VAR src: ARRAY 65537 OF BYTE; dst: ARRAY 1026 OF BYTE;
+    sent, received, code, i, count, n: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(src) - 1 DO src[i] := i MOD 251 END;
+  sent := 0; received := 0; dst[0] := 255; dst[1025] := 255;
+  WHILE sent < LEN(src) DO
+    code := TCP.WriteSome(client, src, sent, LEN(src) - sent, n);
+    IF code = IO.WouldBlock THEN ASSERT(n = 0); Ready(client, TCP.Writable)
+    ELSE
+      ASSERT((code = IO.Ok) & (n > 0) & (n <= LEN(src) - sent));
+      IF sent = 0 THEN ASSERT(n < LEN(src)) END;
+      INC(sent, n)
+    END;
+    WHILE received < sent DO
+      count := sent - received;
+      IF count > 1024 THEN count := 1024 END;
+      code := TCP.ReadSome(server, dst, 1, count, n);
+      IF code = IO.WouldBlock THEN ASSERT(n = 0); Ready(server, TCP.Readable)
+      ELSE
+        ASSERT((code = IO.Ok) & (n > 0) & (n <= count));
+        FOR i := 0 TO n - 1 DO ASSERT(dst[i + 1] = src[received + i]) END;
+        INC(received, n)
+      END
+    END
+  END;
+  ASSERT((received = LEN(src)) & (dst[0] = 255) & (dst[1025] = 255))
+END ShortTransfer;
+
+(* Reuse five bytes to echo a larger request. Throttle the writer to
+   two bytes per call and keep the unread suffix live across wraps. *)
+PROCEDURE BufferedEcho(VAR client, server: TCP.Stream; wire: Packet; used: INTEGER);
+VAR ring: B.Buffer; data: ARRAY 5 OF BYTE; part: Bytes.Range; echo: Packet;
+    sent, received, written, readBack, code, count, n, i: INTEGER;
+BEGIN
+  B.Init(ring, data);
+  WHILE sent < used DO
+    code := TCP.WriteSome(client, wire, sent, used - sent, n);
+    IF code = IO.WouldBlock THEN Ready(client, TCP.Writable)
+    ELSE ASSERT((code = IO.Ok) & (n > 0)); INC(sent, n)
+    END
+  END;
+  WHILE written < used DO
+    WHILE (received < used) & (B.Available(ring) > 0) DO
+      ASSERT(B.Writable(ring, part) = IO.Ok);
+      code := TCP.ReadSome(server, data, part.start, part.count, n);
+      IF code = IO.WouldBlock THEN Ready(server, TCP.Readable)
+      ELSE ASSERT((code = IO.Ok) & (n > 0)); ASSERT(B.Commit(ring, n)); INC(received, n)
+      END
+    END;
+    IF received < used THEN ASSERT(B.Writable(ring, part) = IO.WouldBlock) END;
+    ASSERT(B.Readable(ring, part) = IO.Ok);
+    count := part.count; IF count > 2 THEN count := 2 END;
+    code := TCP.WriteSome(server, data, part.start, count, n);
+    IF code = IO.WouldBlock THEN Ready(server, TCP.Writable)
+    ELSE ASSERT((code = IO.Ok) & (n > 0)); ASSERT(B.Consume(ring, n)); INC(written, n)
+    END
+  END;
+  ASSERT(B.Pending(ring) = 0);
+  WHILE readBack < used DO
+    code := TCP.ReadSome(client, echo, readBack, used - readBack, n);
+    IF code = IO.WouldBlock THEN Ready(client, TCP.Readable)
+    ELSE ASSERT((code = IO.Ok) & (n > 0)); INC(readBack, n)
+    END
+  END;
+  FOR i := 0 TO used - 1 DO ASSERT(echo[i] = wire[i]) END
+END BufferedEcho;
+
+PROCEDURE Exercise(host: STRING);
+VAR listener, old: TCP.Listener; client, server, stale: TCP.Stream;
+    addr: IP.Address; local, remote: IP.Endpoint;
+    wire, request, echo: Packet; body: ARRAY 3 OF BYTE;
+    port, used, received, total, n: INTEGER;
+BEGIN
+  ASSERT(IP.Parse(host, addr)); ASSERT(IP.MakeEndpoint(addr, 0, local));
+  ASSERT(TCP.Listen(listener, local, 0) = IO.InvalidRange);
+  ASSERT(TCP.Listen(listener, local, 4) = IO.Ok);
+  ASSERT(TCP.Listen(listener, local, 4) = TCP.Busy);
+  ASSERT(TCP.Port(listener, port) = IO.Ok); ASSERT(port > 0);
+  ASSERT(IP.MakeEndpoint(addr, port, remote));
+  Pair(listener, remote, client, server); Ranges(client); Ranges(server);
+  body[0] := 65; body[1] := 0; body[2] := 255; used := 0;
+  ASSERT(Frames.Append(wire, used, body, 3));
+  body[0] := 42; body[1] := 66; ASSERT(Frames.Append(wire, used, body, 2));
+  Send(client, wire, used);
+  Receive(server, request, received); ASSERT(received = used);
+  Decode(request, received, FALSE);
+  (* Echo only after seeing the client's EOF. *)
+  Send(server, request, received);
+  Receive(client, echo, total); ASSERT(total = used); Decode(echo, total, FALSE);
+  stale := client;
+  ASSERT(TCP.Close(client) = IO.Ok); ASSERT(TCP.Close(server) = IO.Ok);
+  ASSERT(TCP.Close(client) = IO.Closed);
+  Pair(listener, remote, client, server);
+  ASSERT(TCP.SetNoDelay(stale, FALSE) = IO.Closed);
+  ASSERT(TCP.ReadSome(stale, echo, 0, 1, n) = IO.Closed); ASSERT(n = 0);
+  ASSERT(TCP.Close(stale) = IO.Closed);
+  old := listener; ASSERT(TCP.CloseListener(old) = IO.Ok);
+  ASSERT(TCP.CloseListener(listener) = IO.Closed);
+  BufferedEcho(client, server, wire, used);
+  ShortTransfer(client, server);
+  Send(client, wire, used - 1); Receive(server, request, received);
+  ASSERT(received = used - 1); Decode(request, received, TRUE);
+  ASSERT(TCP.Close(client) = IO.Ok); ASSERT(TCP.Close(server) = IO.Ok)
+END Exercise;
+
+PROCEDURE Codes;
+VAR n: INTEGER;
+BEGIN
+  ASSERT((S.FromHost(8) = TCP.Busy) & (TCP.Busy = IO.Busy) & (IO.Busy # IO.NoProgress));
+  ASSERT((S.FromHost(3) = IO.WouldBlock) & (S.FromHost(7) = IO.InvalidRange));
+  ASSERT((S.FromHost(1) = IO.ProviderError) & (S.FromHost(10) = IO.ProviderError));
+  ASSERT(S.FromHost(-1) = IO.ProviderError);
+  ASSERT(S.Transfer(1, 1, TRUE, n) = IO.End);
+  ASSERT(S.Transfer(1, 1, FALSE, n) = IO.ProviderError);
+  ASSERT(S.Transfer(0, 0, TRUE, n) = IO.Ok);
+  ASSERT(S.Transfer(0, 1, FALSE, n) = IO.NoProgress);
+  n := -1; ASSERT(S.Transfer(0, 2, TRUE, n) = IO.ProviderError); ASSERT(n = 0);
+  n := 3; ASSERT(S.Transfer(0, 2, FALSE, n) = IO.ProviderError); ASSERT(n = 0);
+  n := 1; ASSERT(S.Transfer(3, 2, TRUE, n) = IO.ProviderError); ASSERT(n = 0);
+  n := 1; ASSERT(S.Transfer(0, 2, FALSE, n) = IO.Ok); ASSERT(n = 1)
+END Codes;
+
+PROCEDURE main*(): INTEGER;
+BEGIN
+  Codes;
+  ASSERT(S.FromHost(E.Create(events)) = IO.Ok);
+  Exercise("127.0.0.1"); Exercise("::1");
+  Errors("127.0.0.1"); Errors("::1");
+  ASSERT(S.FromHost(E.Close(events)) = IO.Ok);
+  RETURN 0
+END main;
+END Main.

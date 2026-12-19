@@ -1,0 +1,32 @@
+MODULE Net.Status;
+IMPORT IO;
+
+(* Only the checked Host.Net and Host.Events ABI uses these numbers.
+   In particular, host 8 is busy and host 1 is legal only on a read. *)
+PROCEDURE FromHost*(code: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF code = 0 THEN status := IO.Ok
+  ELSIF code = 3 THEN status := IO.WouldBlock
+  ELSIF code = 5 THEN status := IO.Closed
+  ELSIF code = 6 THEN status := IO.Failed
+  ELSIF code = 7 THEN status := IO.InvalidRange
+  ELSIF code = 8 THEN status := IO.Busy
+  ELSE status := IO.ProviderError END
+RETURN status
+END FromHost;
+
+(* A single host call reports either progress or a stop. Reject an
+   impossible count before the caller can advance a ring or cursor. *)
+PROCEDURE Transfer*(code, requested: INTEGER; reading: BOOLEAN; VAR n: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF (n < 0) OR (n > requested) OR ((code # 0) & (n # 0)) THEN
+    n := 0; status := IO.ProviderError
+  ELSIF (code = 1) & reading & (requested > 0) THEN status := IO.End
+  ELSIF (code = 0) & (requested > 0) & (n = 0) THEN status := IO.NoProgress
+  ELSE status := FromHost(code)
+  END
+RETURN status
+END Transfer;
+END Net.Status.

@@ -1,0 +1,148 @@
+MODULE Drive;
+(* Work-count driver for the adversarial grid. Built only in a disposable copy
+   of the library whose seam bodies route each comparison through Meter
+   (check.py instrument). Grid (generated) calls Drive.Run once per grid point
+   and then checks Meter.Total against the bound from the constants
+   table in check.py. Inputs are built before Meter.Reset, so only the
+   search itself is counted. *)
+IMPORT Bytes, Text, S := Text.Strings, Meter;
+
+CONST Most = 16384; Longest = 1024;
+
+VAR
+  h256: ARRAY 256 OF BYTE; h1024: ARRAY 1024 OF BYTE; h4096: ARRAY 4096 OF BYTE;
+  h16384: ARRAY 16384 OF BYTE;
+  n1: ARRAY 1 OF BYTE; n2: ARRAY 2 OF BYTE; n4: ARRAY 4 OF BYTE; n16: ARRAY 16 OF BYTE; n64: ARRAY 64 OF BYTE;
+  n256: ARRAY 256 OF BYTE; n1024: ARRAY 1024 OF BYTE;
+  hay: ARRAY Most + 2 OF BYTE; needle: ARRAY Longest + 2 OF BYTE;
+  chay: ARRAY Most + 8 OF CHAR; cneedle: ARRAY Longest + 8 OF CHAR;
+  fib: ARRAY Most OF BYTE;
+  size, m, found: INTEGER;
+
+(* Families, over a = 97 and b = 98 (check.py family() is the model). *)
+(* Fibonacci word a b a a b a b a ...: S1 = a, S2 = ab, S(k+1) = S(k) S(k-1).
+   Each step appends a copy of the shorter prefix. *)
+PROCEDURE Fibonacci;
+VAR i, short, long, t: INTEGER;
+BEGIN
+  fib[0] := 97; fib[1] := 98; short := 1; long := 2;
+  WHILE long < LEN(fib) DO
+    FOR i := 0 TO short - 1 DO
+      IF long + i < LEN(fib) THEN fib[long + i] := fib[i] END
+    END;
+    t := short + long; short := long; long := t
+  END
+END Fibonacci;
+
+PROCEDURE Family(family, i, length: INTEGER; isNeedle: BOOLEAN): INTEGER;
+VAR v: INTEGER;
+BEGIN
+  v := 97;
+  CASE family OF
+    0: IF isNeedle & (i = length - 1) THEN v := 98 END
+  | 1: IF isNeedle & (i = 0) THEN v := 98 END
+  | 2:
+  | 3: IF ODD(i) THEN v := 98 END; IF isNeedle & (i = length - 1) THEN v := 97 END
+  | 4: IF i = length - 1 THEN v := 98 END
+  | 5: IF i MOD 3 = 2 THEN v := 98 END; IF isNeedle & (i = length - 1) THEN v := 195 - v END
+  | 6: v := fib[i]; IF isNeedle & (i = length - 1) THEN v := 195 - v END
+  | 7: IF i MOD m = m - 1 THEN v := 98 END
+  END;
+  RETURN v
+END Family;
+
+PROCEDURE Build(family: INTEGER);
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO size - 1 DO hay[i + 1] := Family(family, i, size, FALSE) END;
+  FOR i := 0 TO m - 1 DO needle[i + 1] := Family(family, i, m, TRUE) END;
+  (* Stale bytes around both windows continue the needle. *)
+  hay[0] := needle[m]; hay[size + 1] := needle[1];
+  needle[0] := hay[size]; needle[m + 1] := hay[1];
+  FOR i := 0 TO size - 1 DO chay[i] := CHR(hay[i + 1]) END;
+  chay[size] := 0X;
+  FOR i := size + 1 TO size + 7 DO chay[i] := CHR(needle[1 + (i - size - 1) MOD m]) END;
+  FOR i := 0 TO m - 1 DO cneedle[i] := CHR(needle[i + 1]) END;
+  cneedle[m] := 0X;
+  FOR i := m + 1 TO m + 7 DO cneedle[i] := "a" END
+END Build;
+
+PROCEDURE Load(VAR dst: ARRAY OF BYTE; from: INTEGER; src: ARRAY OF BYTE);
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(dst) - 1 DO dst[i] := src[from + i] END
+END Load;
+
+PROCEDURE Find(src, pat: ARRAY OF BYTE);
+BEGIN
+  Meter.Reset; found := Bytes.Find(src, pat); Meter.Stop
+END Find;
+
+PROCEDURE WithNeedle(src: ARRAY OF BYTE);
+BEGIN
+  CASE m OF
+    1: Load(n1, 1, needle); Find(src, n1)
+  | 2: Load(n2, 1, needle); Find(src, n2)
+  | 4: Load(n4, 1, needle); Find(src, n4)
+  | 16: Load(n16, 1, needle); Find(src, n16)
+  | 64: Load(n64, 1, needle); Find(src, n64)
+  | 256: Load(n256, 1, needle); Find(src, n256)
+  | 1024: Load(n1024, 1, needle); Find(src, n1024)
+  END
+END WithNeedle;
+
+PROCEDURE Exact;
+BEGIN
+  CASE size OF
+    256: Load(h256, 1, hay); WithNeedle(h256)
+  | 1024: Load(h1024, 1, hay); WithNeedle(h1024)
+  | 4096: Load(h4096, 1, hay); WithNeedle(h4096)
+  | 16384: Load(h16384, 1, hay); WithNeedle(h16384)
+  END
+END Exact;
+
+PROCEDURE Ranged;
+VAR part, pattern: Bytes.Range;
+BEGIN
+  part.start := 1; part.count := size; pattern.start := 1; pattern.count := m;
+  found := -77;
+  Meter.Reset; ASSERT(Bytes.FindRange(hay, part, needle, pattern, found)); Meter.Stop
+END Ranged;
+
+PROCEDURE Managed(op: INTEGER);
+VAR s, t, item, result: STRING; scan: Text.Scanner;
+BEGIN
+  s := STR(chay); t := STR(cneedle);
+  ASSERT((LEN(s) = size) & (LEN(t) = m));
+  Meter.Reset;
+  CASE op OF
+    2: found := Text.Find(s, t)
+  | 3: found := Text.LastIndex(s, t)
+  | 4: found := Text.Count(s, t)
+  | 6: found := Text.FindFrom(s, t, size DIV 2)
+  | 7: found := 0; ASSERT(Text.Fields(s, t, scan));
+       WHILE Text.NextField(scan, item) DO INC(found) END
+  | 8: ASSERT(Text.Replace(s, t, "#", result)); found := LEN(result)
+  END;
+  Meter.Stop
+END Managed;
+
+(* op 0 Bytes.Find, 1 Bytes.FindRange (origin 1), 2 Text.Find,
+   3 Text.LastIndex, 4 Text.Count, 5 Text.Strings.Find,
+   6 Text.FindFrom(s, t, n DIV 2), 7 a full Text.Fields/NextField pass
+   (result: number of fields), 8 Text.Replace(s, t, "#") (result: LEN). *)
+PROCEDURE Run*(op, family, n, k, expect: INTEGER);
+BEGIN
+  size := n; m := k; Build(family);
+  CASE op OF
+    0: Exact
+  | 1: Ranged; IF found >= 0 THEN DEC(found) END
+  | 2, 3, 4, 6, 7, 8: Managed(op)
+  | 5: Meter.Reset; found := S.Find(chay, cneedle); Meter.Stop
+  END;
+  ASSERT(found = expect)
+END Run;
+
+BEGIN
+  Fibonacci
+END Drive.

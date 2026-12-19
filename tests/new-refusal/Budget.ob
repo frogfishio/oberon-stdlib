@@ -1,0 +1,16 @@
+MODULE Main;
+IMPORT A := Arena;
+PROCEDURE main*(): INTEGER;
+VAR h: A.Handle; b: A.Block; size: INTEGER;
+BEGIN
+  size := 8192;
+  ASSERT(A.Open(h, size) = A.NoMemory);
+  ASSERT(A.Capacity(h) = -1);
+  size := 4096;
+  ASSERT(A.Open(h, size) = A.Ok);
+  ASSERT(A.Capacity(h) = size);
+  ASSERT(A.Alloc(h, size, b) = A.Ok);
+  ASSERT(A.Fill(h, b, size-1, 1, 42) = A.Ok);
+  ASSERT(A.Release(h) = A.Ok)
+RETURN 0 END main;
+END Main.

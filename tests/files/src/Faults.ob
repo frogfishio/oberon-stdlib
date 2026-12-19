@@ -1,0 +1,269 @@
+MODULE Main;
+IMPORT IO, F := IO.Files, L := IO.Files.Lines, Bytes, Text;
+
+EXTERN "C" PROCEDURE FailRead(at: INTEGER) ["fixture_fail_read"];
+
+(* Calls: 0 opens, 1 reads, 2 closes, 3 writes, 4 installs, 5 cleanups,
+   6 live stages, 7 last native slot. *)
+PROCEDURE Check(VAR report: F.Report; stage, reason, close, cleanup, publication: INTEGER);
+BEGIN
+  ASSERT((report.stage = stage) & (report.reason = reason) & (report.closeReason = close));
+  ASSERT((report.cleanupReason = cleanup) & (report.publication = publication));
+  ASSERT(report.errorAt = -1)
+END Check;
+
+(* With one-byte transfers every positive read returns exactly one byte, so
+   the number of host reads is fixed by the contract: one per accepted byte
+   plus one End or limit probe. *)
+PROCEDURE OneByteReads(VAR log: STRING);
+VAR sizes: ARRAY 3 OF INTEGER; i, k, reads, closes, limit: INTEGER;
+BEGIN
+  sizes[0] := 4095; sizes[1] := 4096; sizes[2] := 4097;
+  Config(1, 0, 0);
+  FOR i := 0 TO 2 DO
+    FOR k := -1 TO 1 DO
+      limit := sizes[i] + k; reads := Calls(1); closes := Calls(2);
+      ReadCase(log, sizes[i], limit, 1);
+      log := log + "reads " + Text.FromInt(sizes[i]) + " " + Text.FromInt(limit) + " "
+             + Text.FromInt(Calls(1) - reads) + " " + Text.FromInt(Calls(2) - closes) + STR(0AX)
+    END
+  END;
+  Config(3, 0, 0); ReadMatrix(log, 3);
+  Config(512, 0, 0); ReadMatrix(log, 512);
+  Config(0, 0, 0)
+END OneByteReads;
+
+PROCEDURE ReadFailures;
+VAR data, keep: BYTES; report: F.Report; closes: INTEGER;
+BEGIN
+  keep := Text.Encode("keep"); data := keep;
+  (* F24: the exact-limit probe fails. Never TooLarge, never success. *)
+  Config(1, 0, 0); FailRead(4097); closes := Calls(2);
+  ASSERT(F.ReadAll("pattern-4096", 4096, data, report) = IO.Failed);
+  Check(report, F.Read, F.Denied, F.None, F.None, F.NotApplicable);
+  ASSERT((data = keep) & (Calls(2) = closes + 1));
+  (* The same failure as the End probe of a file that fits. *)
+  FailRead(4096);
+  ASSERT(F.ReadAll("pattern-4095", 4096, data, report) = IO.Failed);
+  Check(report, F.Read, F.Denied, F.None, F.None, F.NotApplicable);
+  (* Mid-read at the 4096-byte boundary, with and without a close failure. *)
+  FailRead(4097);
+  ASSERT(F.ReadAll("pattern-4097", 4097, data, report) = IO.Failed);
+  Check(report, F.Read, F.Denied, F.None, F.None, F.NotApplicable);
+  Config(512, 0, 1); FailRead(9);
+  ASSERT(F.ReadAll("pattern-4097", 4097, data, report) = IO.Failed);
+  Check(report, F.Read, F.Denied, F.Other, F.None, F.NotApplicable);
+  (* Clean EOF followed by a failed close publishes nothing. *)
+  FailRead(0);
+  ASSERT(F.ReadAll("pattern-4097", 4097, data, report) = IO.Failed);
+  Check(report, F.Closing, F.Other, F.Other, F.None, F.NotApplicable);
+  ASSERT(data = keep);
+  (* Too large wins over the later close failure. *)
+  ASSERT(F.ReadAll("pattern-4097", 4096, data, report) = IO.Failed);
+  Check(report, F.Read, F.TooLarge, F.Other, F.None, F.NotApplicable);
+  Config(0, 0, 0);
+  ASSERT(F.ReadAll("pattern-4097", 4097, data, report) = IO.Ok);
+  Check(report, F.None, F.None, F.None, F.None, F.NotApplicable);
+  ASSERT(LEN(data) = 4097)
+END ReadFailures;
+
+(* Replace with one-byte writes and storage exhaustion after exactly k bytes. *)
+PROCEDURE WriteFailures;
+VAR value, old: BYTES; report: F.Report; budgets: ARRAY 5 OF INTEGER; i: INTEGER;
+BEGIN
+  Pattern(4097, value); old := Text.Encode("old");
+  ASSERT(F.Replace("bounded", old, report) = IO.Ok);
+  budgets[0] := 0; budgets[1] := 1; budgets[2] := 4095; budgets[3] := 4096; budgets[4] := 512;
+  FOR i := 0 TO LEN(budgets) - 1 DO
+    Writes(1, budgets[i], 0);
+    ASSERT(F.Replace("bounded", value, report) = IO.NoSpace);
+    Check(report, F.Write, F.StorageFull, F.None, F.None, F.NotPublished);
+    ASSERT((Calls(3) = budgets[i] + 1) & (Calls(4) = 0) & (Calls(5) = 1) & (Calls(6) = 0));
+    Contents("bounded", old)
+  END;
+  (* One-byte writes of the complete payload. *)
+  Writes(1, -1, 0);
+  ASSERT(F.Replace("bounded", value, report) = IO.Ok);
+  Check(report, F.None, F.None, F.None, F.None, F.Published);
+  ASSERT((Calls(3) = 4097) & (Calls(4) = 1) & (Calls(5) = 0));
+  Contents("bounded", value);
+  (* Failed close of the complete stage, then failed definite publication. *)
+  Writes(0, -1, 0); Config(0, 0, 1);
+  ASSERT(F.Replace("bounded", old, report) = IO.Failed);
+  Check(report, F.Closing, F.Other, F.Other, F.None, F.NotPublished);
+  ASSERT((Calls(4) = 0) & (Calls(5) = 1)); Config(0, 0, 0);
+  Contents("bounded", value);
+  Writes(0, -1, 5);
+  ASSERT(F.Replace("bounded", old, report) = IO.Failed);
+  Check(report, F.Publish, F.Other, F.None, F.None, F.NotPublished);
+  ASSERT((Calls(4) = 1) & (Calls(5) = 1)); Contents("bounded", value);
+  (* Definite publication failure whose cleanup also fails. *)
+  Writes(0, -1, 7);
+  ASSERT(F.Replace("orphans/second", old, report) = IO.Ok);
+  Writes(0, 1, 7);
+  ASSERT(F.Replace("orphans/second", value, report) = IO.NoSpace);
+  Check(report, F.Write, F.StorageFull, F.None, F.Denied, F.NotPublished);
+  Writes(0, -1, 0); Contents("orphans/second", old)
+END WriteFailures;
+
+(* The fixture hands out the lowest free slot. Prove that the stale copy
+   and the replacement share one native slot before probing the copy. *)
+PROCEDURE ForcedReuse;
+VAR f, alias, g: F.File; r, ralias: L.Reader; s, salias: F.Replacement;
+    w: F.File; report: F.Report; data: ARRAY 1 OF BYTE; n, key, closes, ends: INTEGER;
+    line: STRING;
+BEGIN
+  ASSERT(Calls(6) = 0);
+  ASSERT(F.OpenRead(f, "abc") = IO.Ok); key := Calls(7); alias := f;
+  ASSERT(F.Close(f) = IO.Ok);
+  ASSERT(F.OpenRead(g, "other") = IO.Ok); ASSERT(Calls(7) = key);
+  closes := Calls(2);
+  ASSERT(F.ReadSome(alias, data, 0, 1, n) = IO.Closed);
+  ASSERT(F.Close(alias) = IO.Closed); ASSERT(Calls(2) = closes);
+  ASSERT((F.ReadSome(g, data, 0, 1, n) = IO.Ok) & (data[0] = 122));
+  ASSERT(F.Close(g) = IO.Ok);
+  (* A failed close still retires every copy once. *)
+  ASSERT(F.OpenRead(f, "abc") = IO.Ok); alias := f; Config(0, 0, 1); closes := Calls(2);
+  ASSERT((F.Close(alias) = IO.Failed) & (F.Reason(alias) = F.Other)); Config(0, 0, 0);
+  ASSERT(F.OpenRead(g, "other") = IO.Ok); ASSERT(Calls(7) = key);
+  ASSERT(F.Close(f) = IO.Closed); ASSERT(Calls(2) = closes + 1);
+  ASSERT((F.ReadSome(g, data, 0, 1, n) = IO.Ok) & (data[0] = 122));
+  ASSERT(F.Close(g) = IO.Ok);
+  (* Line readers. *)
+  ASSERT(L.Open(r, "three") = IO.Ok); ralias := r; ASSERT(Calls(7) = key);
+  ASSERT(L.Close(r) = IO.Ok);
+  ASSERT(L.Open(r, "other") = IO.Ok); ASSERT(Calls(7) = key);
+  line := "keep";
+  ASSERT(~L.NextText(ralias, line) & (line = "keep") & (L.Status(ralias) = L.Inactive));
+  ASSERT(L.Close(ralias) = IO.Closed);
+  ASSERT(L.NextText(r, line) & (line = "z")); ASSERT(L.Close(r) = IO.Ok);
+  (* Replacements and their writers. *)
+  ASSERT(F.BeginReplace(s, w, "reuse", report) = IO.Ok); ASSERT(Calls(7) = key);
+  salias := s; alias := w;
+  ASSERT(F.CancelReplace(s, report) = IO.Ok);
+  ASSERT(F.BeginReplace(s, w, "reuse", report) = IO.Ok); ASSERT(Calls(7) = key);
+  data[0] := 82; closes := Calls(2); ends := Calls(4) + Calls(5);
+  ASSERT(F.WriteSome(alias, data, 0, 1, n) = IO.Closed);
+  ASSERT(F.FinishReplace(salias, report) = IO.Closed);
+  ASSERT(F.CancelReplace(salias, report) = IO.Closed);
+  ASSERT((Calls(2) = closes) & (Calls(4) + Calls(5) = ends));
+  data[0] := 114;
+  ASSERT((F.WriteSome(w, data, 0, 1, n) = IO.Ok) & (n = 1));
+  ASSERT(F.FinishReplace(s, report) = IO.Ok);
+  Contents("reuse", Text.Encode("r"));
+  ASSERT(Calls(6) = 0)
+END ForcedReuse;
+
+PROCEDURE StagedFailures;
+VAR r: F.Replacement; f: F.File; report: F.Report; data: ARRAY 6 OF BYTE;
+    part: Bytes.Range; n: INTEGER; old: BYTES;
+BEGIN
+  old := Text.Encode("old"); data := Text.Encode("[abcd]");
+  ASSERT(F.Replace("streamed", old, report) = IO.Ok);
+  (* A failed write poisons the replacement even if later writes succeed. *)
+  ASSERT(F.BeginReplace(r, f, "streamed", report) = IO.Ok);
+  Writes(1, 2, 0); part.start := 1; part.count := 4;
+  ASSERT((F.WriteAllRange(f, data, part, n) = IO.NoSpace) & (n = 2));
+  Writes(0, -1, 0); part.start := 3; part.count := 2;
+  ASSERT((F.WriteAllRange(f, data, part, n) = IO.Ok) & (n = 2));
+  ASSERT(F.FinishReplace(r, report) = IO.NoSpace);
+  Check(report, F.Write, F.StorageFull, F.None, F.None, F.NotPublished);
+  ASSERT((Calls(4) = 0) & (Calls(5) = 1) & (Calls(6) = 0)); Contents("streamed", old);
+  (* A broken provider count is latched and poisons the stage. *)
+  Writes(0, -1, 0);
+  ASSERT(F.BeginReplace(r, f, "streamed", report) = IO.Ok);
+  Writes(0, -1, 2);
+  ASSERT((F.WriteSome(f, data, 0, 1, n) = IO.ProviderError) & (n = 0));
+  ASSERT(~F.Position(f, n));
+  Writes(0, -1, 0);
+  ASSERT(F.FinishReplace(r, report) = IO.ProviderError);
+  Check(report, F.Write, F.Other, F.None, F.None, F.NotPublished);
+  Contents("streamed", old);
+  (* The writer closed by the caller with a failure blocks publication. *)
+  Writes(0, -1, 0);
+  ASSERT(F.BeginReplace(r, f, "streamed", report) = IO.Ok);
+  ASSERT(F.WriteSome(f, data, 0, 6, n) = IO.Ok); Config(0, 0, 1);
+  ASSERT(F.Close(f) = IO.Failed); Config(0, 0, 0);
+  ASSERT(F.FinishReplace(r, report) = IO.Failed);
+  Check(report, F.Closing, F.Other, F.Other, F.None, F.NotPublished);
+  ASSERT((Calls(4) = 0) & (Calls(5) = 1)); Contents("streamed", old);
+  (* Finish closes the writer itself and reports its failure. *)
+  Writes(0, -1, 0);
+  ASSERT(F.BeginReplace(r, f, "streamed", report) = IO.Ok);
+  ASSERT(F.WriteSome(f, data, 0, 6, n) = IO.Ok); Config(0, 0, 1);
+  ASSERT(F.FinishReplace(r, report) = IO.Failed); Config(0, 0, 0);
+  Check(report, F.Closing, F.Other, F.Other, F.None, F.NotPublished);
+  ASSERT((F.Close(f) = IO.Closed) & (Calls(4) = 0) & (Calls(5) = 1));
+  Contents("streamed", old);
+  (* Definite and unknown installation. *)
+  ASSERT(F.BeginReplace(r, f, "streamed", report) = IO.Ok);
+  ASSERT(F.WriteSome(f, data, 0, 6, n) = IO.Ok); Writes(0, -1, 5);
+  ASSERT(F.FinishReplace(r, report) = IO.Failed);
+  Check(report, F.Publish, F.Other, F.None, F.None, F.NotPublished);
+  ASSERT((Calls(4) = 1) & (Calls(5) = 1)); Contents("streamed", old);
+  ASSERT(F.BeginReplace(r, f, "streamed", report) = IO.Ok);
+  ASSERT(F.WriteSome(f, data, 0, 6, n) = IO.Ok); Writes(0, -1, 6);
+  ASSERT(F.FinishReplace(r, report) = IO.Failed);
+  Check(report, F.Publish, F.Other, F.None, F.Missing, F.Unknown);
+  ASSERT((Calls(4) = 1) & (Calls(5) = 1)); Contents("streamed", Text.Encode("[abcd]"));
+  (* Cancel: a failed writer close, then a failed cleanup, are each primary. *)
+  Writes(0, -1, 0);
+  ASSERT(F.BeginReplace(r, f, "streamed", report) = IO.Ok); Config(0, 0, 1);
+  ASSERT(F.CancelReplace(r, report) = IO.Failed); Config(0, 0, 0);
+  Check(report, F.Closing, F.Other, F.Other, F.None, F.NotPublished);
+  ASSERT(F.BeginReplace(r, f, "orphans/streamed", report) = IO.Ok); Writes(0, -1, 7);
+  ASSERT(F.CancelReplace(r, report) = IO.Failed);
+  Check(report, F.Cleanup, F.Denied, F.None, F.Denied, F.NotPublished);
+  Writes(0, -1, 0); Contents("streamed", Text.Encode("[abcd]"));
+  ASSERT(Calls(6) = 0)
+END StagedFailures;
+
+(* Busy refusals make no host call, the stale copy shares its native slot
+   with the owner that followed it, and the ticket is closed and cleaned up
+   exactly once. *)
+PROCEDURE BusyCalls;
+VAR r: F.Replacement; writer, stale, owner: F.File; report: F.Report;
+    data: ARRAY 1 OF BYTE; n, key, opens, reads, closes: INTEGER;
+BEGIN
+  Writes(0, -1, 0); ASSERT(Calls(6) = 0);
+  ASSERT(F.OpenRead(owner, "abc") = IO.Ok); key := Calls(7); stale := owner;
+  ASSERT(F.Close(owner) = IO.Ok);
+  ASSERT(F.OpenRead(owner, "other") = IO.Ok); ASSERT(Calls(7) = key);
+  ASSERT(F.BeginReplace(r, writer, "busy", report) = IO.Ok);
+  data[0] := 97; ASSERT((F.WriteSome(writer, data, 0, 1, n) = IO.Ok) & (n = 1));
+  opens := Calls(0); reads := Calls(1); closes := Calls(2);
+  ASSERT((Calls(3) = 1) & (Calls(4) = 0) & (Calls(5) = 0) & (Calls(6) = 1));
+  Refuse(r, writer, stale, owner);
+  ASSERT((Calls(0) = opens) & (Calls(1) = reads) & (Calls(2) = closes));
+  ASSERT((Calls(3) = 1) & (Calls(4) = 0) & (Calls(5) = 0) & (Calls(6) = 1));
+  ASSERT((F.WriteSome(writer, data, 0, 1, n) = IO.Ok) & (n = 1) & (Calls(3) = 2));
+  ASSERT((F.ReadSome(owner, data, 0, 1, n) = IO.Ok) & (data[0] = 122));
+  ASSERT(F.CancelReplace(r, report) = IO.Ok);
+  Check(report, F.None, F.None, F.None, F.None, F.NotPublished);
+  ASSERT((Calls(2) = closes + 1) & (Calls(4) = 0) & (Calls(5) = 1) & (Calls(6) = 0));
+  ASSERT(F.CancelReplace(r, report) = IO.Closed); ASSERT(F.FinishReplace(r, report) = IO.Closed);
+  ASSERT(F.Close(writer) = IO.Closed);
+  ASSERT((Calls(2) = closes + 1) & (Calls(4) = 0) & (Calls(5) = 1));
+  ASSERT(F.Close(owner) = IO.Ok); ASSERT(Calls(0) = opens)
+END BusyCalls;
+
+PROCEDURE CopyFailures;
+VAR r: F.CopyReport;
+BEGIN
+  Config(1, 0, 0); FailRead(2);
+  ASSERT(F.Copy("abc", "copied", 3, r) = IO.Failed);
+  ASSERT((r.source.stage = F.Read) & (r.destination.publication = F.NotPublished));
+  FailRead(0); Config(0, 0, 1);
+  ASSERT(F.Copy("abc", "copied", 3, r) = IO.Failed);
+  ASSERT((r.source.closeReason # F.None) & (r.destination.closeReason # F.None));
+  ASSERT((r.destination.publication = F.NotPublished) & (Calls(6) = 0));
+  Config(0, 0, 0)
+END CopyFailures;
+
+PROCEDURE FaultCases*(VAR log: STRING);
+BEGIN
+  Config(0, 0, 0); Writes(0, -1, 0); CopyFailures;
+  OneByteReads(log); ReadFailures; WriteFailures; ForcedReuse; StagedFailures; BusyCalls;
+  Config(0, 0, 0); Writes(0, -1, 0)
+END FaultCases;
+END Main.

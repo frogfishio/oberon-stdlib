@@ -1,0 +1,45 @@
+MODULE Text;
+(* Managed UINT64 conversions. Text.Unsigned does the work, so Text reaches
+   SYSTEM's word operations (DEFINITION §9.2.5) and nothing else of it. *)
+IMPORT U := Text.Unsigned, Bytes;
+
+PROCEDURE ParseUIntBase*(s: STRING; base: INTEGER; VAR value: UINT64; VAR errorAt: INTEGER): INTEGER;
+(* Digits of base only: + and - are InvalidDigit. Positions count scalars in
+   s. Only the last zero of a leading run is copied, so the token holds that
+   zero and at most 65 significant digits. Any 65th significant digit
+   overflows in every base, so a longer suffix cannot affect the first error.
+   No STRING is built. value is written only on Ok. *)
+VAR token: ARRAY 66 OF BYTE; part: Bytes.Range; i, skipped, status: INTEGER;
+BEGIN
+  i := 0; part.start := 0; part.count := 0;
+  WHILE (i < LEN(s) - 1) & (s[i] = 30X) & (s[i + 1] = 30X) DO INC(i) END;
+  skipped := i;
+  WHILE (i < LEN(s)) & (part.count < LEN(token)) DO
+    token[part.count] := TokenByte(s[i]); INC(i); INC(part.count)
+  END;
+  status := U.ParseField(token, part, base, value, errorAt);
+  IF errorAt >= 0 THEN errorAt := errorAt + skipped END;
+  RETURN status
+END ParseUIntBase;
+
+PROCEDURE ParseUInt*(s: STRING; VAR value: UINT64; VAR errorAt: INTEGER): INTEGER;
+BEGIN RETURN ParseUIntBase(s, 10, value, errorAt)
+END ParseUInt;
+
+PROCEDURE FromUIntBase*(value: UINT64; base: INTEGER): STRING;
+(* Canonical lowercase spelling. A base outside 2 .. 36 traps: a STRING has
+   no refusal value. Validate dynamic bases with Text.Unsigned.FormatBytes. *)
+VAR digits: ARRAY U.MaxBytes OF BYTE; chars: ARRAY U.MaxBytes + 1 OF CHAR; count, i: INTEGER;
+BEGIN
+  ASSERT((base >= 2) & (base <= 36));
+  count := U.FormatBytes(digits, value, base);
+  ASSERT(count > 0);
+  FOR i := 0 TO count - 1 DO chars[i] := CHR(digits[i]) END;
+  chars[count] := 0X;
+  RETURN STR(chars)
+END FromUIntBase;
+
+PROCEDURE FromUInt*(value: UINT64): STRING;
+BEGIN RETURN FromUIntBase(value, 10)
+END FromUInt;
+END Text.

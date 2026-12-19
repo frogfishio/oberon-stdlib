@@ -1,0 +1,46 @@
+MODULE Text;
+IMPORT Bytes, U := Text.UTF8;
+
+CONST FieldBlock = 1024;
+
+(* Transfer the sole reference so the runtime can grow the left operand. *)
+PROCEDURE TakeField(VAR value: STRING): STRING;
+VAR result, empty: STRING;
+BEGIN result := value; value := empty
+RETURN result
+END TakeField;
+
+(* STR(array) ends at NUL. Flush the nonzero run first and append each
+   embedded NUL as a STRING scalar. The caller has validated the range. *)
+PROCEDURE BuildField(src: ARRAY OF BYTE; part: Bytes.Range): STRING;
+VAR block: ARRAY FieldBlock + 1 OF CHAR; result: STRING;
+    rest: Bytes.Range; used, scalar, status: INTEGER;
+BEGIN
+  rest := part; used := 0;
+  WHILE rest.count > 0 DO
+    scalar := src[rest.start];
+    IF scalar < 128 THEN INC(rest.start); DEC(rest.count)
+    ELSE status := U.Next(src, rest, scalar); ASSERT(status = U.Ok)
+    END;
+    IF scalar # 0 THEN block[used] := CHR(scalar); INC(used) END;
+    IF (used > 0) & ((used = FieldBlock) OR (scalar = 0) OR (rest.count = 0)) THEN
+      block[used] := 0X;
+      IF LEN(result) = 0 THEN result := STR(block)
+      ELSE result := TakeField(result) + STR(block)
+      END;
+      used := 0
+    END;
+    IF scalar = 0 THEN result := TakeField(result) + "\0" END
+  END;
+  RETURN result
+END BuildField;
+
+PROCEDURE DecodeField*(src: ARRAY OF BYTE; part: Bytes.Range;
+                       VAR text: STRING; VAR errorAt: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  status := U.Validate(src, part, errorAt);
+  IF status = U.Ok THEN text := BuildField(src, part) END;
+  RETURN status
+END DecodeField;
+END Text.

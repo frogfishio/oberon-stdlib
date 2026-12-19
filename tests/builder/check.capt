@@ -1,0 +1,54 @@
+;; Resolve Text.Builder and run the native public client, then hold the
+;; compiler to the types: an array of bytes cannot be appended and the
+;; builder's storage is private.
+;;
+;; The client is built once, unoptimized and without heap statistics, as
+;; tests/builder/check.py builds it. The suite has no fixture models.
+;;
+;;   native stdlib: P scratch: S gritpack: G [compiler: C]
+;;                        every import bound, and, given C, the client built
+;;                        and run and the three type checks
+module Oberon::BuilderCheck.
+
+use Oberon::Suite.
+
+;; The smallest client around one expression.
+client expression: Text -> Text [
+  ret ((("MODULE Main; IMPORT B := Text.Builder; PROCEDURE main*(): INTEGER; "
+    append: "VAR b: B.Builder; raw: ARRAY 2 OF BYTE; BEGIN ")
+    append: (("RETURN " append: expression) append: " END main; END Main.\n"))).
+].
+
+;; Replace only the temporary client. Check the setup with a valid STRING first.
+types workspace: Suite::Workspace -> Result[Text] [
+  package := Suite::suiteName workspace: workspace.
+  main := package append: "/src/Main.ob".
+  try Suite::clearSources workspace: workspace package: package.
+  try Suite::write workspace: workspace relative: main content: (client expression: "ORD(B.Append(b, \"x\"))").
+  try Suite::build workspace: workspace flags: (List empty: Text) out: "type-test" timeout: 10min.
+  try Suite::write workspace: workspace relative: main content: (client expression: "ORD(B.Append(b, raw))").
+  try Suite::refuse workspace: workspace diagnostics: #( "expected STRING expression", "expected TEXT expression" ).
+  try Suite::write workspace: workspace relative: main content: (client expression: "LEN(b.text)").
+  try Suite::refuse workspace: workspace diagnostics: #( "private record field" ).
+  ret Ok { v: "Append rejected a byte array and the compiler protected private storage" }.
+].
+
+inside workspace: Suite::Workspace -> Result[Text] [
+  try Suite::addBoth workspace: workspace.
+  try Suite::bindImports workspace: workspace
+    requiring: #( "Main", "Owner", "Helper", "Text.Builder", "Text", "Text.UTF8" ).
+  (workspace compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: "passed, without a compiler" } ].
+  try Suite::buildAndRun workspace: workspace flags: (List empty: Text) out: "builder-test"
+    building: 10min running: 10min.
+  report text: "Native capacity, formatting, ownership, 1,040 mixed steps and growth checks passed".
+  line := try types workspace: workspace.
+  report text: line.
+  ret Ok { v: "passed" }.
+].
+
+;; --- entries ------------------------------------------------------------------------------
+
+export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
+  w := try Suite::open stdlib: stdlib suite: "builder" scratch: scratch gritpack: gritpack compiler: compiler.
+  ret Suite::close workspace: w outcome: (inside workspace: w).
+].

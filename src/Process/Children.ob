@@ -1,0 +1,135 @@
+MODULE Process.Children;
+IMPORT H := Host.Children, Time;
+
+CONST Ok* = 0; Missing* = 1; Pending* = 2; Invalid* = 3; Busy* = 4;
+      Inactive* = 5; Failed* = 6; Denied* = 7; Unexecutable* = 8;
+      TooLarge* = 9; Exhausted* = 10; Unsupported* = 11;
+      None* = 0; Exited* = 1; Signalled* = 2; Unknown* = 3;
+      Inherit* = 0; Discard* = 1;
+TYPE Child* = RECORD id: INTEGER END;
+     Outcome* = RECORD kind, code: INTEGER END;
+     Setup* = RECORD input*, output*, error*: INTEGER END;
+     Entry = POINTER TO State;
+     State = RECORD id: INTEGER; handle: H.Handle; next: Entry END;
+(* Only the registry owns pointers. Copies carry a never-reissued identity.
+   A non-consuming poll cannot implement Active: it could reap an exit. *)
+VAR head: Entry; last: INTEGER;
+
+PROCEDURE Find(child: Child): Entry;
+VAR p: Entry;
+BEGIN
+  p := head;
+  WHILE (p # NIL) & (p.id # child.id) DO p := p.next END
+RETURN p END Find;
+
+PROCEDURE Active*(VAR child: Child): BOOLEAN;
+RETURN Find(child) # NIL END Active;
+
+PROCEDURE Clean(value: STRING): BOOLEAN;
+VAR i: INTEGER;
+BEGIN
+  WHILE (i < LEN(value)) & (value[i] # 0X) DO INC(i) END
+RETURN i = LEN(value) END Clean;
+
+PROCEDURE SameName(a, b: STRING): BOOLEAN;
+VAR i: INTEGER;
+BEGIN
+  WHILE (i < LEN(a)) & (i < LEN(b)) & (a[i] = b[i]) & (a[i] # "=") DO INC(i) END
+RETURN (i < LEN(a)) & (i < LEN(b)) & (a[i] = "=") & (b[i] = "=") END SameName;
+
+PROCEDURE Valid(program: STRING; args: ARRAY OF STRING; count: INTEGER;
+                env: ARRAY OF STRING; variables: INTEGER; setup: Setup): BOOLEAN;
+VAR i, j: INTEGER; ok: BOOLEAN;
+BEGIN
+  ok := (count >= 0) & (count <= LEN(args)) & (variables >= 0) & (variables <= LEN(env)) &
+        (setup.input >= Inherit) & (setup.input <= Discard) &
+        (setup.output >= Inherit) & (setup.output <= Discard) &
+        (setup.error >= Inherit) & (setup.error <= Discard) & (program # "") & Clean(program);
+  i := 0;
+  WHILE ok & (i < count) DO ok := Clean(args[i]); INC(i) END;
+  i := 0;
+  WHILE ok & (i < variables) DO
+    j := 0;
+    WHILE (j < LEN(env[i])) & (env[i][j] # "=") DO INC(j) END;
+    ok := (j > 0) & (j < LEN(env[i])) & Clean(env[i]);
+    j := 0;
+    WHILE ok & (j < i) DO ok := ~SameName(env[i], env[j]); INC(j) END;
+    INC(i)
+  END
+RETURN ok END Valid;
+
+PROCEDURE StartWith*(VAR child: Child; program: STRING; args: ARRAY OF STRING;
+                     count: INTEGER; env: ARRAY OF STRING; variables: INTEGER;
+                     setup: Setup): INTEGER;
+VAR p: Entry; status: INTEGER;
+BEGIN
+  IF Active(child) THEN status := Busy
+  ELSIF ~Valid(program, args, count, env, variables, setup) THEN status := Invalid
+  ELSIF last = 9223372036854775807 THEN status := Exhausted
+  ELSE
+    NEW(p);
+    IF p = NIL THEN status := Exhausted
+    ELSE
+      status := H.Spawn(p.handle, program, args, count, env, variables,
+                        setup.input, setup.output, setup.error);
+      IF status = Ok THEN
+        INC(last); p.id := last; p.next := head; head := p; child.id := last
+      ELSE FREE(p)
+      END
+    END
+  END
+RETURN status END StartWith;
+
+PROCEDURE Start*(VAR child: Child; program: STRING; args: ARRAY OF STRING;
+                 count: INTEGER): INTEGER;
+VAR setup: Setup; empty: ARRAY 1 OF STRING;
+BEGIN
+  RETURN StartWith(child, program, args, count, empty, 0, setup)
+END Start;
+
+PROCEDURE Wait*(VAR child: Child; timeoutMillis: INTEGER; VAR outcome: Outcome): INTEGER;
+VAR p, prev: Entry; status, kind, code: INTEGER;
+BEGIN
+  IF (timeoutMillis < 0) OR (timeoutMillis > Time.MaxWaitMillis) THEN status := Invalid
+  ELSE
+    p := head;
+    WHILE (p # NIL) & (p.id # child.id) DO prev := p; p := p.next END;
+    IF p = NIL THEN status := Inactive
+    ELSE
+      status := H.Wait(p.handle, timeoutMillis, kind, code);
+      IF status = Ok THEN
+        IF prev = NIL THEN head := p.next ELSE prev.next := p.next END;
+        FREE(p); child.id := 0; outcome.kind := kind; outcome.code := code
+      END
+    END
+  END
+RETURN status END Wait;
+
+PROCEDURE Terminate*(VAR child: Child): INTEGER;
+VAR p: Entry; status: INTEGER;
+BEGIN
+  p := Find(child); status := Inactive;
+  IF p # NIL THEN status := H.Terminate(p.handle) END
+RETURN status END Terminate;
+
+PROCEDURE Kill*(VAR child: Child): INTEGER;
+VAR p: Entry; status: INTEGER;
+BEGIN
+  p := Find(child); status := Inactive;
+  IF p # NIL THEN status := H.Kill(p.handle) END
+RETURN status END Kill;
+
+PROCEDURE Kind*(outcome: Outcome): INTEGER;
+RETURN outcome.kind END Kind;
+
+PROCEDURE Code*(outcome: Outcome): INTEGER;
+VAR result: INTEGER;
+BEGIN
+  result := -1;
+  IF outcome.kind # None THEN result := outcome.code END
+RETURN result END Code;
+
+PROCEDURE Succeeded*(outcome: Outcome): BOOLEAN;
+RETURN (outcome.kind = Exited) & (outcome.code = 0) END Succeeded;
+END Process.Children.
+

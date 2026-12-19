@@ -1,0 +1,1469 @@
+;; Linear substring search acceptance (search/CONTRACT.md), the port of
+;; tests/search/check.py.
+;;
+;; 1. Differential tests. An independent oracle, written here over Captain's
+;;    own text operations (find by `splitOn:`, count by `occurrencesOf:`,
+;;    replace, split, and a last occurrence found in the reversed texts),
+;;    computes a digest of every result of each section in enumeration order.
+;;    The native clients compare each library result with a naive Oberon scan
+;;    (Naive.ob, text/NaiveText.ob) and each section digest with this oracle's
+;;    (generated Expect.ob and TextExpect.ob). Generated Coords.ob and
+;;    TextHand.ob hold the FindRange coordinate table and the hand rows with
+;;    the oracle's answers.
+;;    - src/: heap-free client, built with --heap none, default and -O.
+;;    - text/: managed client with heap statistics, default and -O; no live
+;;      records at exit.
+;; 2. Work counts. The workspace's copy of the library has the single
+;;    comparison of each private seam body (Same, Less in Bytes, Text and
+;;    Text.Strings), the ScanByte loop test and the Strings extent scan
+;;    wrapped in Meter counters; each anchor must occur exactly once. The
+;;    count driver (counts/) runs the adversarial grid (generated Grid.ob),
+;;    asserting count <= A*n + B*m + C with the constants of `bounds`, built
+;;    with -O.
+;;
+;; The words of the exhaustive sections are numbered as check.py numbers them:
+;; shortest first, codes ascending, digit i of the code in base 2 picking
+;; element i. Digits are taken by division, which is exact for these
+;; non-negative codes.
+;;
+;;   models stdlib: P     the oracle's edge rules, every section digest, the
+;;                        coordinate and hand rows and the grid; reads only
+;;   native stdlib: P scratch: S gritpack: G [compiler: C]
+;;                        the same, every import of the three clients bound,
+;;                        the instrumented library, and, given C, the clients
+;;                        built and run
+module Oberon::SearchCheck.
+
+use Oberon::Fixtures.
+use Oberon::Suite.
+use Std::FileTree.
+use Std::TextUtilities.
+
+;; --- seeds, sizes and work bounds ---------------------------------------------------
+
+;; Seeds are recorded here and printed by every run.
+struct Seeds { bytes: i64, strings: i64, text: i64 }.
+
+seeds of: Text -> Seeds [ ret Seeds { bytes: 20261218, strings: 1700417, text: 917263 }. ].
+
+;; Random cases per section: bytes 600, strings 600, text 300.
+randomCases of: Text -> i32 [
+  (of = "text") ifTrue: [ ret 300 ].
+  ret 600.
+].
+
+;; total <= A * n + B * m + C, where total counts seam calls (Same + Less, one
+;; per call), extent-scan element tests (Strings Length) and ScanByte loop
+;; tests; n is the searched units from the start coordinate to the extent and
+;; m the pattern units. The repeated entries (Count, a full Fields pass,
+;; Replace) are whole-call totals over n = L. Every row comes from the
+;; implementers' reports (status "implementer"); "placeholder" would mean no
+;; report yet.
+struct Bound { name: Text, a: i32, b: i32, c: i32, status: Text, source: Text }.
+
+textReport of: Text -> Text [ ret "FIX-A-text.md (patch 2b139449)". ].
+bytesReport of: Text -> Text [ ret "FIX-A-bytes.md (patch 60d0ba4e)". ].
+
+bound name: Text a: i32 b: i32 c: i32 source: Text -> Bound [
+  ret Bound { name: name, a: a, b: b, c: c, status: "implementer", source: source }.
+].
+
+;; m >= 2 (`m1` false), and m = 1 (`m1` true): Bytes takes the ScanByte fast
+;; path, metered through its loop test; Text and Strings take the same
+;; two-way path (preprocessing 0 at m = 1), metered through the seam.
+bounds m1: bool -> List[Bound] [
+  bytes := bytesReport of: "".
+  text := textReport of: "".
+  out := List empty: Bound.
+  out := out push: (m1
+    ifTrue: [ bound name: "Bytes.Find" a: 1 b: 0 c: 0 source: (bytes append: " ScanByte, at most n comparisons") ]
+    ifFalse: [ bound name: "Bytes.Find" a: 3 b: 8 c: 0 source: bytes ]).
+  out := out push: (m1
+    ifTrue: [ bound name: "Bytes.FindRange" a: 1 b: 0 c: 0 source: (bytes append: " ScanByte, at most n comparisons") ]
+    ifFalse: [ bound name: "Bytes.FindRange" a: 3 b: 8 c: 0 source: bytes ]).
+  out := out push: (bound name: "Text.Find" a: 3 b: 9 c: 0 source: text).
+  out := out push: (bound name: "Text.FindFrom" a: 3 b: 9 c: 0 source: text).
+  out := out push: (bound name: "Text.LastIndex" a: 3 b: 9 c: 0 source: text).
+  out := out push: (bound name: "Text.Count" a: 12 b: 9 c: 0 source: (text append: " repeated-call total")).
+  out := out push: (bound name: "Text.Fields" a: 12 b: 9 c: 0 source: (text append: " repeated-call total")).
+  out := out push: (bound name: "Text.Replace" a: 24 b: 9 c: 0 source: (text append: " repeated-call total")).
+  out := out push: (bound name: "Strings.Find" a: 4 b: 10 c: 2 source: (text append: " both extent scans included")).
+  ret out.
+].
+
+boundOf name: Text m1: bool -> Result[Bound] [
+  ret ((bounds m1: m1) detect: [ :b | (b name) = name ])
+    ifSome: [ :b | Ok { v: b } ]
+    ifNone: [ Fail { err: (Suite::problem why: ("no work bound for " append: name)) } ].
+].
+
+;; Drive.Run op codes, in order.
+ops of: Text -> List[Text] [
+  ret #( "Bytes.Find", "Bytes.FindRange", "Text.Find", "Text.LastIndex", "Text.Count",
+    "Strings.Find", "Text.FindFrom", "Text.Fields", "Text.Replace" ).
+].
+
+families of: Text -> List[Text] [
+  ret #( "prefix-miss", "suffix-miss", "all-equal", "alternating", "final-hit", "period-3",
+    "fibonacci", "periodic-hits" ).
+].
+
+gridN of: Text -> List[i32] [ ret #( 256, 1024, 4096, 16384 ). ].
+gridM of: Text -> List[i32] [ ret #( 1, 2, 4, 16, 64, 256, 1024 ). ].
+
+;; --- numbers --------------------------------------------------------------------------
+
+;; The remainder of a non-negative number.
+modulo a: i64 by: i64 -> i64 [ ret a - ((a / by) * by). ].
+remainder a: i32 by: i32 -> i32 [ ret a - ((a / by) * by). ].
+
+least a: i32 b: i32 -> i32 [
+  (a < b) ifTrue: [ ret a ].
+  ret b.
+].
+
+;; 2^0 to 2^11.
+twos upTo: i32 -> List[i32] [
+  out := List empty: i32.
+  p := 1.
+  i := 0.
+  [ i <= upTo ] whileTrue: [
+    out := out push: p.
+    p := p * 2.
+    i := i + 1.
+  ].
+  ret out.
+].
+
+largest of: Text -> i64 [ ret 9223372036854775807. ].
+smallest of: Text -> i64 [ ret ((0 as: i64) - (largest of: "")) - 1. ].
+
+;; --- the digest -------------------------------------------------------------------------
+
+mix h: i64 v: i32 -> Result[i64] [
+  try Suite::require that: ((h >= 0) & (h < 1000000007) & (v >= (0 - 7)) & (v < 100000000))
+    else: "mix: argument out of range".
+  ret Ok { v: modulo a: ((h * 1000003) + ((v + 7) as: i64)) by: 1000000007 }.
+].
+
+mixText h: i64 text: Text -> Result[i64] [
+  out := try mix h: h v: (text size).
+  (text codePoints) forEach: [ :c | out := try mix h: out v: c ].
+  ret Ok { v: out }.
+].
+
+;; --- MINSTD ------------------------------------------------------------------------------
+
+;; The generator's state and the last value drawn. Naive.Next and Naive.Draw
+;; are the native twin.
+struct Lcg { x: i64, v: i32 }.
+
+generator seed: i64 -> Result[Lcg] [
+  try Suite::require that: ((seed > 0) & (seed < 2147483647)) else: "seed out of range".
+  ret Ok { v: Lcg { x: seed, v: 0 } }.
+].
+
+draw from: Lcg k: i32 -> Result[Lcg] [
+  x := modulo a: ((from x) * 48271) by: 2147483647.
+  wide := modulo a: x by: (k as: i64).
+  v := try wide tryAs: i32.
+  ret Ok { v: Lcg { x: x, v: v } }.
+].
+
+;; --- the oracle's search rules ---------------------------------------------------------
+
+;; The first place of `needle` in `text`, or -1. An empty needle is at 0.
+find text: Text needle: Text -> i32 [
+  (needle isEmpty) ifTrue: [ ret 0 ].
+  pieces := text splitOn: needle.
+  ((pieces count) > 1) ifTrue: [ ret ((pieces at: 0) size) ].
+  ret 0 - 1.
+].
+
+;; `text` backwards, scalar by scalar.
+reversed text: Text -> Text [
+  ret (text characters) inject: "" into: [ :out :c | c append: out ].
+].
+
+;; The last place, overlaps included: the first place in the reversed texts,
+;; counted from the other end. An empty needle is at the end.
+lastFind text: Text backwards: Text needle: Text needleBackwards: Text -> i32 [
+  (needle isEmpty) ifTrue: [ ret (text size) ].
+  r := find text: backwards needle: needleBackwards.
+  (r < 0) ifTrue: [ ret 0 - 1 ].
+  ret ((text size) - (needle size)) - r.
+].
+
+last text: Text needle: Text -> i32 [
+  ret lastFind text: text backwards: (reversed text: text) needle: needle
+    needleBackwards: (reversed text: needle).
+].
+
+;; CONTRACT: an invalid start gives -1; an empty needle is found at any start
+;; in [0, LEN(s)]. `tail` is the text from `start` on.
+fromTail tail: Text needle: Text start: i32 -> i32 [
+  r := find text: tail needle: needle.
+  (r < 0) ifTrue: [ ret 0 - 1 ].
+  ret start + r.
+].
+
+findFrom text: Text needle: Text start: i32 -> i32 [
+  ((start < 0) | (start > (text size))) ifTrue: [ ret 0 - 1 ].
+  ret fromTail tail: (TextUtilities::slice text: text from: start to: (text size)) needle: needle start: start.
+].
+
+count text: Text needle: Text -> i32 [
+  (needle isEmpty) ifTrue: [ ret 0 ].
+  ret text occurrencesOf: needle.
+].
+
+;; Up to the first NUL.
+cutNul text: Text -> Text [ ret (text splitOn: "\0") at: 0. ].
+
+;; Bytes.ValidRange over i64; nothing is formed that could overflow.
+valid size: i64 start: i64 count: i64 -> bool [
+  ((start >= 0) & (start <= size)) ifFalse: [ ret false ].
+  ret (count >= 0) & (count <= (size - start)).
+].
+
+;; One octet as the scalar of the same value: bytes are searched as text.
+octet value: i32 -> Text [ ret ((Octets fromU8: value) latin1). ].
+
+;; The oracle's edge rules, written out against the contract table.
+selfCheck of: Text -> Result[Text] [
+  why := "the oracle's edge rules disagree with search/CONTRACT.md".
+  try Suite::require that: (((findFrom text: "abc" needle: "" start: 3) = 3)
+    & ((findFrom text: "abc" needle: "" start: 4) = (0 - 1))) else: why.
+  try Suite::require that: (((findFrom text: "abc" needle: "" start: (0 - 1)) = (0 - 1))
+    & ((findFrom text: "abc" needle: "c" start: 3) = (0 - 1))) else: why.
+  try Suite::require that: (((findFrom text: "abc" needle: "c" start: 2) = 2)
+    & ((findFrom text: "aaa" needle: "aa" start: 1) = 1)) else: why.
+  try Suite::require that: (((last text: "aaaa" needle: "aa") = 2) & ((last text: "abc" needle: "") = 3)) else: why.
+  try Suite::require that: (((count text: "aaaa" needle: "aa") = 2) & ((count text: "abc" needle: "") = 0)) else: why.
+  try Suite::require that: ((("a" splitOn: "a") = #( "", "" )) & (("" splitOn: "a") = #( "" ))) else: why.
+  try Suite::require that: (((cutNul text: "ab\0c") = "ab") & ((cutNul text: "ab") = "ab")) else: why.
+  ab := (octet value: 97) append: (octet value: 98).
+  try Suite::require that: (((find text: ab needle: "") = 0) & ((find text: "" needle: "") = 0)
+    & ((find text: "" needle: (octet value: 97)) = (0 - 1))) else: why.
+  max := largest of: "".
+  forty := 40 as: i64.
+  try Suite::require that: ((valid size: forty start: forty count: (0 as: i64))
+    & ((valid size: forty start: (41 as: i64) count: (0 as: i64)) not)
+    & ((valid size: forty start: (0 as: i64) count: (41 as: i64)) not)) else: why.
+  try Suite::require that: (((valid size: forty start: max count: max) not)
+    & ((valid size: forty start: (1 as: i64) count: max) not)) else: why.
+  ;; Every digest input differs if one result changes.
+  a := try mix h: (0 as: i64) v: 3.
+  a := try mix h: a v: 4.
+  b := try mix h: (0 as: i64) v: 4.
+  b := try mix h: b v: 3.
+  try Suite::require that: (a != b) else: why.
+  ret Ok { v: "Oracle edge rules agree with search/CONTRACT.md" }.
+].
+
+;; --- words ---------------------------------------------------------------------------------
+
+;; A word over a two-element alphabet, with its tails: (tails at: k) is the
+;; word from k on, for k from 0 to its size.
+struct Word { code: i32, size: i32, text: Text, backwards: Text, tails: List[Text] }.
+
+word alpha: List[Text] code: i32 size: i32 -> Word [
+  items := List empty: Text.
+  rest := code.
+  i := 0.
+  [ i < size ] whileTrue: [
+    items := items push: (alpha at: (remainder a: rest by: 2)).
+    rest := rest / 2.
+    i := i + 1.
+  ].
+  backwards := List empty: Text.
+  tail := "".
+  k := size - 1.
+  [ k >= 0 ] whileTrue: [
+    backwards := backwards push: tail.
+    tail := (items at: k) append: tail.
+    k := k - 1.
+  ].
+  backwards := backwards push: tail.
+  tails := List empty: Text.
+  k := size.
+  [ k >= 0 ] whileTrue: [
+    tails := tails push: (backwards at: k).
+    k := k - 1.
+  ].
+  ret Word { code: code, size: size, text: tail, backwards: (reversed text: tail), tails: tails }.
+].
+
+;; Shortest first, codes ascending: the word of size L and code c is at
+;; 2^L - 1 + c.
+words alpha: List[Text] longest: i32 -> List[Word] [
+  out := List empty: Word.
+  powers := twos upTo: longest.
+  size := 0.
+  [ size <= longest ] whileTrue: [
+    code := 0.
+    [ code < (powers at: size) ] whileTrue: [
+      out := out push: (word alpha: alpha code: code size: size).
+      code := code + 1.
+    ].
+    size := size + 1.
+  ].
+  ret out.
+].
+
+pair x: Text y: Text -> List[Text] [ ret ((List empty: Text) push: x) push: y. ].
+
+;; The 127 needles are the words of up to six elements, the table's first.
+needles of: Text -> i32 [ ret 127. ].
+
+;; --- sections ------------------------------------------------------------------------------
+
+struct Section { name: Text, digest: i64, total: i32 }.
+
+;; The origin of the stale-window cases.
+at of: Text -> i32 [ ret 5. ].
+
+bytesExhaustive name: Text x: i32 y: i32 -> Result[Section] [
+  table := words alpha: (pair x: (octet value: x) y: (octet value: y)) longest: 10.
+  powers := twos upTo: 11.
+  origin := at of: "".
+  h := 0 as: i64.
+  n := 0.
+  table forEach: [ :s |
+    j := 0.
+    [ j < (needles of: "") ] whileTrue: [
+      t := table at: j.
+      r := find text: (s text) needle: (t text).
+      (((s size) > 0) & ((t size) > 0)) ifTrue: [
+        h := try mix h: h v: r.
+        h := try mix h: h v: ((r >= 0) ifTrue: [ 1 ] ifFalse: [ 0 ]).
+      ].
+      h := try mix h: h v: r.
+      moved := (r < 0) ifTrue: [ 0 - 1 ] ifFalse: [ origin + r ].
+      h := try mix h: h v: moved.
+      h := try mix h: h v: moved.
+      ;; The pattern inside the window: s[shift:shift + part], a word itself.
+      shift := remainder a: ((t size) + (s code)) by: ((s size) + 1).
+      part := least a: (t size) b: ((s size) - shift).
+      inside := remainder a: ((s code) / (powers at: shift)) by: (powers at: part).
+      piece := table at: (((powers at: part) - 1) + inside).
+      h := try mix h: h v: (origin + (find text: (s text) needle: (piece text))).
+      n := n + 1.
+      j := j + 1.
+    ].
+  ].
+  ret Ok { v: Section { name: name, digest: h, total: n } }.
+].
+
+stringsExhaustive name: Text x: Text y: Text -> Result[Section] [
+  table := words alpha: (pair x: x y: y) longest: 10.
+  h := 0 as: i64.
+  n := 0.
+  table forEach: [ :s |
+    j := 0.
+    [ j < (needles of: "") ] whileTrue: [
+      t := table at: j.
+      r := find text: (cutNul text: (s text)) needle: (cutNul text: (t text)).
+      ;; Full arrays (LEN = length), then terminated arrays.
+      (((s size) > 0) & ((t size) > 0)) ifTrue: [ h := try mix h: h v: r ].
+      h := try mix h: h v: r.
+      n := n + 1.
+      j := j + 1.
+    ].
+  ].
+  ret Ok { v: Section { name: name, digest: h, total: n } }.
+].
+
+textExhaustive name: Text x: Text y: Text -> Result[Section] [
+  table := words alpha: (pair x: x y: y) longest: 10.
+  h := 0 as: i64.
+  n := 0.
+  i := 0.
+  table forEach: [ :s |
+    text := (s text).
+    j := 0.
+    [ j < (needles of: "") ] whileTrue: [
+      t := table at: j.
+      needle := (t text).
+      r := find text: text needle: needle.
+      h := try mix h: h v: r.
+      h := try mix h: h v: ((r >= 0) ifTrue: [ 1 ] ifFalse: [ 0 ]).
+      start := 0 - 1.
+      [ start <= ((s size) + 1) ] whileTrue: [
+        from := ((start < 0) | (start > (s size)))
+          ifTrue: [ 0 - 1 ]
+          ifFalse: [ fromTail tail: ((s tails) at: start) needle: needle start: start ].
+        h := try mix h: h v: from.
+        start := start + 1.
+      ].
+      h := try mix h: h v: (0 - 1).
+      h := try mix h: h v: (0 - 1).
+      h := try mix h: h v: (lastFind text: text backwards: (s backwards) needle: needle
+        needleBackwards: (t backwards)).
+      h := try mix h: h v: (count text: text needle: needle).
+      ;; Cut
+      (((needle isEmpty) not) & (text contains: needle))
+        ifTrue: [
+          left := (text splitOn: needle) at: 0.
+          h := try mix h: h v: 1.
+          h := try mixText h: h text: left.
+          h := try mixText h: h text: ((s tails) at: ((left size) + (t size))).
+        ]
+        ifFalse: [ h := try mix h: h v: 0 ].
+      ;; Replace: "" on odd i + j, "#" on even.
+      (needle isEmpty)
+        ifTrue: [ h := try mix h: h v: 0 ]
+        ifFalse: [
+          by := ((remainder a: (i + j) by: 2) = 1) ifTrue: [ "" ] ifFalse: [ "#" ].
+          h := try mix h: h v: 1.
+          h := try mixText h: h text: (text replace: needle with: by).
+        ].
+      ;; Fields / NextField
+      (needle isEmpty)
+        ifTrue: [ h := try mix h: h v: 0 ]
+        ifFalse: [
+          items := text splitOn: needle.
+          h := try mix h: h v: 1.
+          h := try mix h: h v: (items count).
+          items forEach: [ :item | h := try mixText h: h text: item ].
+        ].
+      n := n + 1.
+      j := j + 1.
+    ].
+    i := i + 1.
+  ].
+  ret Ok { v: Section { name: name, digest: h, total: n } }.
+].
+
+;; A needle drawn as check.py's random_needle draws it, as symbol indices.
+struct Drawn { g: Lcg, items: List[i32] }.
+
+slice items: List[i32] from: i32 to: i32 -> List[i32] [
+  out := List empty: i32.
+  i := from.
+  [ i < to ] whileTrue: [
+    out := out push: (items at: i).
+    i := i + 1.
+  ].
+  ret out.
+].
+
+randomNeedle g: Lcg hay: List[i32] off: i32 k: i32 guard: bool -> Result[Drawn] [
+  n := (hay count).
+  g := try draw from: g k: 4.
+  mode := (g v).
+  g := try draw from: g k: 13.
+  m := (g v).
+  ((mode = 0) | (guard & (m > n))) ifTrue: [
+    out := List empty: i32.
+    i := 0.
+    [ i < m ] whileTrue: [
+      g := try draw from: g k: k.
+      out := out push: off + (g v).
+      i := i + 1.
+    ].
+    ret Ok { v: Drawn { g: g, items: out } }.
+  ].
+  (mode <= 2) ifTrue: [
+    g := try draw from: g k: ((n - m) + 1).
+    t := slice items: hay from: (g v) to: (g v) + m.
+    ((mode = 2) & (m > 0)) ifTrue: [
+      g := try draw from: g k: k.
+      t := t at: m - 1 put: off + (g v).
+    ].
+    ret Ok { v: Drawn { g: g, items: t } }.
+  ].
+  g := try draw from: g k: 3.
+  period := 1 + (g v).
+  out := List empty: i32.
+  i := 0.
+  [ i < m ] whileTrue: [
+    out := out push: (hay at: (remainder a: i by: period)).
+    i := i + 1.
+  ].
+  ret Ok { v: Drawn { g: g, items: out } }.
+].
+
+spell items: List[i32] symbols: List[Text] -> Text [
+  ret (items collect: [ :i | symbols at: i ]) join: "".
+].
+
+randomHay g: Lcg size: i32 off: i32 k: i32 -> Result[Drawn] [
+  out := List empty: i32.
+  i := 0.
+  [ i < size ] whileTrue: [
+    g := try draw from: g k: k.
+    out := out push: off + (g v).
+    i := i + 1.
+  ].
+  ret Ok { v: Drawn { g: g, items: out } }.
+].
+
+;; 0, 255, 97, 98, 1, 0
+byteSymbols of: Text -> List[Text] [
+  ret #( 0, 255, 97, 98, 1, 0 ) collect: [ :b | octet value: b ].
+].
+
+;; The CHAR and STRING symbol tables, as Oberon literal bodies.
+charSymbols of: Text -> Result[List[Text]] [
+  ret decodeAll bodies: #( "a", "b", "\\u{1F642}", "\\u{E9}", "\\u{301}", "\\0" ).
+].
+
+textSymbols of: Text -> Result[List[Text]] [
+  ret decodeAll bodies: #( "a", "b", "\\0", "\\u{1F642}", "\\u{E9}", "\\u{301}" ).
+].
+
+decodeAll bodies: List[Text] -> Result[List[Text]] [
+  out := List empty: Text.
+  bodies forEach: [ :b |
+    t := try Fixtures::decode body: b.
+    out := out push: t.
+  ].
+  ret Ok { v: out }.
+].
+
+randomBytes seed: i64 total: i32 -> Result[Section] [
+  symbols := byteSymbols of: "".
+  g := try generator seed: seed.
+  h := 0 as: i64.
+  c := 0.
+  [ c < total ] whileTrue: [
+    g := try draw from: g k: 5.
+    size := #( 37, 64, 100, 255, 299 ) at: (g v).
+    g := try draw from: g k: 3.
+    k := 1 + (g v).
+    g := try draw from: g k: 4.
+    off := (g v).
+    hay := try randomHay g: g size: size off: off k: k.
+    t := try randomNeedle g: (hay g) hay: (hay items) off: off k: k guard: false.
+    g := (t g).
+    s := spell items: (hay items) symbols: symbols.
+    needle := spell items: (t items) symbols: symbols.
+    ((needle isEmpty) not) ifTrue: [ h := try mix h: h v: (find text: s needle: needle) ].
+    g := try draw from: g k: size + 1.
+    ws := (g v).
+    g := try draw from: g k: (size - ws) + 1.
+    wc := (g v).
+    r := find text: (TextUtilities::slice text: s from: ws to: ws + wc) needle: needle.
+    h := try mix h: h v: ((r < 0) ifTrue: [ 0 - 1 ] ifFalse: [ ws + r ]).
+    c := c + 1.
+  ].
+  ret Ok { v: Section { name: "BytesRandom", digest: h, total: total } }.
+].
+
+randomStrings seed: i64 total: i32 -> Result[Section] [
+  symbols := try charSymbols of: "".
+  g := try generator seed: seed.
+  h := 0 as: i64.
+  c := 0.
+  [ c < total ] whileTrue: [
+    g := try draw from: g k: 201.
+    n := (g v).
+    g := try draw from: g k: 3.
+    k := 1 + (g v).
+    g := try draw from: g k: 4.
+    off := (g v).
+    hay := try randomHay g: g size: n off: off k: k.
+    t := try randomNeedle g: (hay g) hay: (hay items) off: off k: k guard: true.
+    g := (t g).
+    h := try mix h: h v: (find text: (cutNul text: (spell items: (hay items) symbols: symbols))
+      needle: (cutNul text: (spell items: (t items) symbols: symbols))).
+    c := c + 1.
+  ].
+  ret Ok { v: Section { name: "StringsRandom", digest: h, total: total } }.
+].
+
+randomText seed: i64 total: i32 -> Result[Section] [
+  symbols := try textSymbols of: "".
+  g := try generator seed: seed.
+  h := 0 as: i64.
+  c := 0.
+  [ c < total ] whileTrue: [
+    g := try draw from: g k: 401.
+    n := (g v).
+    g := try draw from: g k: 3.
+    k := 1 + (g v).
+    g := try draw from: g k: 4.
+    off := (g v).
+    hay := try randomHay g: g size: n off: off k: k.
+    t := try randomNeedle g: (hay g) hay: (hay items) off: off k: k guard: true.
+    g := (t g).
+    s := spell items: (hay items) symbols: symbols.
+    needle := spell items: (t items) symbols: symbols.
+    g := try draw from: g k: n + 4.
+    start := (g v) - 2.
+    h := try mix h: h v: (find text: s needle: needle).
+    h := try mix h: h v: (findFrom text: s needle: needle start: start).
+    h := try mix h: h v: (last text: s needle: needle).
+    h := try mix h: h v: (count text: s needle: needle).
+    c := c + 1.
+  ].
+  ret Ok { v: Section { name: "TextRandom", digest: h, total: total } }.
+].
+
+freeSections of: Text -> Result[List[Section]] [
+  given := seeds of: "".
+  out := List empty: Section.
+  s := try bytesExhaustive name: "BytesFF" x: 0 y: 255.
+  out := out push: s.
+  s := try bytesExhaustive name: "BytesAB" x: 97 y: 98.
+  out := out push: s.
+  s := try randomBytes seed: (given bytes) total: (randomCases of: "bytes").
+  out := out push: s.
+  s := try stringsExhaustive name: "StringsAB" x: "a" y: "b".
+  out := out push: s.
+  s := try stringsExhaustive name: "StringsNul" x: "a" y: "\0".
+  out := out push: s.
+  s := try randomStrings seed: (given strings) total: (randomCases of: "strings").
+  out := out push: s.
+  ret Ok { v: out }.
+].
+
+textSections of: Text -> Result[List[Section]] [
+  given := seeds of: "".
+  astral := try Fixtures::decode body: "\\u{1F642}".
+  out := List empty: Section.
+  s := try textExhaustive name: "TextAB" x: "a" y: "b".
+  out := out push: s.
+  s := try textExhaustive name: "TextNul" x: "\0" y: astral.
+  out := out push: s.
+  s := try randomText seed: (given text) total: (randomCases of: "text").
+  out := out push: s.
+  ret Ok { v: out }.
+].
+
+;; --- generated Oberon ------------------------------------------------------------------------
+
+hexDigits value: i32 -> Text [
+  digits := ("0123456789ABCDEF" characters).
+  out := "".
+  rest := value.
+  [ rest > 0 ] whileTrue: [
+    out := (digits at: (remainder a: rest by: 16)) append: out.
+    rest := rest / 16.
+  ].
+  ret (out isEmpty) ifTrue: [ "0" ] ifFalse: [ out ].
+].
+
+;; A cooked Oberon literal.
+literal text: Text -> Text [
+  out := "\"".
+  (text codePoints) forEach: [ :c |
+    ((c = 34) | (c = 92))
+      ifTrue: [ out := (out append: "\\") append: (octet value: c) ]
+      ifFalse: [
+        (c = 0)
+          ifTrue: [ out := out append: "\\0" ]
+          ifFalse: [
+            ((c >= 32) & (c < 127))
+              ifTrue: [ out := out append: (octet value: c) ]
+              ifFalse: [ out := ((out append: "\\u{") append: (hexDigits value: c)) append: "}" ].
+          ].
+      ].
+  ].
+  ret out append: "\"".
+].
+
+oberonInt value: i64 -> Text [
+  (value = (smallest of: "")) ifTrue: [ ret "(-9223372036854775807 - 1)" ].
+  ret Text from: value.
+].
+
+oberonBool value: bool -> Text [ ret Fixtures::boolean value: value. ].
+
+;; Statements in procedures of `size` statements each.
+procedures prefix: Text statements: List[Text] size: i32 -> List[Text] [
+  out := List empty: Text.
+  i := 0.
+  [ i < (statements count) ] whileTrue: [
+    body := List empty: Text.
+    k := i.
+    [ (k < (i + size)) & (k < (statements count)) ] whileTrue: [
+      body := body push: ("  " append: (statements at: k)).
+      k := k + 1.
+    ].
+    name := prefix append: (Text from: (out count)).
+    out := out push: ((((((("PROCEDURE " append: name) append: ";\nBEGIN\n") append: (body join: ";\n"))
+      append: "\nEND ") append: name) append: ";\n")).
+    i := i + size.
+  ].
+  ret out.
+].
+
+calls prefix: Text procedures: List[Text] -> List[Text] [
+  out := List empty: Text.
+  i := 0.
+  [ i < (procedures count) ] whileTrue: [
+    out := out push: (prefix append: (Text from: i)).
+    i := i + 1.
+  ].
+  ret out.
+].
+
+;; FindRange coordinate rows over fixed w (40 bytes) and p (16 bytes).
+struct Coord { ps: i64, pc: i64, qs: i64, qc: i64, ok: bool, index: i64, alias: bool }.
+
+edged middle: List[i32] -> List[i64] [
+  out := (List empty: i64) push: (smallest of: "").
+  middle forEach: [ :v | out := out push: (v as: i64) ].
+  ret out push: (largest of: "").
+].
+
+bytesOf from: i32 count: i32 shift: i32 -> Text [
+  out := "".
+  k := from.
+  [ k < count ] whileTrue: [
+    out := out append: (octet value: 97 + (remainder a: (k + shift) by: 3)).
+    k := k + 1.
+  ].
+  ret out.
+].
+
+window text: Text start: i64 count: i64 -> Result[Text] [
+  from := try start tryAs: i32.
+  n := try count tryAs: i32.
+  ret Ok { v: TextUtilities::slice text: text from: from to: from + n }.
+].
+
+coordRow w: Text size: i64 ps: i64 pc: i64 pattern: Text patternSize: i64 qs: i64 qc: i64 alias: bool
+    -> Result[Coord] [
+  ok := (valid size: size start: ps count: pc) & (valid size: patternSize start: qs count: qc).
+  index := (0 as: i64) - 77.
+  ok ifTrue: [
+    part := try window text: w start: ps count: pc.
+    sought := try window text: pattern start: qs count: qc.
+    r := find text: part needle: sought.
+    index := (r < 0) ifTrue: [ (0 as: i64) - 1 ] ifFalse: [ ps + (r as: i64) ].
+  ].
+  ret Ok { v: Coord { ps: ps, pc: pc, qs: qs, qc: qc, ok: ok, index: index, alias: alias } }.
+].
+
+struct Span { start: i64, count: i64 }.
+
+spans of: List[i32] -> List[Span] [
+  out := List empty: Span.
+  i := 0.
+  [ i < (of count) ] whileTrue: [
+    out := out push: Span { start: ((of at: i) as: i64), count: ((of at: i + 1) as: i64) }.
+    i := i + 2.
+  ].
+  ret out.
+].
+
+coordRows of: Text -> Result[List[Coord]] [
+  w := bytesOf from: 0 count: 40 shift: 0.
+  p := bytesOf from: 0 count: 16 shift: 1.
+  forty := 40 as: i64.
+  sixteen := 16 as: i64.
+  starts := edged middle: #( 0 - 1, 0, 1, 5, 38, 39, 40, 41 ).
+  counts := edged middle: #( 0 - 1, 0, 1, 2, 3, 35, 39, 40, 41 ).
+  pstarts := edged middle: #( 0 - 1, 0, 1, 14, 15, 16, 17 ).
+  pcounts := edged middle: #( 0 - 1, 0, 1, 2, 3, 15, 16, 17 ).
+  goodPatterns := spans of: #( 0, 0, 0, 2, 1, 3, 14, 2, 16, 0 ).
+  goodParts := spans of: #( 0, 40, 5, 10, 40, 0, 39, 1 ).
+  rows := List empty: Coord.
+  starts forEach: [ :a |
+    counts forEach: [ :b |
+      goodPatterns forEach: [ :q |
+        row := try coordRow w: w size: forty ps: a pc: b pattern: p patternSize: sixteen
+          qs: (q start) qc: (q count) alias: false.
+        rows := rows push: row.
+      ].
+    ].
+  ].
+  goodParts forEach: [ :part |
+    pstarts forEach: [ :a |
+      pcounts forEach: [ :b |
+        row := try coordRow w: w size: forty ps: (part start) pc: (part count) pattern: p
+          patternSize: sixteen qs: a qc: b alias: false.
+        rows := rows push: row.
+      ].
+    ].
+  ].
+  ;; The same windows with the pattern taken from w itself (aliasing).
+  goodParts forEach: [ :part |
+    (spans of: #( 0, 0, 2, 3, 37, 3, 40, 0, 41, 0, 39, 2 )) forEach: [ :q |
+      row := try coordRow w: w size: forty ps: (part start) pc: (part count) pattern: w
+        patternSize: forty qs: (q start) qc: (q count) alias: true.
+      rows := rows push: row.
+    ].
+  ].
+  ret Ok { v: rows }.
+].
+
+struct Hand { s: Text, t: Text }.
+
+hands bodies: List[Text] -> Result[List[Hand]] [
+  out := List empty: Hand.
+  i := 0.
+  [ i < (bodies count) ] whileTrue: [
+    s := try Fixtures::decode body: (bodies at: i).
+    t := try Fixtures::decode body: (bodies at: i + 1).
+    out := out push: Hand { s: s, t: t }.
+    i := i + 2.
+  ].
+  ret Ok { v: out }.
+].
+
+;; Composed, decomposed, astral and NUL rows, as Oberon literal bodies in pairs.
+stringHand of: Text -> Result[List[Hand]] [
+  ret hands bodies: #(
+    "caf\\u{E9}", "\\u{E9}", "caf\\u{E9}", "e", "cafe\\u{301}", "e",
+    "cafe\\u{301}", "\\u{301}", "cafe\\u{301}", "e\\u{301}", "cafe\\u{301}", "\\u{E9}",
+    "\\u{1F642}a\\u{1F642}a", "a", "\\u{1F642}a\\u{1F642}a", "\\u{1F642}a",
+    "\\u{1F642}a\\u{1F642}a", "a\\u{1F642}a", "aaaa", "aa", "", "", "", "a",
+    "a", "", "ab", "abc", "abababab", "abab", "x\\u{E9}x\\u{E9}", "x\\u{E9}x\\u{E9}" ).
+].
+
+textHand of: Text -> Result[List[Hand]] [
+  ret hands bodies: #(
+    "caf\\u{E9}", "e", "caf\\u{E9}", "\\u{E9}", "cafe\\u{301}", "e", "cafe\\u{301}", "\\u{301}",
+    "cafe\\u{301}", "e\\u{301}", "cafe\\u{301}", "\\u{E9}",
+    "e\\u{301}e\\u{301}e\\u{301}", "e\\u{301}e\\u{301}",
+    "\\u{1F642}a\\u{1F642}a", "a", "\\u{1F642}a\\u{1F642}a", "\\u{1F642}",
+    "\\u{1F642}\\u{1F642}\\u{1F642}", "\\u{1F642}\\u{1F642}",
+    "a\\0b\\0b", "\\0b", "a\\0b\\0b", "\\0", "\\0\\0\\0", "\\0\\0", "\\0", "",
+    "", "", "", "a", "a", "ab", "aaaa", "aa", "abababab", "abab",
+    "abaabaab", "abaab", "\\u{E9}\\u{E9}x\\u{E9}\\u{E9}", "\\u{E9}\\u{E9}" ).
+].
+
+struct Generated { text: Text, rows: i32 }.
+
+coordsModule of: Text -> Result[Generated] [
+  rows := try coordRows of: "".
+  statements := rows collect: [ :row |
+    call := (row alias) ifTrue: [ "Alias" ] ifFalse: [ "Try" ].
+    ((((((((((((call append: "(") append: (oberonInt value: (row ps))) append: ", ")
+      append: (oberonInt value: (row pc))) append: ", ") append: (oberonInt value: (row qs))) append: ", ")
+      append: (oberonInt value: (row qc))) append: ", ") append: (oberonBool value: (row ok))) append: ", ")
+      append: (Text from: (row index))) append: ")"
+  ].
+  procs := procedures prefix: "Part" statements: statements size: 40.
+  hand := try stringHand of: "".
+  lines := hand collect: [ :r |
+    ((((("a := " append: (literal text: (r s))) append: "; b := ") append: (literal text: (r t)))
+      append: "; ASSERT(S.Find(a, b) = ")
+      append: (Text from: (find text: (cutNul text: (r s)) needle: (cutNul text: (r t))))) append: ")"
+  ].
+  text := #(
+    "MODULE Coords;\n",
+    "(* Generated by tests/search/check.capt: FindRange coordinate table and\n",
+    "   Text.Strings rows. Expected values come from the Captain oracle. *)\n",
+    "IMPORT Bytes, S := Text.Strings;\n\n",
+    "VAR w: ARRAY 40 OF BYTE; p: ARRAY 16 OF BYTE; a, b: ARRAY 32 OF CHAR;\n\n",
+    "PROCEDURE Try(ps, pc, qs, qc: INTEGER; ok: BOOLEAN; expect: INTEGER);\n",
+    "VAR part, pattern: Bytes.Range; index: INTEGER;\n",
+    "BEGIN\n",
+    "  part.start := ps; part.count := pc; pattern.start := qs; pattern.count := qc;\n",
+    "  index := -77;\n",
+    "  ASSERT(Bytes.FindRange(w, part, p, pattern, index) = ok);\n",
+    "  ASSERT(index = expect)\n",
+    "END Try;\n\n",
+    "PROCEDURE Alias(ps, pc, qs, qc: INTEGER; ok: BOOLEAN; expect: INTEGER);\n",
+    "VAR part, pattern: Bytes.Range; index: INTEGER;\n",
+    "BEGIN\n",
+    "  part.start := ps; part.count := pc; pattern.start := qs; pattern.count := qc;\n",
+    "  index := -77;\n",
+    "  ASSERT(Bytes.FindRange(w, part, w, pattern, index) = ok);\n",
+    "  ASSERT(index = expect)\n",
+    "END Alias;\n\n",
+    (procs join: "\n"),
+    "\nPROCEDURE Run*;\nVAR k: INTEGER;\nBEGIN\n",
+    "  FOR k := 0 TO LEN(w) - 1 DO w[k] := 97 + k MOD 3 END;\n",
+    "  FOR k := 0 TO LEN(p) - 1 DO p[k] := 97 + (k + 1) MOD 3 END;\n  ",
+    ((calls prefix: "Part" procedures: procs) join: "; "),
+    "\nEND Run;\n\n",
+    "PROCEDURE Strings*;\nBEGIN\n  ",
+    (lines join: ";\n  "),
+    "\nEND Strings;\n\n",
+    "END Coords.\n" ) join: "".
+  ret Ok { v: Generated { text: text, rows: (rows count) + (hand count) } }.
+].
+
+expectModule name: Text sections: List[Section] seeds: Text -> Text [
+  lines := (List empty: Text) push: (("MODULE " append: name) append: ";").
+  lines := (lines push: "(* Generated by tests/search/check.capt from the Captain oracle. *)") push: "CONST".
+  sections forEach: [ :s |
+    lines := lines push: (((((((("  " append: (s name)) append: "* = ") append: (Text from: (s digest)))
+      append: "; ") append: (s name)) append: "Cases* = ") append: (Text from: (s total))) append: ";").
+  ].
+  lines := (lines push: seeds) push: (("END " append: name) append: ".").
+  ret (lines join: "\n") append: "\n".
+].
+
+freeExpect sections: List[Section] -> Text [
+  given := seeds of: "".
+  ret expectModule name: "Expect" sections: sections
+    seeds: (((("  BytesSeed* = " append: (Text from: (given bytes))) append: "; StringsSeed* = ")
+      append: (Text from: (given strings))) append: ";").
+].
+
+textExpect sections: List[Section] -> Text [
+  given := seeds of: "".
+  ret expectModule name: "TextExpect" sections: sections
+    seeds: (("  TextSeed* = " append: (Text from: (given text))) append: ";").
+].
+
+textHandModule of: Text -> Result[Generated] [
+  hand := try textHand of: "".
+  rows := hand collect: [ :r |
+    s := (r s).
+    t := (r t).
+    ((((((((((((("Row(" append: (literal text: s)) append: ", ") append: (literal text: t)) append: ", ")
+      append: (Text from: (find text: s needle: t))) append: ", ")
+      append: (Text from: (last text: s needle: t))) append: ", ")
+      append: (Text from: (count text: s needle: t))) append: ", ")
+      append: (Text from: (findFrom text: s needle: t start: 2))) append: ", ")
+      append: (Text from: (findFrom text: s needle: t start: (s size)))) append: ")"
+  ].
+  text := #(
+    "MODULE TextHand;\n",
+    "(* Generated by tests/search/check.capt: composed, decomposed, astral and\n",
+    "   NUL rows. Expected values come from the Captain oracle. *)\n",
+    "IMPORT Text;\n\n",
+    "PROCEDURE Row(s, t: STRING; find, last, n, from2, fromEnd: INTEGER);\n",
+    "BEGIN\n",
+    "  ASSERT(Text.Find(s, t) = find); ASSERT(Text.Contains(s, t) = (find >= 0));\n",
+    "  ASSERT(Text.LastIndex(s, t) = last); ASSERT(Text.Count(s, t) = n);\n",
+    "  ASSERT(Text.FindFrom(s, t, 2) = from2); ASSERT(Text.FindFrom(s, t, LEN(s)) = fromEnd)\n",
+    "END Row;\n\n",
+    "PROCEDURE Run*;\nBEGIN\n  ",
+    (rows join: ";\n  "),
+    "\nEND Run;\n\nEND TextHand.\n" ) join: "".
+  ret Ok { v: Generated { text: text, rows: (rows count) } }.
+].
+
+;; --- the work-count grid -------------------------------------------------------------------
+
+fibonacci length: i32 -> Octets [
+  word := (Octets fromU8: 97) append: (Octets fromU8: 98).
+  short := 1.
+  long := 2.
+  [ long < length ] whileTrue: [
+    word := word append: (word sliceFrom: 0 to: short).
+    next := short + long.
+    short := long.
+    long := next.
+  ].
+  ret word sliceFrom: 0 to: (least a: length b: (word count)).
+].
+
+element family: i32 i: i32 length: i32 needle: bool m: i32 fib: Octets -> i32 [
+  lastOne := i = (length - 1).
+  (family = 0) ifTrue: [ ret (needle & lastOne) ifTrue: [ 98 ] ifFalse: [ 97 ] ].
+  (family = 1) ifTrue: [ ret (needle & (i = 0)) ifTrue: [ 98 ] ifFalse: [ 97 ] ].
+  (family = 3) ifTrue: [
+    (needle & lastOne) ifTrue: [ ret 97 ].
+    ret ((remainder a: i by: 2) = 1) ifTrue: [ 98 ] ifFalse: [ 97 ].
+  ].
+  (family = 4) ifTrue: [ ret lastOne ifTrue: [ 98 ] ifFalse: [ 97 ] ].
+  (family = 5) ifTrue: [
+    v := ((remainder a: i by: 3) = 2) ifTrue: [ 98 ] ifFalse: [ 97 ].
+    ret (needle & lastOne) ifTrue: [ 195 - v ] ifFalse: [ v ].
+  ].
+  (family = 6) ifTrue: [
+    v := fib at: i.
+    ret (needle & lastOne) ifTrue: [ 195 - v ] ifFalse: [ v ].
+  ].
+  (family = 7) ifTrue: [ ret ((remainder a: i by: m) = (m - 1)) ifTrue: [ 98 ] ifFalse: [ 97 ] ].
+  ret 97.
+].
+
+;; A family's hay or needle, forwards and backwards, as text of bytes.
+struct Run { text: Text, backwards: Text }.
+
+familyRun family: i32 length: i32 needle: bool m: i32 -> Run [
+  fib := (family = 6) ifTrue: [ fibonacci length: length ] ifFalse: [ Octets fromU8: 97 ].
+  text := "".
+  backwards := "".
+  i := 0.
+  [ i < length ] whileTrue: [
+    text := text append: (octet value: (element family: family i: i length: length needle: needle m: m fib: fib)).
+    backwards := backwards append: (octet value:
+      (element family: family i: (length - 1) - i length: length needle: needle m: m fib: fib)).
+    i := i + 1.
+  ].
+  ret Run { text: text, backwards: backwards }.
+].
+
+struct Point { index: i32, op: i32, family: i32, n: i32, m: i32, expect: i32, searched: i32, bound: i32 }.
+
+grid of: Text -> Result[List[Point]] [
+  names := ops of: "".
+  points := List empty: Point.
+  f := 0.
+  [ f < ((families of: "") count) ] whileTrue: [
+    (gridN of: "") forEach: [ :n |
+      (gridM of: "") forEach: [ :m |
+        (m <= n) ifTrue: [
+          hay := familyRun family: f length: n needle: false m: m.
+          sought := familyRun family: f length: m needle: true m: m.
+          found := find text: (hay text) needle: (sought text).
+          lastAt := lastFind text: (hay text) backwards: (hay backwards) needle: (sought text)
+            needleBackwards: (sought backwards).
+          many := count text: (hay text) needle: (sought text).
+          half := n / 2.
+          tail := (((Octets fromUtf8: (hay text)) sliceFrom: half to: n) latin1).
+          fromHalf := fromTail tail: tail needle: (sought text) start: half.
+          op := 0.
+          [ op < (names count) ] whileTrue: [
+            name := names at: op.
+            searched := n.
+            expect := found.
+            (name = "Text.LastIndex") ifTrue: [ expect := lastAt ].
+            (name = "Text.Count") ifTrue: [ expect := many ].
+            ;; fields in a full pass
+            (name = "Text.Fields") ifTrue: [ expect := many + 1 ].
+            ;; LEN of the result, "#" per match
+            (name = "Text.Replace") ifTrue: [ expect := n - (many * (m - 1)) ].
+            (name = "Text.FindFrom") ifTrue: [
+              searched := n - half.
+              expect := fromHalf.
+            ].
+            b := try boundOf name: name m1: (m = 1).
+            points := points push: Point { index: (points count), op: op, family: f, n: n, m: m,
+              expect: expect, searched: searched, bound: (((b a) * searched) + ((b b) * m)) + (b c) }.
+            op := op + 1.
+          ].
+        ].
+      ].
+    ].
+    f := f + 1.
+  ].
+  ret Ok { v: points }.
+].
+
+;; The Grid module, and for each line that holds a point, the point.
+struct Located { line: i32, point: i32 }.
+struct GridModule { text: Text, where: List[Located] }.
+
+gridModule points: List[Point] -> Result[GridModule] [
+  names := ops of: "".
+  kinds := families of: "".
+  statements := points collect: [ :p |
+    #( "(* ", (Text from: (p index)), " ", (kinds at: (p family)), " ", (names at: (p op)),
+      " n=", (Text from: (p n)), " m=", (Text from: (p m)), " *) D.Run(", (Text from: (p op)), ", ",
+      (Text from: (p family)), ", ", (Text from: (p n)), ", ", (Text from: (p m)), ", ",
+      (Text from: (p expect)), "); ASSERT(Meter.Total() <= ", (Text from: (p bound)), ")" ) join: ""
+  ].
+  procs := procedures prefix: "Part" statements: statements size: 30.
+  text := (#( "MODULE Grid;", "(* Generated by tests/search/check.capt: the adversarial grid. *)",
+    "IMPORT D := Drive, Meter;" ) join: "\n") append: "\n\n".
+  text := text append: (procs join: "\n").
+  text := (text append: "\nPROCEDURE Run*;\nBEGIN\n  ") append: ((calls prefix: "Part" procedures: procs) join: "; ").
+  text := text append: "\nEND Run;\n\nEND Grid.\n".
+  where := List empty: Located.
+  number := 1.
+  (text splitOn: "\n") forEach: [ :line |
+    ("^\s*\(\* (\d+) "#regex find: line) ifSome: [ :m |
+      k := try Int parse: ((m groups) at: 1).
+      where := where push: Located { line: number, point: k }.
+    ] ifNone: [ ].
+    number := number + 1.
+  ].
+  ret Ok { v: GridModule { text: text, where: where } }.
+].
+
+padRight text: Text width: i32 -> Text [
+  out := text.
+  [ (out size) < width ] whileTrue: [ out := out append: " " ].
+  ret out.
+].
+
+padLeft text: Text width: i32 -> Text [
+  out := text.
+  [ (out size) < width ] whileTrue: [ out := " " append: out ].
+  ret out.
+].
+
+numbers of: List[i32] -> Text [
+  ret ("(" append: ((of collect: [ :v | Text from: v ]) join: ", ")) append: ")".
+].
+
+reportBounds of: Text -> Result[i32] [
+  report text: "Work-bound constants (total <= A*n + B*m + C; repeated entries whole-call):".
+  placeholders := List empty: Text.
+  #( "m >= 2", "m = 1" ) forEach: [ :label |
+    (bounds m1: (label = "m = 1")) forEach: [ :b |
+      status := ((b status) = "placeholder") ifTrue: [ "PLACEHOLDER" ] ifFalse: [ (b status) ].
+      ((b status) = "placeholder") ifTrue: [ placeholders := placeholders push: (b name) ].
+      report text: ((((((((((((("  " append: (padRight text: label width: 6)) append: " ")
+        append: (padRight text: (b name) width: 16)) append: " A=") append: (Text from: (b a)))
+        append: " B=") append: (Text from: (b b))) append: " C=") append: (Text from: (b c)))
+        append: "  ") append: status) append: "  ") append: (b source)).
+    ].
+  ].
+  (placeholders isEmpty) ifFalse: [
+    report text: ("  PLACEHOLDER constants in use for: " append: (((placeholders distinct) sorted) join: ", ")).
+  ].
+  ret Ok { v: 0 }.
+].
+
+gridLine points: List[Point] -> Text [
+  ret ((((((((("Grid: " append: (Text from: (points count))) append: " points, ")
+    append: (Text from: ((families of: "") count))) append: " families x ")
+    append: (Text from: ((ops of: "") count))) append: " entries, n in ")
+    append: (numbers of: (gridN of: ""))) append: ", m in ") append: (numbers of: (gridM of: ""))).
+].
+
+;; --- the oracle, as models and native both use it -------------------------------------------
+
+struct Oracle {
+  free: List[Section], text: List[Section], coords: Generated, hand: Generated
+}.
+
+oracle of: Text -> Result[Oracle] [
+  free := try freeSections of: "".
+  text := try textSections of: "".
+  coords := try coordsModule of: "".
+  hand := try textHandModule of: "".
+  given := seeds of: "".
+  report text: (((((("Seeds: bytes " append: (Text from: (given bytes))) append: ", strings ")
+    append: (Text from: (given strings))) append: ", text ") append: (Text from: (given text)))).
+  sections := free.
+  text forEach: [ :s | sections := sections push: s ].
+  sections forEach: [ :s |
+    report text: (((((("  oracle " append: (padRight text: (s name) width: 14)) append: " ")
+      append: (padLeft text: (Text from: (s total)) width: 7)) append: " cases digest ")
+      append: (Text from: (s digest)))).
+  ].
+  report text: ((((("  oracle " append: (Text from: (coords rows))) append: " FindRange coordinate and Strings rows, ")
+    append: (Text from: (hand rows))) append: " Text rows")).
+  ret Ok { v: Oracle { free: free, text: text, coords: coords, hand: hand } }.
+].
+
+;; --- the instrumented library -----------------------------------------------------------------
+
+;; Python's str.find from `start`, where a negative start counts from the end.
+findAt text: Text needle: Text start: i32 -> i32 [
+  from := start.
+  (from < 0) ifTrue: [ from := (text size) + from ].
+  (from < 0) ifTrue: [ from := 0 ].
+  (from > (text size)) ifTrue: [ ret 0 - 1 ].
+  ret fromTail tail: (TextUtilities::slice text: text from: from to: (text size)) needle: needle start: from.
+].
+
+;; Python's text[a:b], where a negative bound counts from the end.
+cut text: Text from: i32 to: i32 -> Text [
+  a := (from < 0) ifTrue: [ (text size) + from ] ifFalse: [ from ].
+  b := (to < 0) ifTrue: [ (text size) + to ] ifFalse: [ to ].
+  ret TextUtilities::slice text: text from: a to: b.
+].
+
+escaped name: Text -> Text [ ret name replace: "." with: "\\.". ].
+
+;; The library's sources, relative to the workspace, that define `module`.
+moduleFiles workspace: Suite::Workspace unit: Text -> Result[List[Text]] [
+  library := Suite::stdlibName workspace: workspace.
+  defines := try Regex parse: (("\\A(?s:\\s|\\(\\*.*?\\*\\))*MODULE\\s+" append: (escaped name: unit)) append: "\\s*;").
+  entries := try FileTree::entries root: (workspace root) prefix: (library append: "/src")
+    excludedRoot: (List empty: Text).
+  found := List empty: Text.
+  entries forEach: [ :e |
+    (((e kind) = #file) & ((e path) endsWith: ".ob")) ifTrue: [
+      text := try Suite::readText root: (workspace root) relative: (e path).
+      (defines occursIn: text) ifTrue: [ found := found push: (e path) ].
+    ].
+  ].
+  ret Ok { v: found }.
+].
+
+;; Import Meter into a source once.
+addImport workspace: Suite::Workspace path: Text done: List[Text] -> Result[List[Text]] [
+  (done includes: path) ifTrue: [ ret Ok { v: done } ].
+  text := try Suite::readText root: (workspace root) relative: path.
+  head := ("\A(?s:(?:\s|\(\*.*?\*\))*MODULE\s+[\w.]+\s*;)"#regex find: text)
+    ifSome: [ :m | (m end) ]
+    ifNone: [ ret Fail { err: (Suite::problem why: (path append: " has no MODULE heading")) } ].
+  rest := cut text: text from: head to: (text size).
+  rest := ("\A(?s:(?:\s|\(\*.*?\*\))*)IMPORT\b"#regex find: rest)
+    ifSome: [ :m | ((cut text: rest from: 0 to: (m end)) append: " Meter,") append: (cut text: rest from: (m end) to: (rest size)) ]
+    ifNone: [ "\nIMPORT Meter;" append: rest ].
+  try Suite::write workspace: workspace relative: path content: ((cut text: text from: 0 to: head) append: rest).
+  ret Ok { v: done push: path }.
+].
+
+leafOf path: Text -> Text [
+  parts := path splitOn: "/".
+  ret parts at: (parts count) - 1.
+].
+
+seamShape unit: Text -> Text [
+  (unit = "Bytes") ifTrue: [ ret "\\(\\w+: ARRAY OF BYTE; \\w+: INTEGER; \\w+: ARRAY OF BYTE; \\w+: INTEGER\\): BOOLEAN" ].
+  (unit = "Text") ifTrue: [ ret "\\(\\w+: STRING; \\w+: INTEGER; \\w+: STRING; \\w+: INTEGER\\): BOOLEAN" ].
+  ret "\\(\\w+: ARRAY OF CHAR; \\w+: INTEGER; \\w+: ARRAY OF CHAR; \\w+: INTEGER\\): BOOLEAN".
+].
+
+struct Edited { done: List[Text], note: Text }.
+
+;; Wrap the single comparison of the private seam body in Meter.<meter>.
+instrumentSeam workspace: Suite::Workspace unit: Text proc: Text meter: Text done: List[Text]
+    -> Result[Edited] [
+  heading := try Regex parse: (("PROCEDURE\\s+" append: proc) append: "\\b(\\s*\\*)?").
+  files := try moduleFiles workspace: workspace unit: unit.
+  hits := List empty: Text.
+  file := "".
+  marked := false.
+  after := 0.
+  files forEach: [ :path |
+    text := try Suite::readText root: (workspace root) relative: path.
+    (heading findAll: text) forEach: [ :m |
+      hits := hits push: path.
+      file := path.
+      marked := ((m present) at: 1).
+      after := (m end).
+    ].
+  ].
+  ((hits count) = 1) ifFalse: [
+    ret Fail { err: (Suite::problem why: (((((((("SEAM MISSING: expected exactly one PROCEDURE " append: proc)
+      append: " in MODULE ") append: unit) append: " (search/CONTRACT.md instrumentation seam), found ")
+      append: (Text from: (hits count))) append: ". ")
+      append: "The work counts cannot measure the shipped search without it."))) }.
+  ].
+  marked ifTrue: [
+    ret Fail { err: (Suite::problem why: ((("SEAM: " append: unit) append: ".") append: (proc append: " must be private"))) }.
+  ].
+  text := try Suite::readText root: (workspace root) relative: file.
+  end := findAt text: text needle: (("END " append: proc) append: ";") start: after.
+  close := findAt text: text needle: ")" start: after.
+  semicolon := findAt text: text needle: ";" start: (findAt text: text needle: ":" start: close).
+  spelled := ("\s+"#regex split: ((cut text: text from: after to: semicolon + 1) trimmed)) join: " ".
+  contract := try Regex parse: (("\\A(?:" append: (seamShape unit: unit)) append: ";)\\z").
+  (contract matches: spelled) ifFalse: [
+    ret Fail { err: (Suite::problem why: (((((("SEAM: " append: unit) append: ".") append: proc)
+      append: " heading '") append: spelled) append: "' differs from the contract shape")) }.
+  ].
+  body := cut text: text from: semicolon + 1 to: end.
+  expression := ("\A\s*(?:BEGIN\s+)?RETURN\s+([^;]+?)\s*\z"#regex find: body)
+    ifSome: [ :m | (m groups) at: 1 ]
+    ifNone: [ "" ].
+  (((expression isEmpty) not) & (("\b(VAR|CONST|PROCEDURE|BEGIN|RETURN)\b"#regex occursIn: expression) not)) ifFalse: [
+    ret Fail { err: (Suite::problem why: (((((("SEAM: " append: unit) append: ".") append: proc)
+      append: " body must be one RETURN of a single comparison, found: '") append: (body trimmed)) append: "'")) }.
+  ].
+  edited := (((cut text: text from: 0 to: semicolon + 1) append: "\nBEGIN RETURN Meter.") append: meter)
+    append: ((("(" append: expression) append: ")\n") append: (cut text: text from: end to: (text size))).
+  try Suite::write workspace: workspace relative: file content: edited.
+  done2 := try addImport workspace: workspace path: file done: done.
+  ret Ok { v: Edited { done: done2,
+    note: ((((leafOf path: file) append: ": ") append: unit) append: ".") append: proc } }.
+].
+
+instrumentAnchor workspace: Suite::Workspace unit: Text anchor: Text replacement: Text
+    done: List[Text] label: Text -> Result[Edited] [
+  files := try moduleFiles workspace: workspace unit: unit.
+  total := 0.
+  file := "".
+  files forEach: [ :path |
+    text := try Suite::readText root: (workspace root) relative: path.
+    c := text occurrencesOf: anchor.
+    (c = 1) ifTrue: [ file := path ].
+    total := total + c.
+  ].
+  (total = 1) ifFalse: [
+    ret Fail { err: (Suite::problem why: (((((((("ANCHOR: expected exactly one '" append: anchor)
+      append: "' in MODULE ") append: unit) append: " (") append: label) append: "), found ")
+      append: (Text from: total)))) }.
+  ].
+  text := try Suite::readText root: (workspace root) relative: file.
+  try Suite::write workspace: workspace relative: file content: (text replace: anchor with: replacement).
+  done2 := try addImport workspace: workspace path: file done: done.
+  ret Ok { v: Edited { done: done2, note: ((leafOf path: file) append: ": ") append: label } }.
+].
+
+;; Rewrite the workspace's copy of the library.
+instrument workspace: Suite::Workspace -> Result[List[Text]] [
+  library := Suite::stdlibName workspace: workspace.
+  try Suite::copy workspace: workspace root: (workspace stdlib) relative: "tests/search/counts/Meter.ob"
+    to: (library append: "/src/Meter.ob").
+  done := List empty: Text.
+  notes := List empty: Text.
+  #( "Bytes", "Text", "Text.Strings" ) forEach: [ :unit |
+    #( "Same", "Less" ) forEach: [ :proc |
+      e := try instrumentSeam workspace: workspace unit: unit proc: proc meter: proc done: done.
+      done := (e done).
+      notes := notes push: (e note).
+    ].
+  ].
+  e := try instrumentAnchor workspace: workspace unit: "Bytes" anchor: "WHILE (i < endPos) & (src[i] # value) DO"
+    replacement: "WHILE (i < endPos) & Meter.Scan(src[i] # value) DO" done: done label: "ScanByte single-byte path".
+  done := (e done).
+  notes := notes push: (e note).
+  e := try instrumentAnchor workspace: workspace unit: "Text.Strings" anchor: "WHILE (i < LEN(src)) & (src[i] # 0X) DO"
+    replacement: "WHILE (i < LEN(src)) & Meter.Extent(src[i] # 0X) DO" done: done label: "Length extent scan".
+  notes := notes push: (e note).
+  ret Ok { v: notes }.
+].
+
+;; --- native runs ----------------------------------------------------------------------------------
+
+struct Source { name: Text, text: Text }.
+
+;; A fresh workspace: the library and a test package whose src holds exactly
+;; the given suite files plus the generated modules.
+stage workspace: Suite::Workspace directory: Text files: List[Text] generated: List[Source]
+    -> Result[Suite::Workspace] [
+  w := try Suite::nest workspace: workspace relative: directory.
+  try Suite::addBoth workspace: w.
+  package := Suite::suiteName workspace: w.
+  try Suite::clearSources workspace: w package: package.
+  files forEach: [ :f |
+    try Suite::copy workspace: w root: (w suite) relative: f to: ((package append: "/src/") append: (leafOf path: f)).
+  ].
+  generated forEach: [ :g |
+    try Suite::write workspace: w relative: ((package append: "/src/") append: (g name)) content: (g text).
+  ].
+  ret Ok { v: w }.
+].
+
+sourcesOf workspace: Suite::Workspace -> Result[List[Source]] [
+  package := Suite::suiteName workspace: workspace.
+  entries := try FileTree::entries root: (workspace root) prefix: (package append: "/src") excludedRoot: (List empty: Text).
+  out := List empty: Source.
+  entries forEach: [ :e |
+    (((e kind) = #file) & ((e path) endsWith: ".ob")) ifTrue: [
+      text := try Suite::readText root: (workspace root) relative: (e path).
+      out := out push: Source { name: (leafOf path: (e path)), text: text }.
+    ].
+  ].
+  ret Ok { v: out }.
+].
+
+;; A runtime error in a client source, with the line it names.
+explain message: Text sources: List[Source] -> Text [
+  ret ("src/(\w+\.ob):(\d+):\d+: runtime error"#regex find: message)
+    ifSome: [ :m |
+      name := (m groups) at: 1.
+      line := (Int parse: ((m groups) at: 2)) ifOk: [ :n | n ] ifFail: [ :e | 0 ].
+      (sources detect: [ :s | (s name) = name ])
+        ifSome: [ :s |
+          lines := (s text) splitOn: "\n".
+          ((line >= 1) & (line <= (lines count)))
+            ifTrue: [ (((((message trimmed) append: "\n  at ") append: name) append: ":") append: (Text from: line))
+              append: (": " append: ((lines at: line - 1) trimmed)) ]
+            ifFalse: [ (message trimmed) ] ]
+        ifNone: [ (message trimmed) ] ]
+    ifNone: [ (message trimmed) ].
+].
+
+flagsText flags: List[Text] -> Text [
+  ret (flags isEmpty) ifTrue: [ "(unoptimized)" ] ifFalse: [ flags join: " " ].
+].
+
+;; Build and run one client; a failure names the source line it stopped at.
+buildRun workspace: Suite::Workspace out: Text flags: List[Text] clean: bool running: Duration
+    sources: List[Source] -> Result[ProcessObservation] [
+  ran := clean
+    ifTrue: [ Suite::buildAndRunClean workspace: workspace flags: flags out: out building: 15min running: running ]
+    ifFalse: [ Suite::buildAndRun workspace: workspace flags: flags out: out building: 15min running: running ].
+  ran ifOk: [ :o |
+    report text: ((out append: " ") append: (flagsText flags: flags)).
+    ret Ok { v: o } ]
+    ifFail: [ :e | ret Fail { err: (Suite::problem why: (explain message: (e message) sources: sources)) } ].
+  ret ran.
+].
+
+differential workspace: Suite::Workspace oracle: Oracle -> Result[i32] [
+  free := try stage workspace: workspace directory: "free" files: #( "src/Naive.ob", "src/Main.ob" )
+    generated: (((List empty: Source)
+      push: Source { name: "Expect.ob", text: (freeExpect sections: (oracle free)) })
+      push: Source { name: "Coords.ob", text: ((oracle coords) text) }).
+  graph := try Suite::bindImports workspace: free
+    requiring: #( "Main", "Naive", "Expect", "Coords", "Bytes", "Text.Strings" ).
+  names := Suite::resolvedNames graph: graph.
+  managed := #( "Bytes.Managed", "IO.Files", "Host.Files" ) select: [ :n | names includes: n ].
+  try Suite::require that: (managed isEmpty)
+    else: ("the heap-free client reaches managed modules " append: (managed join: ", ")).
+  report text: (("Heap-free client binds " append: (Text from: (names count))) append: " modules").
+  sources := try sourcesOf workspace: free.
+  (workspace compiler) ifSome: [ :c |
+    #( "", "-O" ) forEach: [ :o |
+      flags := (o isEmpty) ifTrue: [ #( "--heap", "none" ) ] ifFalse: [ #( "--heap", "none", o ) ].
+      try buildRun workspace: free out: "search-free" flags: flags clean: false running: 10min sources: sources.
+    ].
+    report text: "Heap-free Bytes and Text.Strings differential passed (--heap none, default and -O)".
+  ] ifNone: [ ].
+
+  listed := try FileTree::entries root: (workspace suite) prefix: "text" excludedRoot: (List empty: Text).
+  files := #( "src/Naive.ob" ).
+  ((listed select: [ :e | ((e kind) = #file) & ("^text/[^/]*\.ob$"#regex matches: (e path)) ])
+    collect: [ :e | (e path) ]) forEach: [ :p | files := files push: p ].
+  text := try stage workspace: workspace directory: "text" files: files
+    generated: (((List empty: Source)
+      push: Source { name: "TextExpect.ob", text: (textExpect sections: (oracle text)) })
+      push: Source { name: "TextHand.ob", text: ((oracle hand) text) }).
+  try Suite::bindImports workspace: text requiring: #( "Main", "Naive", "NaiveText", "TextExpect", "TextHand", "Text" ).
+  sources := try sourcesOf workspace: text.
+  (workspace compiler) ifSome: [ :c |
+    #( "", "-O" ) forEach: [ :o |
+      flags := (o isEmpty) ifTrue: [ List empty: Text ] ifFalse: [ #( o ) ].
+      try buildRun workspace: text out: "search-text" flags: flags clean: true running: 10min sources: sources.
+    ].
+    report text: "Managed Text differential and Count/Cut/Replace/Fields regressions passed (default and -O, no live records at exit)".
+  ] ifNone: [ ].
+  ret Ok { v: 0 }.
+].
+
+counts workspace: Suite::Workspace points: List[Point] -> Result[i32] [
+  try reportBounds of: "".
+  unit := try gridModule points: points.
+  w := try stage workspace: workspace directory: "counts" files: #( "counts/Drive.ob", "counts/Main.ob" )
+    generated: ((List empty: Source) push: Source { name: "Grid.ob", text: (unit text) }).
+  notes := try instrument workspace: w.
+  notes forEach: [ :n | report text: ("  instrumented " append: n) ].
+  try Suite::bindImports workspace: w requiring: #( "Main", "Drive", "Grid", "Meter", "Bytes", "Text", "Text.Strings" ).
+  report text: (gridLine points: points).
+  (workspace compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: 0 } ].
+  sources := try sourcesOf workspace: w.
+  ran := buildRun workspace: w out: "search-counts" flags: #( "-O" ) clean: false running: 30min sources: sources.
+  ran ifFail: [ :e |
+    ret Fail { err: (Suite::problem why: (overBound message: (e message) points: points where: (unit where))) }.
+  ].
+  report text: (("All " append: (Text from: (points count))) append: " grid points within the bound").
+  ret Ok { v: 0 }.
+].
+
+;; A failure at a Grid line names the grid point.
+overBound message: Text points: List[Point] where: List[Located] -> Text [
+  ret ("Grid\.ob:(\d+):"#regex find: message)
+    ifSome: [ :m |
+      line := (Int parse: ((m groups) at: 1)) ifOk: [ :n | n ] ifFail: [ :e | 0 ].
+      (where detect: [ :l | (l line) = line ])
+        ifSome: [ :l |
+          p := points at: (l point).
+          #( "", message, "\nWORK BOUND EXCEEDED or wrong answer at grid point ", (Text from: (p index)), ": ",
+            ((ops of: "") at: (p op)), " ", ((families of: "") at: (p family)), " n=", (Text from: (p n)),
+            " m=", (Text from: (p m)), " (searched ", (Text from: (p searched)), "), bound ",
+            (Text from: (p bound)) ) join: "" ]
+        ifNone: [ message ] ]
+    ifNone: [ message ].
+].
+
+inside workspace: Suite::Workspace oracle: Oracle points: List[Point] -> Result[Text] [
+  try differential workspace: workspace oracle: oracle.
+  try counts workspace: workspace points: points.
+  (workspace compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: "passed, without a compiler" } ].
+  report text: "Native search assertions passed".
+  ret Ok { v: "passed" }.
+].
+
+;; --- entries ----------------------------------------------------------------------------------------
+
+export models stdlib: Path -> Result[Text] [
+  rules := try selfCheck of: "".
+  report text: rules.
+  try oracle of: "".
+  try reportBounds of: "".
+  points := try grid of: "".
+  report text: (gridLine points: points).
+  ret Ok { v: "passed" }.
+].
+
+export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
+  rules := try selfCheck of: "".
+  report text: rules.
+  found := try oracle of: "".
+  points := try grid of: "".
+  w := try Suite::open stdlib: stdlib suite: "search" scratch: scratch gritpack: gritpack compiler: compiler.
+  ret Suite::close workspace: w outcome: (inside workspace: w oracle: found points: points).
+].

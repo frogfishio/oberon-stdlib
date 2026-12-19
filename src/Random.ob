@@ -1,0 +1,90 @@
+MODULE Random;
+
+(* Deterministic simulation and testing only. Never use for secrets.
+   xoshiro128++ 1.0 by David Blackman and Sebastiano Vigna (2019).
+   https://prng.di.unimi.it/xoshiro128plusplus.c *)
+CONST
+  Version* = 1;
+  Max = 9223372036854775807;
+
+TYPE State* = RECORD a, b, c, d: INTEGER END;
+
+PROCEDURE Low(x: INTEGER): INTEGER;
+BEGIN RETURN ORD(BITS(x) * {0..31}) END Low;
+
+PROCEDURE Rotate(x, k: INTEGER): INTEGER;
+BEGIN RETURN Low(LSL(x, k)) + ASR(x, 32 - k) END Rotate;
+
+PROCEDURE Step(VAR s: State);
+VAR t: INTEGER;
+BEGIN
+  t := Low(LSL(s.b, 9));
+  s.c := ORD(BITS(s.c) / BITS(s.a));
+  s.d := ORD(BITS(s.d) / BITS(s.b));
+  s.b := ORD(BITS(s.b) / BITS(s.c));
+  s.a := ORD(BITS(s.a) / BITS(s.d));
+  s.c := ORD(BITS(s.c) / BITS(t));
+  s.d := Rotate(s.d, 11)
+END Step;
+
+PROCEDURE Seed*(VAR s: State; seed: INTEGER);
+VAR i: INTEGER;
+BEGIN
+  s.a := Low(seed); s.b := Low(ASR(seed, 32));
+  s.c := 2654435769; s.d := 3144134277;
+  FOR i := 1 TO 16 DO Step(s) END
+END Seed;
+
+PROCEDURE Word(VAR s: State): INTEGER;
+VAR x: INTEGER;
+BEGIN
+  x := Low(Rotate(Low(s.a + s.d), 7) + s.a);
+  Step(s);
+  RETURN x
+END Word;
+
+PROCEDURE Next*(VAR s: State): INTEGER;
+VAR hi, lo: INTEGER;
+BEGIN
+  (* The all-zero state is unreachable from any seed. *)
+  IF (s.a = 0) & (s.b = 0) & (s.c = 0) & (s.d = 0) THEN Seed(s, 0) END;
+  hi := Word(s); lo := Word(s);
+  RETURN LSL(hi, 31) + ASR(lo, 1)
+END Next;
+
+PROCEDURE Draw(VAR s: State; bound: INTEGER): INTEGER;
+VAR skip, x: INTEGER;
+BEGIN
+  (* 2^63 MOD bound, without forming 2^63. *)
+  skip := ((Max MOD bound) + 1) MOD bound;
+  REPEAT x := Next(s) UNTIL x >= skip;
+  RETURN x MOD bound
+END Draw;
+
+PROCEDURE Below*(VAR s: State; bound: INTEGER; VAR value: INTEGER): BOOLEAN;
+BEGIN
+  IF bound > 0 THEN value := Draw(s, bound) END;
+  RETURN bound > 0
+END Below;
+
+PROCEDURE Shuffle*(VAR s: State; VAR items: ARRAY OF INTEGER);
+VAR i, j, tmp: INTEGER;
+BEGIN
+  i := LEN(items);
+  WHILE i > 1 DO
+    j := Draw(s, i); i := i - 1;
+    tmp := items[i]; items[i] := items[j]; items[j] := tmp
+  END
+END Shuffle;
+
+PROCEDURE ShuffleBytes*(VAR s: State; VAR items: ARRAY OF BYTE);
+VAR i, j: INTEGER; tmp: BYTE;
+BEGIN
+  i := LEN(items);
+  WHILE i > 1 DO
+    j := Draw(s, i); i := i - 1;
+    tmp := items[i]; items[i] := items[j]; items[j] := tmp
+  END
+END ShuffleBytes;
+
+END Random.

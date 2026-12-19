@@ -1,0 +1,79 @@
+MODULE IO.Directories;
+IMPORT IO, H := Host.Directories, Text;
+
+PROCEDURE Descend(p: Owner): INTEGER;
+VAR f: Frame; why: INTEGER;
+BEGIN
+  NEW(f);
+  IF f = NIL THEN why := NoMemory ELSE why := H.OpenChild(f.handle, p.top.handle) END;
+  IF why = None THEN
+    f.parent := p.top; f.savedLength := LEN(p.prefix); f.savedBytes := p.bytes;
+    p.top := f; INC(p.depth);
+    IF p.prefix # "" THEN p.prefix := p.prefix + STR(H.Separator()); INC(p.bytes) END;
+    p.prefix := p.prefix + p.pending; p.bytes := p.bytes + Text.UTF8Length(p.pending)
+  ELSE FREE(f)
+  END;
+  p.pending := "";
+  RETURN why
+END Descend;
+
+PROCEDURE Ascend(p: Owner): INTEGER;
+VAR prefix: STRING;
+BEGIN
+  ASSERT(Text.Substr(p.prefix, 0, p.top.savedLength, prefix));
+  p.prefix := prefix; p.bytes := p.top.savedBytes; DEC(p.depth);
+  RETURN Release(p)
+END Ascend;
+
+PROCEDURE Candidate(p: Owner; name: STRING; VAR entry: Entry): INTEGER;
+VAR i, room, kind, why: INTEGER; relative: STRING;
+BEGIN
+  why := None; room := p.limits.maxPathBytes - p.bytes;
+  IF name = "" THEN why := HostError END;
+  FOR i := 0 TO LEN(name) - 1 DO
+    IF H.IsSeparator(name[i]) OR (name[i] = 0X) THEN why := HostError END
+  END;
+  IF why = None THEN
+    IF p.prefix # "" THEN DEC(room) END;
+    IF Text.UTF8Length(name) > room THEN why := PathLimit
+    ELSE
+      why := H.Kind(p.top.handle, kind);
+      IF (why = None) & ((kind < Regular) OR (kind > Other)) THEN why := HostError END
+    END
+  END;
+  IF why = None THEN
+    IF p.prefix = "" THEN relative := name
+    ELSE relative := p.prefix + STR(H.Separator()) + name
+    END;
+    entry.name := name; entry.relative := relative; entry.kind := kind; entry.depth := p.depth;
+    IF p.bounded THEN DEC(p.remaining) END;
+    IF (kind = Directory) & (p.depth < p.limits.maxDepth) THEN p.pending := name END
+  END;
+  RETURN why
+END Candidate;
+
+PROCEDURE Next*(VAR c: Cursor; VAR entry: Entry): BOOLEAN;
+VAR p: Owner; ready, ended: BOOLEAN; name: STRING; why: INTEGER;
+BEGIN
+  p := Find(c); ready := FALSE;
+  IF p = NIL THEN c.id := 0; c.status := IO.Closed; c.reason := Inactive
+  ELSE
+    p.busy := FALSE;
+    IF (p.terminal = IO.Ok) & (p.pending # "") THEN p.cause := Descend(p) END;
+    WHILE ~ready & (p.terminal = IO.Ok) & (p.cause = None) DO
+      why := H.Next(p.top.handle, name, ended);
+      IF (why # None) & (why # UnrepresentableName) THEN p.cause := why
+      ELSIF ended THEN
+        IF p.depth = 1 THEN p.terminal := IO.End ELSE p.cause := Ascend(p) END
+      ELSIF (why # None) OR ((name # ".") & (name # "..")) THEN
+        IF p.bounded & (p.remaining = 0) THEN p.cause := EntryLimit
+        ELSIF why # None THEN p.cause := why
+        ELSE p.cause := Candidate(p, name, entry); ready := p.cause = None
+        END
+      END
+    END;
+    IF p.cause # None THEN p.terminal := IO.Failed END
+  END;
+  RETURN ready
+END Next;
+END IO.Directories.

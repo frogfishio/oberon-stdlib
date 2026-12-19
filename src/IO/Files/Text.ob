@@ -1,0 +1,23 @@
+MODULE IO.Files;
+IMPORT IO, Text, U := Text.UTF8;
+
+(* Decode only a complete, successfully closed snapshot. Text.Decode
+   preserves the caller's value on invalid or incomplete UTF-8. *)
+PROCEDURE ReadText*(path: STRING; maxBytes: INTEGER; VAR value: STRING;
+                    VAR report: Report): INTEGER;
+VAR data: BYTES; status: INTEGER;
+BEGIN
+  status := ReadAll(path, maxBytes, data, report);
+  IF status = IO.Ok THEN
+    IF Text.Decode(data, value, report.errorAt) # U.Ok THEN
+      report.stage := Decode; report.reason := InvalidUTF8; status := IO.Failed
+    END
+  END;
+  RETURN status
+END ReadText;
+
+PROCEDURE WriteText*(path, value: STRING; VAR report: Report): INTEGER;
+BEGIN
+  RETURN Replace(path, Text.Encode(value), report)
+END WriteText;
+END IO.Files.

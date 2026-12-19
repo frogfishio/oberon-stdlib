@@ -1,0 +1,145 @@
+MODULE Main;
+(* Managed UINT64 forms: Text.ParseUInt, ParseUIntBase, FromUInt and
+   FromUIntBase. The R sequence digests come from ../parse/oracle.py through
+   Digests; every named Read row is replayed by check.py through the oracle.
+   SYSTEM is imported only for VAL between INTEGER and UINT64 (§9.2.5). *)
+IMPORT Text, P := Text.Parse, U := Text.Unsigned, D := Digests, SYSTEM;
+
+CONST Min = -9223372036854775807 - 1; Max = 9223372036854775807;
+      P1 = 2147483647; P2 = 1000000007; Sentinel = 77;
+
+VAR h1, h2, count: INTEGER; zeros: STRING;
+
+PROCEDURE W(i: INTEGER): UINT64;
+BEGIN RETURN SYSTEM.VAL(UINT64, i)
+END W;
+
+PROCEDURE Read(s: STRING; base, expected, position: INTEGER; wanted: UINT64);
+VAR value: UINT64; at, status: INTEGER;
+BEGIN
+  value := W(Sentinel); at := 88;
+  status := Text.ParseUIntBase(s, base, value, at);
+  ASSERT(status = expected); ASSERT(at = position);
+  IF status = P.Ok THEN ASSERT(value = wanted) ELSE ASSERT(value = W(Sentinel)) END;
+  IF base = 10 THEN
+    value := W(Sentinel); at := 88;
+    status := Text.ParseUInt(s, value, at);
+    ASSERT((status = expected) & (at = position));
+    IF status = P.Ok THEN ASSERT(value = wanted) ELSE ASSERT(value = W(Sentinel)) END
+  END
+END Read;
+
+(* The heap-free spelling from Text.Unsigned, as a STRING, for comparison. *)
+PROCEDURE Bounded(value: UINT64; base: INTEGER): STRING;
+VAR b: ARRAY U.MaxBytes OF BYTE; c: ARRAY U.MaxBytes + 1 OF CHAR; n, i: INTEGER;
+BEGIN
+  n := U.FormatBytes(b, value, base); ASSERT(n > 0);
+  FOR i := 0 TO n - 1 DO c[i] := CHR(b[i]) END;
+  c[n] := 0X;
+  RETURN STR(c)
+END Bounded;
+
+PROCEDURE Visit(value: UINT64; base: INTEGER);
+VAR s: STRING; i: INTEGER;
+BEGIN
+  s := Text.FromUIntBase(value, base);
+  FOR i := 0 TO LEN(s) - 1 DO
+    h1 := (h1 * 257 + ORD(s[i]) + 1) MOD P1;
+    h2 := (h2 * 263 + ORD(s[i]) + 1) MOD P2
+  END;
+  h1 := (h1 * 257 + 11) MOD P1; h2 := (h2 * 263 + 11) MOD P2;
+  INC(count);
+  ASSERT(s = Bounded(value, base));
+  Read(s, base, P.Ok, -1, value);
+  Read(Text.UpperASCII(s), base, P.Ok, -1, value);
+  Read(zeros + s, base, P.Ok, -1, value);
+  Read("+" + s, base, P.InvalidDigit, 0, W(0));
+  Read("-" + s, base, P.InvalidDigit, 0, W(0));
+  IF base = 10 THEN ASSERT(s = Text.FromUInt(value)) END
+END Visit;
+
+(* The oracle's unsigned_sequence order: 0, 1, MAX, MAX+1, MAX+2, UMAX-1,
+   UMAX, then p-1, p, p+1 for every power p of base that fits. *)
+PROCEDURE Sweep(base: INTEGER);
+VAR p, b, one: UINT64; c, e1, e2: INTEGER;
+BEGIN
+  h1 := 0; h2 := 0; count := 0;
+  b := W(base); one := W(1);
+  Visit(W(0), base); Visit(one, base); Visit(W(Max), base); Visit(W(Min), base);
+  Visit(W(Min + 1), base); Visit(W(-2), base); Visit(W(-1), base);
+  p := one;
+  WHILE SYSTEM.MULHI64(p, b) = W(0) DO
+    p := SYSTEM.MUL64(p, b);
+    Visit(SYSTEM.SUB64(p, one), base); Visit(p, base); Visit(SYSTEM.ADD64(p, one), base)
+  END;
+  D.Expect(base, c, e1, e2);
+  ASSERT(count = c); ASSERT(h1 = e1); ASSERT(h2 = e2)
+END Sweep;
+
+PROCEDURE main(): INTEGER;
+VAR base, i: INTEGER; long: STRING;
+BEGIN
+  zeros := "0";
+  FOR i := 1 TO 6 DO zeros := zeros + zeros END;
+  FOR base := 2 TO 36 DO Sweep(base) END;
+
+  (* M · named cases (the U table as STRING). check.py replays each row. *)
+  Read("", 10, P.MissingDigits, 0, W(0));
+  Read("0", 10, P.Ok, -1, W(0));
+  Read("00", 10, P.Ok, -1, W(0));
+  Read("18446744073709551615", 10, P.Ok, -1, W(-1));
+  Read("18446744073709551616", 10, P.Overflow, 19, W(0));
+  Read("+1", 10, P.InvalidDigit, 0, W(0));
+  Read("-0", 10, P.InvalidDigit, 0, W(0));
+  Read("00+1", 10, P.InvalidDigit, 2, W(0));
+  Read("FFFFffffFFFFffff", 16, P.Ok, -1, W(-1));
+  Read("10000000000000000", 16, P.Overflow, 16, W(0));
+  Read("10000000000000000000000000000000000000000000000000000000000000000", 2, P.Overflow, 64, W(0));
+  Read("1111111111111111111111111111111111111111111111111111111111111111", 2, P.Ok, -1, W(-1));
+  Read("1111111111111111111111111111111111111111111111111111111111111111111111", 2, P.Overflow, 64, W(0));
+  Read("3W5E11264SGSF", 36, P.Ok, -1, W(-1));
+  Read("3w5e11264sgsg", 36, P.Overflow, 12, W(0));
+  Read("9223372036854775808", 10, P.Ok, -1, W(Min));
+  Read("0x10", 16, P.InvalidDigit, 1, W(0));
+  Read("12 ", 10, P.InvalidDigit, 2, W(0));
+  Read("z", 35, P.InvalidDigit, 0, W(0));
+  Read("18446744073709551616x", 10, P.Overflow, 19, W(0));
+  Read("002", 2, P.InvalidDigit, 2, W(0));
+  Read("10", 1, P.InvalidBase, -1, W(0));
+  Read("10", 0, P.InvalidBase, -1, W(0));
+  Read("10", -1, P.InvalidBase, -1, W(0));
+  Read("", 37, P.InvalidBase, -1, W(0));
+  Read("10", -9223372036854775807 - 1, P.InvalidBase, -1, W(0));
+  Read("10", 9223372036854775807, P.InvalidBase, -1, W(0));
+
+  (* Positions count scalars. NUL and non-ASCII are invalid at their index. *)
+  Read("12🙂", 16, P.InvalidDigit, 2, W(0));
+  Read("１", 10, P.InvalidDigit, 0, W(0));
+  Read("1\0", 16, P.InvalidDigit, 1, W(0));
+  Read("ff\0ff", 16, P.InvalidDigit, 2, W(0));
+  Read("é", 36, P.InvalidDigit, 0, W(0));
+  Read("1é", 10, P.InvalidDigit, 1, W(0));
+
+  (* A run of 8,192 zeros: no overflow, no allocation, positions kept. *)
+  long := "0";
+  FOR i := 1 TO 13 DO long := long + long END;
+  Read(long, 10, P.Ok, -1, W(0));
+  Read(long + "ffffffffffffffff", 16, P.Ok, -1, W(-1));
+  Read(long + "10000000000000000", 16, P.Overflow, 8208, W(0));
+  Read(long + "1111111111111111111111111111111111111111111111111111111111111111", 2, P.Ok, -1, W(-1));
+  Read(long + "11111111111111111111111111111111111111111111111111111111111111111", 2, P.Overflow, 8256, W(0));
+  Read(long + "!", 36, P.InvalidDigit, 8192, W(0));
+  Read("+" + long + "1", 10, P.InvalidDigit, 0, W(0));
+  Read(long + "🙂", 2, P.InvalidDigit, 8192, W(0));
+
+  ASSERT(Text.FromUIntBase(W(-1), 2) = "1111111111111111111111111111111111111111111111111111111111111111");
+  ASSERT(Text.FromUIntBase(W(-1), 36) = "3w5e11264sgsf");
+  ASSERT(Text.FromUIntBase(W(-1), 16) = "ffffffffffffffff");
+  ASSERT(Text.FromUInt(W(-1)) = "18446744073709551615");
+  ASSERT(Text.FromUInt(W(Min)) = "9223372036854775808");
+  ASSERT(Text.FromUInt(W(0)) = "0");
+  ASSERT(Text.FromUIntBase(W(255), 16) = "ff");
+  ASSERT(Text.FromUIntBase(W(0), 7) = "0");
+  RETURN 0
+END main;
+END Main.

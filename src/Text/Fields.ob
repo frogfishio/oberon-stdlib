@@ -1,0 +1,39 @@
+MODULE Text;
+
+(* An empty separator marks an inactive scanner. A cursor at LEN(source)
+   with a live separator still owes the caller a final empty field. *)
+TYPE Scanner* = RECORD
+  source, separator: STRING;
+  cursor: INTEGER
+END;
+
+PROCEDURE Reset*(VAR scan: Scanner);
+BEGIN
+  scan.source := ""; scan.separator := ""; scan.cursor := 0
+END Reset;
+
+PROCEDURE Fields*(s, separator: STRING; VAR scan: Scanner): BOOLEAN;
+BEGIN
+  IF LEN(separator) > 0 THEN
+    scan.source := s; scan.separator := separator; scan.cursor := 0
+  END;
+  RETURN LEN(separator) > 0
+END Fields;
+
+PROCEDURE NextField*(VAR scan: Scanner; VAR item: STRING): BOOLEAN;
+VAR active: BOOLEAN; stop: INTEGER;
+BEGIN
+  active := LEN(scan.separator) > 0;
+  IF active THEN
+    stop := FindFrom(scan.source, scan.separator, scan.cursor);
+    IF stop < 0 THEN
+      item := Extract(scan.source, scan.cursor, LEN(scan.source) - scan.cursor, KeepCase);
+      Reset(scan)
+    ELSE
+      item := Extract(scan.source, scan.cursor, stop - scan.cursor, KeepCase);
+      scan.cursor := stop + LEN(scan.separator)
+    END
+  END;
+  RETURN active
+END NextField;
+END Text.

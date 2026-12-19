@@ -1,0 +1,157 @@
+;; A dependency-free consumer of a compiler-provided module, and negative
+;; controls for compiler-provided imports, as tests/provided-modules/check.py.
+;;
+;; The controls hold the suite's own provider rules to synthetic graphs:
+;; check.py tests tests/provided.py's validate and require_provider; this
+;; suite tests their counterparts, Oberon::Suite's validate and
+;; requireProvider, the same way. They need no compiler.
+;;
+;; Each client is one package, `app`, with no stdlib, in a directory of its
+;; own: an explicit import of Host.Process builds, resolves from the compiler
+;; and exits 42; using it without the import, importing a module nobody
+;; provides, and using it under --heap none are refused with their
+;; diagnostics, and leave no program.
+;;
+;;   models stdlib: P     the provider controls; reads only
+;;   native stdlib: P scratch: S gritpack: G [compiler: C]
+;;                        the controls and, given C, the four clients
+module Oberon::ProvidedModulesCheck.
+
+use Oberon::Suite.
+use Std::Json.
+
+;; --- controls ------------------------------------------------------------------------------
+
+;; Synthetic graphs are written as the JSON a capture is (with check.py's
+;; `limitations=[]`) and read by Oberon::Suite's readCapture, the same path a
+;; real capture takes before validate.
+graph complete: bool modules: List[Text] imports: List[Text] -> Result[Suite::Graph] [
+  text := ((((("{\"complete\": " append: (complete ifTrue: [ "true" ] ifFalse: [ "false" ]))
+    append: ", \"limitations\": [], \"modules\": [") append: (modules join: ", ")) append: "], \"imports\": [")
+    append: (imports join: ", ")) append: "]}".
+  ret Suite::readCapture text: text.
+].
+
+member key: Text name: Text -> Text [
+  ret (("{\"module\": \"" append: key) append: "\", \"name\": \"") append: (name append: "\"}").
+].
+
+;; importer main, request req, as written, with this outcome and target.
+edge written: Text outcome: Text target: Text -> Text [
+  head := ("{\"importer\": \"main\", \"request\": \"req\", \"written\": \"" append: written)
+    append: (("\", \"outcome\": \"" append: outcome) append: "\"").
+  (target isEmpty) ifTrue: [ ret head append: "}" ].
+  ret ((head append: ", \"target\": \"") append: target) append: "\"}".
+].
+
+accepts graph: Suite::Graph case: Text -> Result[i32] [
+  (Suite::validate graph: graph provided: (Suite::provides compiler: None))
+    ifOk: [ :g | ret Ok { v: 0 } ]
+    ifFail: [ :e | ret Fail { err: (Suite::problem why: ((case append: ": ") append: (e message))) } ].
+].
+
+rejects graph: Suite::Graph case: Text -> Result[i32] [
+  (Suite::validate graph: graph provided: (Suite::provides compiler: None))
+    ifOk: [ :g | ret Fail { err: (Suite::problem why: ("validate accepted " append: case)) } ]
+    ifFail: [ :e | ret Ok { v: 0 } ].
+].
+
+supplies graph: Suite::Graph supplied: bool case: Text -> Result[i32] [
+  (Suite::requireProvider graph: graph provider: "Host.Process" supplied: supplied)
+    ifOk: [ :n | ret Ok { v: 0 } ]
+    ifFail: [ :e | ret Fail { err: (Suite::problem why: ((case append: ": ") append: (e message))) } ].
+].
+
+refusesProvider graph: Suite::Graph supplied: bool case: Text -> Result[i32] [
+  (Suite::requireProvider graph: graph provider: "Host.Process" supplied: supplied)
+    ifOk: [ :n | ret Fail { err: (Suite::problem why: ("requireProvider accepted " append: case)) } ]
+    ifFail: [ :e | ret Ok { v: 0 } ].
+].
+
+controls stdlib: Path -> Result[Text] [
+  alone := List empty: Text.
+  alone := alone push: (member key: "main" name: "Main").
+  both := alone push: (member key: "fixture" name: "Host.Process").
+  nothing := List empty: Text.
+  external := edge written: "P := Host.Process" outcome: "external" target: "".
+
+  g := try graph complete: true modules: alone imports: nothing.
+  try refusesProvider graph: g supplied: true case: "no Host.Process edge".
+  provided := try graph complete: true modules: alone imports: (nothing push: external).
+  try accepts graph: provided case: "an external Host.Process edge".
+  try supplies graph: provided supplied: true case: "Host.Process from the compiler".
+  g := try graph complete: false modules: alone imports: (nothing push: external).
+  try rejects graph: g case: "an incomplete capture".
+  g := try graph complete: true modules: alone
+    imports: (nothing push: (edge written: "P := Host.Process" outcome: "unresolved" target: "")).
+  try rejects graph: g case: "an unresolved edge".
+  g := try graph complete: true modules: alone
+    imports: (nothing push: (edge written: "Host.Missing" outcome: "external" target: "")).
+  try rejects graph: g case: "an external edge to a module the compiler does not provide".
+  g := try graph complete: true modules: both imports: (nothing push: external).
+  try rejects graph: g case: "an external edge to a module a source defines".
+  g := try graph complete: true modules: both
+    imports: (nothing push: (edge written: "P := Host.Process" outcome: "bound" target: "")).
+  try rejects graph: g case: "a bound edge without a target".
+  bound := try graph complete: true modules: both
+    imports: (nothing push: (edge written: "P := Host.Process" outcome: "bound" target: "fixture")).
+  try accepts graph: bound case: "an edge bound to the fixture".
+  try supplies graph: bound supplied: false case: "Host.Process from a source".
+  try refusesProvider graph: bound supplied: true case: "a bound edge as the compiler's".
+  ret Ok { v: "Provider controls passed" }.
+].
+
+;; --- clients -------------------------------------------------------------------------------
+
+client workspace: Suite::Workspace label: Text imports: Text expression: Text flags: List[Text]
+    diagnostic: Option[Text] -> Result[i32] [
+  w := try Suite::nest workspace: workspace relative: (label replace: " " with: "-").
+  try Suite::write workspace: w relative: "gritpack.toml"
+    content: "[package]\nname = \"app\"\nversion = \"0.1.0\"\ndialect = \"oberon/07z\"\nencoding = \"source/utf8\"\nfiles = [\"src/**\"]\n".
+  try Suite::write workspace: w relative: "src/Main.ob"
+    content: (((("MODULE Main;\n" append: imports) append: "\nPROCEDURE main*(): INTEGER;\nBEGIN RETURN ")
+      append: expression) append: " END main;\nEND Main.\n").
+  diagnostic ifSome: [ :d |
+    o := try Suite::refusal workspace: w flags: flags out: "client" timeout: 30s diagnostics: #( d ).
+    report text: ((label append: " ") append: (((o stderr) utf8Lossy) trimmed)).
+    ret Ok { v: 0 }.
+  ] ifNone: [ ].
+  program := try Suite::build workspace: w flags: flags out: "client" timeout: 30s.
+  graph := try Suite::capture workspace: w.
+  try Suite::requireProvider graph: graph provider: "Host.Process" supplied: true.
+  o := Suite::observe workspace: w program: program args: (List empty: Text) timeout: 10s.
+  try Suite::require that: ((Suite::exitOf o: o) = 42) else: ((label append: " client: ") append: (Suite::said o: o)).
+  report text: (label append: " exit 42").
+  ret Ok { v: 0 }.
+].
+
+inside workspace: Suite::Workspace -> Result[Text] [
+  imported := "IMPORT P := Host.Process;".
+  expression := "41 + P.ArgCount()".
+  none := List empty: Text.
+  try client workspace: workspace label: "explicit" imports: imported expression: expression flags: none
+    diagnostic: None.
+  try client workspace: workspace label: "unimported" imports: "" expression: expression flags: none
+    diagnostic: Some { v: "unknown identifier P" }.
+  try client workspace: workspace label: "unknown" imports: "IMPORT Host.Missing;" expression: "42" flags: none
+    diagnostic: Some { v: "unknown module Host.Missing" }.
+  try client workspace: workspace label: "heap disabled" imports: imported expression: expression
+    flags: #( "--heap", "none" ) diagnostic: Some { v: "P.ArgCount is unavailable under --heap=none" }.
+  ret Ok { v: "passed" }.
+].
+
+;; --- entries ------------------------------------------------------------------------------
+
+export models stdlib: Path -> Result[Text] [
+  line := try controls stdlib: stdlib.
+  report text: line.
+  ret Ok { v: "passed" }.
+].
+
+export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
+  try models stdlib: stdlib.
+  (compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: "passed, without a compiler" } ].
+  w := try Suite::open stdlib: stdlib suite: "provided-modules" scratch: scratch gritpack: gritpack
+    compiler: compiler.
+  ret Suite::close workspace: w outcome: (inside workspace: w).
+].

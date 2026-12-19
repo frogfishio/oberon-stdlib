@@ -1,0 +1,138 @@
+MODULE Math;
+
+CONST
+  MaxInt* = 9223372036854775807;
+  MinInt* = -MaxInt - 1;
+  Limit = 9223372036854775808.0;
+
+PROCEDURE Min*(a, b: INTEGER): INTEGER;
+BEGIN
+  IF b < a THEN a := b END;
+  RETURN a
+END Min;
+
+PROCEDURE Max*(a, b: INTEGER): INTEGER;
+BEGIN
+  IF b > a THEN a := b END;
+  RETURN a
+END Max;
+
+PROCEDURE Clamp*(x, low, high: INTEGER; VAR result: INTEGER): BOOLEAN;
+BEGIN
+  IF low <= high THEN result := Max(low, Min(x, high)) END;
+  RETURN low <= high
+END Clamp;
+
+PROCEDURE Abs*(x: INTEGER; VAR result: INTEGER): BOOLEAN;
+BEGIN
+  IF x # MinInt THEN result := ABS(x) END;
+  RETURN x # MinInt
+END Abs;
+
+PROCEDURE Add*(a, b: INTEGER; VAR result: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  IF b < 0 THEN ok := a >= MinInt - b ELSE ok := a <= MaxInt - b END;
+  IF ok THEN result := a + b END;
+  RETURN ok
+END Add;
+
+PROCEDURE Subtract*(a, b: INTEGER; VAR result: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  IF b < 0 THEN ok := a <= MaxInt + b ELSE ok := a >= MinInt + b END;
+  IF ok THEN result := a - b END;
+  RETURN ok
+END Subtract;
+
+(* For n < 0 and p > 0, compare n with ceil(MinInt / p).
+   Euclidean DIV rounds down here. *)
+PROCEDURE FitsNegative(n, p: INTEGER): BOOLEAN;
+BEGIN RETURN n >= (MinInt DIV p) + ORD((MinInt MOD p) # 0) END FitsNegative;
+
+PROCEDURE Multiply*(a, b: INTEGER; VAR result: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  IF (a = 0) OR (b = 0) THEN ok := TRUE
+  ELSIF (a < 0) & (b > 0) THEN ok := FitsNegative(a, b)
+  ELSIF (b < 0) & (a > 0) THEN ok := FitsNegative(b, a)
+  ELSIF b > 0 THEN ok := a <= MaxInt DIV b
+  ELSE ok := a >= MaxInt DIV b
+  END;
+  IF ok THEN result := a * b END;
+  RETURN ok
+END Multiply;
+
+PROCEDURE Divide*(a, b: INTEGER; VAR result: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := (b # 0) & ~((a = MinInt) & (b = (-1)));
+  IF ok THEN result := a DIV b END;
+  RETURN ok
+END Divide;
+
+PROCEDURE Modulo*(a, b: INTEGER; VAR result: INTEGER): BOOLEAN;
+BEGIN
+  IF b # 0 THEN result := a MOD b END;
+  RETURN b # 0
+END Modulo;
+
+PROCEDURE IsFinite*(x: REAL): BOOLEAN;
+BEGIN RETURN ABS(x) <= 1.7976931348623157E+308 END IsFinite;
+
+PROCEDURE ClampReal*(x, low, high: REAL; VAR result: REAL): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := IsFinite(x) & IsFinite(low) & IsFinite(high) & (low <= high);
+  IF ok THEN
+    IF x < low THEN result := low
+    ELSIF x > high THEN result := high
+    ELSE result := x
+    END
+  END;
+  RETURN ok
+END ClampReal;
+
+(* The largest INTEGER rounds up to Limit in binary64. *)
+PROCEDURE InRange(x: REAL): BOOLEAN;
+BEGIN RETURN (x >= (-Limit)) & (x < Limit) END InRange;
+
+PROCEDURE Floor*(x: REAL; VAR result: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := InRange(x);
+  IF ok THEN result := FLOOR(x) END;
+  RETURN ok
+END Floor;
+
+PROCEDURE Ceil*(x: REAL; VAR result: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := Floor(x, result);
+  IF ok THEN
+    IF FLT(result) < x THEN INC(result) END
+  END;
+  RETURN ok
+END Ceil;
+
+PROCEDURE Trunc*(x: REAL; VAR result: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  IF x < 0.0 THEN ok := Ceil(x, result) ELSE ok := Floor(x, result) END;
+  RETURN ok
+END Trunc;
+
+PROCEDURE Round*(x: REAL; VAR result: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  (* Compare the fraction directly. Adding 0.5 first could round twice. *)
+  ok := Trunc(x, result);
+  IF ok THEN
+    IF ABS(x - FLT(result)) >= 0.5 THEN
+      IF x < 0.0 THEN DEC(result) ELSE INC(result) END
+    END
+  END;
+  RETURN ok
+END Round;
+
+END Math.

@@ -1,0 +1,174 @@
+MODULE Text;
+
+(* Every scalar read by search goes through Same or Less. Each body is one
+   comparison so an instrumented copy can count reads of the shipped code. *)
+PROCEDURE Same(a: STRING; i: INTEGER; b: STRING; j: INTEGER): BOOLEAN;
+BEGIN
+  RETURN a[i] = b[j]
+END Same;
+
+PROCEDURE Less(a: STRING; i: INTEGER; b: STRING; j: INTEGER): BOOLEAN;
+BEGIN
+  RETURN a[i] < b[j]
+END Less;
+
+(* Callers establish that the whole candidate lies within s. *)
+PROCEDURE MatchAt(s, needle: STRING; start: INTEGER): BOOLEAN;
+VAR i: INTEGER;
+BEGIN
+  i := 0;
+  WHILE (i < LEN(needle)) & Same(s, start + i, needle, i) DO INC(i) END;
+  RETURN i = LEN(needle)
+END MatchAt;
+
+PROCEDURE StartsWith*(s, prefix: STRING): BOOLEAN;
+BEGIN
+  RETURN (LEN(prefix) <= LEN(s)) & MatchAt(s, prefix, 0)
+END StartsWith;
+
+PROCEDURE EndsWith*(s, suffix: STRING): BOOLEAN;
+BEGIN
+  RETURN (LEN(suffix) <= LEN(s)) & MatchAt(s, suffix, LEN(s) - LEN(suffix))
+END EndsWith;
+
+(* Search runs Crochemore-Perrin two-way matching on index views. Element x
+   of a view with origin o and step d (1 or -1) is the scalar at o + d * x.
+   A forward view starts at its first scalar; a reversed view starts at its
+   last scalar and steps down, so no reversed copy is made. Every view
+   index used below lies in [0, m) for the needle and [0, n) for the source,
+   hence each o + d * x is a valid index of the underlying string. *)
+
+(* Maximal suffix of the needle view (m >= 1) under scalar order, or under
+   the reverse order when flip is TRUE. Returns the suffix start minus one
+   and sets period to the period of that suffix. Invariants: ms < j,
+   1 <= k <= period <= j - ms and j + k <= m, so no sum exceeds m. *)
+PROCEDURE MaxSuffix(needle: STRING; o, d, m: INTEGER; flip: BOOLEAN;
+                    VAR period: INTEGER): INTEGER;
+VAR ms, j, k, x, y: INTEGER;
+BEGIN
+  ms := -1; j := 0; k := 1; period := 1;
+  WHILE j + k < m DO
+    x := o + d * (j + k); y := o + d * (ms + k);
+    IF Same(needle, x, needle, y) THEN
+      IF k # period THEN INC(k) ELSE j := j + period; k := 1 END
+    ELSIF Less(needle, x, needle, y) # flip THEN
+      j := j + k; k := 1; period := j - ms
+    ELSE
+      ms := j; INC(j); k := 1; period := 1
+    END
+  END;
+  RETURN ms
+END MaxSuffix;
+
+(* First view position j in [0, n - m] where the needle view occurs in the
+   source view, or -1. Requires 1 <= m <= n. The source view is s from origin
+   so with step d; the needle view is needle from origin no with step d.
+
+   The critical position suffix splits the needle into a left part [0, suffix)
+   and a right part [suffix, m). Each attempt at j scans the right part
+   upwards, then the left part downwards. A right mismatch at i shifts by
+   i - suffix + 1. When the needle has global period "period" (the left part
+   recurs at "period"), a failed attempt shifts by period and remembers that
+   the first m - period view scalars already match (memory). Otherwise the
+   shift is max(suffix, m - suffix) + 1 <= m and memory stays 0. Every
+   shift is at most m and starts from j <= n - m, so j stays within [0, n]
+   and no sum can overflow. *)
+PROCEDURE TwoWay(s: STRING; so: INTEGER; needle: STRING; no, d, m, n: INTEGER): INTEGER;
+VAR ms, msr, p, pr, suffix, period, memory, i, j, found: INTEGER;
+    periodic: BOOLEAN;
+BEGIN
+  ms := MaxSuffix(needle, no, d, m, FALSE, p);
+  msr := MaxSuffix(needle, no, d, m, TRUE, pr);
+  IF msr < ms THEN suffix := ms + 1; period := p ELSE suffix := msr + 1; period := pr END;
+  i := 0;
+  WHILE (i < suffix) & Same(needle, no + d * i, needle, no + d * (period + i)) DO INC(i) END;
+  periodic := i = suffix;
+  IF ~periodic THEN
+    IF suffix > m - suffix THEN period := suffix + 1 ELSE period := m - suffix + 1 END
+  END;
+  memory := 0; j := 0; found := -1;
+  WHILE (found < 0) & (j <= n - m) DO
+    IF suffix > memory THEN i := suffix ELSE i := memory END;
+    WHILE (i < m) & Same(needle, no + d * i, s, so + d * (j + i)) DO INC(i) END;
+    IF i < m THEN
+      j := j + (i - suffix + 1); memory := 0
+    ELSE
+      i := suffix - 1;
+      WHILE (i >= memory) & Same(needle, no + d * i, s, so + d * (j + i)) DO DEC(i) END;
+      IF i < memory THEN found := j
+      ELSE
+        j := j + period;
+        IF periodic THEN memory := m - period END
+      END
+    END
+  END;
+  RETURN found
+END TwoWay;
+
+PROCEDURE FindFrom*(s, needle: STRING; start: INTEGER): INTEGER;
+VAR m, found: INTEGER;
+BEGIN
+  found := -1; m := LEN(needle);
+  IF (start >= 0) & (start <= LEN(s) - m) THEN
+    IF m = 0 THEN found := start
+    ELSE
+      found := TwoWay(s, start, needle, 0, 1, m, LEN(s) - start);
+      IF found >= 0 THEN found := start + found END
+    END
+  END;
+  RETURN found
+END FindFrom;
+
+PROCEDURE Find*(s, needle: STRING): INTEGER;
+BEGIN
+  RETURN FindFrom(s, needle, 0)
+END Find;
+
+PROCEDURE Contains*(s, needle: STRING): BOOLEAN;
+BEGIN
+  RETURN Find(s, needle) >= 0
+END Contains;
+
+(* The first match of the reversed needle in the reversed source ends at the
+   last match in s. Reversed view position j maps to LEN(s) - m - j. *)
+PROCEDURE LastIndex*(s, needle: STRING): INTEGER;
+VAR m, found: INTEGER;
+BEGIN
+  m := LEN(needle);
+  IF m = 0 THEN found := LEN(s)
+  ELSIF m > LEN(s) THEN found := -1
+  ELSE
+    found := TwoWay(s, LEN(s) - 1, needle, m - 1, -1, m, LEN(s));
+    IF found >= 0 THEN found := LEN(s) - m - found END
+  END;
+  RETURN found
+END LastIndex;
+
+(* Successive FindFrom calls scan disjoint regions, so the total stays linear. *)
+PROCEDURE Count*(s, needle: STRING): INTEGER;
+VAR matches, i: INTEGER;
+BEGIN
+  matches := 0;
+  IF LEN(needle) > 0 THEN
+    i := Find(s, needle);
+    WHILE i >= 0 DO
+      INC(matches);
+      i := FindFrom(s, needle, i + LEN(needle))
+    END
+  END;
+  RETURN matches
+END Count;
+
+PROCEDURE Cut*(s, separator: STRING; VAR left, right: STRING): BOOLEAN;
+VAR i, after: INTEGER;
+BEGIN
+  i := -1;
+  IF LEN(separator) > 0 THEN i := Find(s, separator) END;
+  IF i >= 0 THEN
+    after := i + LEN(separator);
+    left := Extract(s, 0, i, KeepCase);
+    right := Extract(s, after, LEN(s) - after, KeepCase)
+  END;
+  RETURN i >= 0
+END Cut;
+END Text.

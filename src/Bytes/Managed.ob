@@ -1,0 +1,89 @@
+MODULE Bytes.Managed;
+IMPORT Bytes;
+
+CONST Ok* = 0; InvalidRange* = Bytes.InvalidRange; TooLarge* = 5;
+      MaxSnapshot = 9223372036854775807;
+
+PROCEDURE CopyFrom*(src: BYTES; part: Bytes.Range;
+                    VAR dst: ARRAY OF BYTE; dstStart: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN; i: INTEGER;
+BEGIN
+  ok := Bytes.ValidRange(LEN(src), part.start, part.count)
+        & Bytes.ValidRange(LEN(dst), dstStart, part.count);
+  IF ok THEN
+    FOR i := 0 TO part.count - 1 DO dst[dstStart + i] := src[part.start + i] END
+  END
+RETURN ok
+END CopyFrom;
+
+(* Transfer the only reference so concatenation can grow its left operand. *)
+PROCEDURE TakeSnapshot(VAR data: BYTES): BYTES;
+VAR result, empty: BYTES;
+BEGIN result := data; data := empty
+RETURN result
+END TakeSnapshot;
+
+(* BYTES converts a whole array. Fill a block of exactly the required
+   extent. Never convert unused storage, even for the final partial block. *)
+PROCEDURE AppendBlock(src: ARRAY OF BYTE; VAR part: Bytes.Range;
+                      VAR block: ARRAY OF BYTE; VAR result: BYTES);
+BEGIN
+  IF part.count >= LEN(block) THEN
+    ASSERT(Bytes.Copy(src, part.start, LEN(block), block, 0));
+    result := TakeSnapshot(result) + BYTES(block);
+    INC(part.start, LEN(block)); DEC(part.count, LEN(block))
+  END
+END AppendBlock;
+
+(* Keep large scratch off the small-snapshot path. Whole-block conversion
+   reads only selected bytes. The remainder is smaller than one 4 KiB page. *)
+PROCEDURE Bulk(src: ARRAY OF BYTE; VAR part: Bytes.Range; VAR result: BYTES);
+VAR large: ARRAY 16384 OF BYTE; page: ARRAY 4096 OF BYTE;
+BEGIN
+  WHILE part.count >= LEN(large) DO AppendBlock(src, part, large, result) END;
+  WHILE part.count >= LEN(page) DO AppendBlock(src, part, page, result) END
+END Bulk;
+
+PROCEDURE Selected(src: ARRAY OF BYTE; part: Bytes.Range): BYTES;
+VAR result: BYTES; rest: Bytes.Range;
+    page: ARRAY 512 OF BYTE; a: ARRAY 256 OF BYTE; b: ARRAY 128 OF BYTE;
+    c: ARRAY 64 OF BYTE; d: ARRAY 32 OF BYTE; e: ARRAY 16 OF BYTE;
+    f: ARRAY 8 OF BYTE; g: ARRAY 4 OF BYTE; h: ARRAY 2 OF BYTE; i: ARRAY 1 OF BYTE;
+BEGIN
+  IF part.count = LEN(src) THEN result := BYTES(src)
+  ELSE
+    rest := part;
+    IF rest.count >= 4096 THEN Bulk(src, rest, result) END;
+    WHILE rest.count >= LEN(page) DO AppendBlock(src, rest, page, result) END;
+    (* At most one block per set bit of the remaining byte count. *)
+    AppendBlock(src, rest, a, result);
+    AppendBlock(src, rest, b, result);
+    AppendBlock(src, rest, c, result);
+    AppendBlock(src, rest, d, result);
+    AppendBlock(src, rest, e, result);
+    AppendBlock(src, rest, f, result);
+    AppendBlock(src, rest, g, result);
+    AppendBlock(src, rest, h, result);
+    AppendBlock(src, rest, i, result)
+  END
+RETURN result
+END Selected;
+
+PROCEDURE FreezeRange*(src: ARRAY OF BYTE; used: INTEGER; part: Bytes.Range;
+                       VAR value: BYTES): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF ~Bytes.ValidRange(LEN(src), 0, used) OR ~Bytes.ValidRange(used, part.start, part.count) THEN
+    status := InvalidRange
+  ELSIF part.count > MaxSnapshot THEN status := TooLarge
+  ELSE value := Selected(src, part); status := Ok
+  END
+RETURN status
+END FreezeRange;
+
+PROCEDURE Freeze*(src: ARRAY OF BYTE; used: INTEGER; VAR value: BYTES): INTEGER;
+VAR part: Bytes.Range;
+BEGIN part.start := 0; part.count := used
+RETURN FreezeRange(src, used, part, value)
+END Freeze;
+END Bytes.Managed.

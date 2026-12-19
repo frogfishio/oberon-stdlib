@@ -1,0 +1,28 @@
+MODULE Main;
+IMPORT L := IO.Lines, Bytes;
+
+(* Heap-free client. check.py builds it with src/Partitions.ob under --heap none.
+   IO.Lines and Bytes must not declare STRING or BYTES, even unused. *)
+PROCEDURE Recovery;
+VAR scan: L.Scanner; line: L.Line; p: Bytes.Range; chunk: ARRAY 8 OF BYTE;
+    scratch: ARRAY 3 OF BYTE; status, i: INTEGER;
+BEGIN
+  FOR i := 0 TO 3 DO chunk[i] := 97 + i END;
+  chunk[4] := 10; chunk[5] := 111; chunk[6] := 107; chunk[7] := 10;
+  L.Reset(scan); p.start := 0; p.count := 8;
+  status := L.Next(scan, chunk, p, TRUE, scratch, line);
+  ASSERT((status = L.TooLong) & (line.number = 1) & (p.start = 4) & (p.count = 4));
+  status := L.Next(scan, chunk, p, TRUE, scratch, line);
+  ASSERT((status = L.Ready) & (line.number = 2) & (line.part.count = 2) & (line.ending = L.LF));
+  ASSERT((scratch[0] = 111) & (scratch[1] = 107) & (p.count = 0));
+  status := L.Next(scan, chunk, p, TRUE, scratch, line);
+  ASSERT(status = L.End)
+END Recovery;
+
+PROCEDURE main(): INTEGER;
+BEGIN
+  Recovery;
+  Partitions;
+  RETURN 0
+END main;
+END Main.

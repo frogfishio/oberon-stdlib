@@ -1,0 +1,61 @@
+MODULE Binary;
+IMPORT Bytes;
+
+(* Preserve the bit pattern even when bit 63 is set. The shift introduces
+   eight zero bits, so adding the next octet cannot overflow INTEGER. *)
+PROCEDURE Load(src: ARRAY OF BYTE; start, width: INTEGER; little, signed: BOOLEAN): INTEGER;
+VAR i, pos, step, word, shift: INTEGER;
+BEGIN
+  IF little THEN pos := start + (width - 1); step := -1
+  ELSE pos := start; step := 1 END;
+  FOR i := 1 TO width DO
+    word := LSL(word, 8) + src[pos];
+    INC(pos, step)
+  END;
+  IF signed & (width < 8) THEN
+    shift := 64 - width * 8;
+    word := ASR(LSL(word, shift), shift)
+  END
+RETURN word
+END Load;
+
+PROCEDURE ReadWord(src: ARRAY OF BYTE; VAR pos, value: INTEGER;
+                   width: INTEGER; little, signed: BOOLEAN): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := Bytes.ValidRange(LEN(src), pos, width);
+  IF ok THEN value := Load(src, pos, width, little, signed); INC(pos, width) END
+RETURN ok
+END ReadWord;
+
+PROCEDURE TakeWord(src: ARRAY OF BYTE; VAR remaining: Bytes.Range; VAR value: INTEGER;
+                   width: INTEGER; little, signed: BOOLEAN): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF ~Bytes.ValidRange(LEN(src), remaining.start, remaining.count) THEN status := InvalidRange
+  ELSIF remaining.count < width THEN status := NeedMore
+  ELSE
+    value := Load(src, remaining.start, width, little, signed);
+    INC(remaining.start, width); DEC(remaining.count, width); status := Ready
+  END
+RETURN status
+END TakeWord;
+
+(* The public writer checks the value domain before entering Store.
+   Euclidean MOD selects the low byte for negative words as well. *)
+PROCEDURE Store(VAR dst: ARRAY OF BYTE; VAR pos: INTEGER; word, width: INTEGER;
+                little: BOOLEAN): BOOLEAN;
+VAR ok: BOOLEAN; i, at, step: INTEGER;
+BEGIN
+  ok := Bytes.ValidRange(LEN(dst), pos, width);
+  IF ok THEN
+    IF little THEN at := pos; step := 1 ELSE at := pos + (width - 1); step := -1 END;
+    FOR i := 1 TO width DO
+      dst[at] := word MOD 256;
+      word := ASR(word, 8); INC(at, step)
+    END;
+    INC(pos, width)
+  END
+RETURN ok
+END Store;
+END Binary.

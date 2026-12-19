@@ -1,0 +1,82 @@
+MODULE IO.Directories;
+IMPORT IO, H := Host.Directories;
+
+CONST None* = 0; InvalidPath* = 1; InvalidLimit* = 2; Missing* = 3; Exists* = 4;
+      Denied* = 5; NotDirectory* = 6; LinkRefused* = 7; Busy* = 8; Inactive* = 9;
+      TooLarge* = 10; UnrepresentableName* = 11; Unsupported* = 12; HostError* = 13;
+      EntryLimit* = 14; PathLimit* = 15; NoMemory* = 16;
+      Regular* = 1; Directory* = 2; Link* = 3; Other* = 4;
+      Maximum = 9223372036854775807;
+
+TYPE Info* = RECORD kind*: INTEGER; hasSize*: BOOLEAN; size*: INTEGER END;
+     Limits* = RECORD maxDepth*, maxEntries*, maxPathBytes*: INTEGER END;
+     Entry* = RECORD name*, relative*: STRING; kind*, depth*: INTEGER END;
+     Cursor* = RECORD id, status, reason: INTEGER END;
+
+PROCEDURE Valid(path: STRING; creating: BOOLEAN): BOOLEAN;
+VAR i, first: INTEGER; ok: BOOLEAN;
+BEGIN
+  first := 0; ok := LEN(path) > 0;
+  FOR i := 0 TO LEN(path) - 1 DO
+    IF path[i] = 0X THEN ok := FALSE END;
+    IF H.IsSeparator(path[i]) THEN first := i + 1 END
+  END;
+  IF ok & creating THEN
+    ok := first < LEN(path);
+    IF ok & (path[first] = ".") THEN
+      ok := (LEN(path) - first > 2) OR ((LEN(path) - first = 2) & (path[first+1] # "."))
+    END
+  END;
+  RETURN ok
+END Valid;
+
+PROCEDURE Result(why: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF why = None THEN status := IO.Ok ELSE status := IO.Failed END;
+  RETURN status
+END Result;
+
+PROCEDURE Create*(path: STRING; VAR why: INTEGER): INTEGER;
+BEGIN
+  IF Valid(path, TRUE) THEN why := H.Create(path) ELSE why := InvalidPath END;
+  RETURN Result(why)
+END Create;
+
+PROCEDURE Inspect*(path: STRING; VAR info: Info; VAR why: INTEGER): INTEGER;
+VAR kind, size: INTEGER;
+BEGIN
+  IF Valid(path, FALSE) THEN why := H.Inspect(path, kind, size) ELSE why := InvalidPath END;
+  IF why = None THEN
+    IF (kind < Regular) OR (kind > Other) THEN why := HostError
+    ELSIF (kind = Regular) & (size < 0) THEN why := TooLarge
+    ELSE
+      info.kind := kind; info.hasSize := kind = Regular;
+      IF info.hasSize THEN info.size := size ELSE info.size := 0 END
+    END
+  END;
+  RETURN Result(why)
+END Inspect;
+
+PROCEDURE CheckExists*(path: STRING; VAR present: BOOLEAN; VAR why: INTEGER): INTEGER;
+VAR info: Info;
+BEGIN
+  IF Inspect(path, info, why) = IO.Ok THEN present := TRUE
+  ELSIF why = Missing THEN present := FALSE; why := None
+  END;
+  RETURN Result(why)
+END CheckExists;
+
+PROCEDURE Ensure*(path: STRING; VAR why: INTEGER): INTEGER;
+VAR info: Info;
+BEGIN
+  IF (Create(path, why) # IO.Ok) & (why = Exists) THEN
+    IF Inspect(path, info, why) = IO.Ok THEN
+      IF info.kind = Link THEN why := LinkRefused
+      ELSIF info.kind # Directory THEN why := NotDirectory
+      END
+    END
+  END;
+  RETURN Result(why)
+END Ensure;
+END IO.Directories.

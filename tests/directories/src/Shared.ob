@@ -1,0 +1,63 @@
+MODULE Main;
+IMPORT D := IO.Directories, IO;
+
+PROCEDURE Limits(VAR l: D.Limits; depth, entries, bytes: INTEGER);
+BEGIN
+  l.maxDepth := depth; l.maxEntries := entries; l.maxPathBytes := bytes
+END Limits;
+
+PROCEDURE Stop(VAR c: D.Cursor; VAR e: D.Entry; status, why: INTEGER);
+VAR old: D.Entry; i: INTEGER;
+BEGIN
+  old := e;
+  FOR i := 1 TO 2 DO
+    ASSERT(~D.Next(c,e)); ASSERT((D.Status(c) = status) & (D.Reason(c) = why));
+    ASSERT((e.name = old.name) & (e.relative = old.relative));
+    ASSERT((e.depth = old.depth) & (e.kind = old.kind))
+  END
+END Stop;
+
+PROCEDURE Count(path: STRING; VAR l: D.Limits; prune: BOOLEAN; expected, why: INTEGER);
+VAR c: D.Cursor; e, old: D.Entry; n, selected, status: INTEGER;
+BEGIN
+  ASSERT(D.Walk(c,path,l) = IO.Ok);
+  l.maxDepth := 0; l.maxEntries := 0; l.maxPathBytes := 0;
+  n := 0; selected := 0;
+  e.name := "name"; e.relative := "path"; e.kind := -1; e.depth := -2; old := e;
+  WHILE D.Next(c,e) DO
+    INC(n); old := e;
+    ASSERT((D.Status(c) = IO.Ok) & (D.Reason(c) = D.None));
+    ASSERT((e.name # ".") & (e.name # ".."));
+    IF prune & (e.name = "build") THEN D.SkipChildren(c) END;
+    IF (e.relative = "src/a.ob") OR (e.relative = "src/lib/b.ob") THEN INC(selected) END
+  END;
+  ASSERT(n = expected);
+  IF prune & (why = D.None) THEN ASSERT(selected = 2) END;
+  ASSERT((e.name = old.name) & (e.relative = old.relative) & (e.depth = old.depth) & (e.kind = old.kind));
+  IF why = D.None THEN status := IO.End ELSE status := IO.Failed END;
+  Stop(c,e,status,why); D.SkipChildren(c); ASSERT(D.Status(c) = status);
+  ASSERT(D.Close(c) = IO.Ok)
+END Count;
+
+PROCEDURE Boundaries;
+VAR c: D.Cursor; l: D.Limits; i: INTEGER;
+BEGIN
+  FOR i := 1 TO 3 DO
+    Limits(l,3,10,256);
+    IF i = 1 THEN l.maxDepth := 0 ELSIF i = 2 THEN l.maxEntries := -1 ELSE l.maxPathBytes := -1 END;
+    ASSERT(D.Walk(c,"missing",l) = IO.Failed); ASSERT(D.Reason(c) = D.InvalidLimit)
+  END;
+  Limits(l,1,0,0); Count("empty",l,FALSE,0,D.None);
+  Limits(l,1,100,256); Count("tree",l,FALSE,5,D.None);
+  Limits(l,2,100,256); Count("tree",l,FALSE,9,D.None);
+  Limits(l,3,10,256); Count("tree",l,FALSE,10,D.None);
+  Limits(l,8,9,256); Count("tree",l,FALSE,9,D.EntryLimit);
+  Limits(l,8,9,256); Count("tree",l,TRUE,9,D.None);
+  Limits(l,8,8,256); Count("tree",l,TRUE,8,D.EntryLimit);
+  Limits(l,8,0,0); Count("tree",l,FALSE,0,D.EntryLimit);
+  Limits(l,8,100,0); Count("tree",l,FALSE,0,D.PathLimit);
+  Limits(l,8,2,7); Count("unicode",l,FALSE,2,D.None);
+  Limits(l,8,2,6); Count("unicode",l,FALSE,1,D.PathLimit);
+  Limits(l,9223372036854775807,9223372036854775807,9223372036854775807); Count("tree",l,FALSE,10,D.None)
+END Boundaries;
+END Main.

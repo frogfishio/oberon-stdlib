@@ -1,0 +1,268 @@
+;; Resolve Net.IP and run the native public client, then a client generated
+;; from independent address and network expectations, as tests/ip/check.py
+;; and vectors.py do.
+;;
+;; The generated client's expected texts are worked out here from the address
+;; rules (dotted quads; RFC 5952 for IPv6, as Python's ipaddress prints them;
+;; a prefix's network and broadcast addresses), not taken from Net.IP or from
+;; Python. Both clients are built unoptimized with heap statistics. The suite
+;; has no models entry: check.py checks its vectors only through the client.
+;;
+;;   native stdlib: P scratch: S gritpack: G [compiler: C]
+;;                        every import bound, and, given C, both clients
+;;                        built and run
+;;   client step: 61      the generated client's source, for comparison
+module Oberon::IPCheck.
+
+use Oberon::Suite.
+use Std::TextUtilities.
+
+;; --- addresses -------------------------------------------------------------------------
+;;
+;; An address is its groups, most significant first: four 8-bit groups for
+;; IPv4, eight 16-bit groups for IPv6. Bits are worked with by division, not
+;; by bit operations.
+
+struct Numbered { bits: i32, groups: List[i32] }.
+
+width address: Numbered -> i32 [ ret (address bits) * ((address groups) count). ].
+
+power n: i32 -> i32 [
+  out := 1.
+  i := 0.
+  [ i < n ] whileTrue: [ out := out * 2. i := i + 1 ].
+  ret out.
+].
+
+remainder of: i32 by: i32 -> i32 [ ret of - ((of / by) * by). ].
+
+hexDigits value: i32 in: Text -> Text [
+  out := "".
+  rest := value.
+  [ (out isEmpty) | (rest > 0) ] whileTrue: [
+    d := remainder of: rest by: 16.
+    out := (TextUtilities::slice text: in from: d to: d + 1) append: out.
+    rest := rest / 16.
+  ].
+  ret out.
+].
+
+;; f"{g:04X}"
+upperHex4 value: i32 -> Text [
+  out := hexDigits value: value in: "0123456789ABCDEF".
+  [ (out size) < 4 ] whileTrue: [ out := "0" append: out ].
+  ret out.
+].
+
+;; str(IPv6Address): lowercase groups without leading zeros, and the first
+;; longest run of two or more zero groups written as "::".
+compressed groups: List[i32] -> Text [
+  hextets := groups collect: [ :g | hexDigits value: g in: "0123456789abcdef" ].
+  best := 0 - 1. bestLength := 0. start := 0 - 1. length := 0.
+  i := 0.
+  [ i < (hextets count) ] whileTrue: [
+    ((hextets at: i) = "0")
+      ifTrue: [
+        length := length + 1.
+        (start = (0 - 1)) ifTrue: [ start := i ].
+        (length > bestLength) ifTrue: [ bestLength := length. best := start ].
+      ]
+      ifFalse: [ length := 0. start := 0 - 1 ].
+    i := i + 1.
+  ].
+  (bestLength > 1) ifFalse: [ ret hextets join: ":" ].
+  out := List empty: Text.
+  (best = 0) ifTrue: [ out := out push: "" ].
+  i := 0.
+  [ i < (hextets count) ] whileTrue: [
+    (i = best) ifTrue: [ out := out push: "" ].
+    ((i < best) | (i >= (best + bestLength))) ifTrue: [ out := out push: (hextets at: i) ].
+    i := i + 1.
+  ].
+  ((best + bestLength) = (hextets count)) ifTrue: [ out := out push: "" ].
+  ret out join: ":".
+].
+
+show address: Numbered -> Text [
+  ((address bits) = 8) ifTrue: [ ret ((address groups) collect: [ :g | Text from: g ]) join: "." ].
+  ret compressed groups: (address groups).
+].
+
+;; The address with every bit after the first `length` cleared, or set.
+fill address: Numbered after: i32 ones: bool -> Numbered [
+  b := (address bits).
+  out := List empty: i32.
+  i := 0.
+  (address groups) forEach: [ :g |
+    kept := clamp value: (after - (i * b)) within: b.
+    unit := power n: b - kept.
+    base := (g / unit) * unit.
+    out := out push: (ones ifTrue: [ base + (unit - 1) ] ifFalse: [ base ]).
+    i := i + 1.
+  ].
+  ret Numbered { bits: b, groups: out }.
+].
+
+clamp value: i32 within: i32 -> i32 [
+  (value < 0) ifTrue: [ ret 0 ].
+  (value > within) ifTrue: [ ret within ].
+  ret value.
+].
+
+;; addr ^ (1 << (width - length)): bit `length - 1`, counted from the first,
+;; inverted.
+flip address: Numbered bit: i32 -> Numbered [
+  b := (address bits).
+  at := bit / b.
+  unit := power n: (b - 1) - (remainder of: bit by: b).
+  out := List empty: i32.
+  i := 0.
+  (address groups) forEach: [ :g |
+    (i = at)
+      ifTrue: [
+        set := (remainder of: (g / unit) by: 2) = 1.
+        out := out push: (set ifTrue: [ g - unit ] ifFalse: [ g + unit ]).
+      ]
+      ifFalse: [ out := out push: g ].
+    i := i + 1.
+  ].
+  ret Numbered { bits: b, groups: out }.
+].
+
+;; The address as Python writes it in vectors.py.
+parsed text: Text -> Result[Numbered] [
+  out := List empty: i32.
+  (text contains: ".")
+    ifTrue: [
+      (text splitOn: ".") forEach: [ :part |
+        n := try Int parse: part.
+        out := out push: n.
+      ].
+      ret Ok { v: Numbered { bits: 8, groups: out } }.
+    ].
+  (text splitOn: ":") forEach: [ :part |
+    wide := try Int parse: part radix: 16.
+    n := try wide tryAs: i32.
+    out := out push: n.
+  ].
+  ret Ok { v: Numbered { bits: 16, groups: out } }.
+].
+
+;; --- the generated client -------------------------------------------------------------
+
+head name: Text -> Text [
+  out := List empty: Text.
+  out := out push: (("MODULE " append: name) append: ";").
+  out := out push: "IMPORT IP := Net.IP;".
+  out := out push: "PROCEDURE Canonical(input, expected: STRING);".
+  out := out push: "VAR a, b: IP.Address; e: IP.Endpoint;".
+  out := out push: "BEGIN".
+  out := out push: "  ASSERT(IP.Parse(input, a)); ASSERT(IP.Format(a) = expected);".
+  out := out push: "  ASSERT(IP.Parse(expected, b)); ASSERT(IP.Equal(a, b));".
+  out := out push: "  ASSERT(IP.MakeEndpoint(a, 443, e)); ASSERT(IP.ParseEndpoint(IP.FormatEndpoint(e), e));".
+  out := out push: "  IP.EndpointAddress(e, b); ASSERT(IP.Equal(a, b)); ASSERT(IP.Port(e) = 443)".
+  out := out push: "END Canonical;".
+  out := out push: "PROCEDURE Check(input, expected, first, last, outside: STRING);".
+  out := out push: "VAR p, q: IP.Prefix; a: IP.Address;".
+  out := out push: "BEGIN".
+  out := out push: "  ASSERT(IP.ParsePrefix(input, p)); ASSERT(IP.FormatPrefix(p) = expected);".
+  out := out push: "  ASSERT(IP.ParsePrefix(expected, q)); ASSERT(IP.FormatPrefix(q) = expected);".
+  out := out push: "  ASSERT(IP.Parse(first, a)); ASSERT(IP.Contains(p, a));".
+  out := out push: "  ASSERT(IP.Parse(last, a)); ASSERT(IP.Contains(p, a));".
+  out := out push: "  IF outside # \"\" THEN".
+  out := out push: "    ASSERT(IP.Parse(outside, a)); ASSERT(~IP.Contains(p, a))".
+  out := out push: "  END".
+  out := out push: "END Check;".
+  out := out push: "PROCEDURE main*(): INTEGER;".
+  out := out push: "BEGIN".
+  ret out join: "\n".
+].
+
+;; Name("a", "b", ...);
+call name: Text args: List[Text] -> Text [
+  ret ((name append: "(\"") append: (args join: "\", \"")) append: "\");".
+].
+
+;; The generated client and how many lines of each kind it holds.
+struct Generated { source: Text, ipv4: i32, ipv6: i32, prefixes: i32 }.
+
+generate step: i32 -> Result[Generated] [
+  lines := List empty: Text.
+  lines := lines push: (head name: "Main").
+  ;; Rotate the byte range so each octet takes every value once.
+  i := 0.
+  [ i < 256 ] whileTrue: [
+    raw := show address: Numbered { bits: 8,
+      groups: (#( 0, 1, 2, 3 ) collect: [ :j | remainder of: (i + (j * step)) by: 256 ]) }.
+    lines := lines push: (call name: "Canonical" args: #( raw, raw )).
+    i := i + 1.
+  ].
+  ipv4 := i.
+  ;; Each bit selects whether one group is zero. Nonzero groups stay distinct.
+  mask := 0.
+  [ mask < 256 ] whileTrue: [
+    groups := #( 0, 1, 2, 3, 4, 5, 6, 7 ) collect: [ :g |
+      ((remainder of: (mask / (power n: g)) by: 2) = 1) ifTrue: [ 0 ] ifFalse: [ 160 + g ] ].
+    raw := (groups collect: [ :g | upperHex4 value: g ]) join: ":".
+    lines := lines push: (call name: "Canonical" args: #( raw, (compressed groups: groups) )).
+    mask := mask + 1.
+  ].
+  ipv6 := mask.
+  prefixes := 0.
+  bases := List empty: Numbered.
+  #( "203.0.113.173", "a5a5:5a5a:1234:fedc:89ab:cdef:aaaa:5555" ) forEach: [ :text |
+    a := try parsed text: text.
+    bases := bases push: a.
+  ].
+  bases forEach: [ :address |
+    length := 0.
+    [ length <= (width address: address) ] whileTrue: [
+      slash := "/" append: (Text from: length).
+      first := fill address: address after: length ones: false.
+      last := fill address: address after: length ones: true.
+      ;; Flip only the last significant network bit to test the exact cutoff.
+      outside := (length = 0) ifTrue: [ "" ] ifFalse: [ show address: (flip address: address bit: length - 1) ].
+      lines := lines push: (call name: "Check" args: #( ((show address: address) append: slash),
+        ((show address: first) append: slash), (show address: first), (show address: last), outside )).
+      prefixes := prefixes + 1.
+      length := length + 1.
+    ].
+  ].
+  lines := lines push: "RETURN 0 END main; END Main.".
+  ret Ok { v: Generated { source: (lines join: "\n"), ipv4: ipv4, ipv6: ipv6, prefixes: prefixes } }.
+].
+
+;; The generated client's source, as vectors.py's client() gives it.
+export client step: i32 -> Result[Text] [
+  g := try generate step: step.
+  ret Ok { v: (g source) }.
+].
+
+;; --- the suite ------------------------------------------------------------------------------
+
+inside workspace: Suite::Workspace -> Result[Text] [
+  try Suite::addBoth workspace: workspace.
+  try Suite::bindImports workspace: workspace requiring: #( "Main", "Net.IP" ).
+  (workspace compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: "passed, without a compiler" } ].
+  try Suite::buildAndRunClean workspace: workspace flags: (List empty: Text) out: "ip-test"
+    building: 10min running: 30s.
+  report text: "Address, endpoint, prefix and invalid input checks passed".
+  g := try generate step: 61.
+  try Suite::write workspace: workspace relative: ((Suite::suiteName workspace: workspace) append: "/src/Main.ob")
+    content: (g source).
+  try Suite::buildAndRunClean workspace: workspace flags: (List empty: Text) out: "ip-test"
+    building: 10min running: 30s.
+  said := List empty: Text.
+  said := (said push: (Text from: (g ipv4))) push: "IPv4 vectors,".
+  said := (said push: (Text from: (g ipv6))) push: "IPv6 zero patterns and".
+  said := (said push: (Text from: (g prefixes))) push: "CIDR lengths passed".
+  report text: (said join: " ").
+  ret Ok { v: "passed" }.
+].
+
+;; --- entries ------------------------------------------------------------------------------
+
+export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
+  w := try Suite::open stdlib: stdlib suite: "ip" scratch: scratch gritpack: gritpack compiler: compiler.
+  ret Suite::close workspace: w outcome: (inside workspace: w).
+].

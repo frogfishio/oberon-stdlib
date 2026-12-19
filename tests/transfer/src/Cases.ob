@@ -1,0 +1,644 @@
+MODULE Cases;
+IMPORT IO, Bytes, T := IO.Transfer, S := Script, M := IO.Memory, B := IO.Buffered,
+       C := Counting, F := Frame;
+
+(* Hand-written acceptance cases. Expected values come from IO-TRANSFER-TESTS.md
+   and IO-TESTS.md, not from IO.Transfer. *)
+CONST Max = 9223372036854775807;
+
+PROCEDURE Range(start, count: INTEGER; VAR part: Bytes.Range);
+BEGIN part.start := start; part.count := count END Range;
+
+PROCEDURE Seed(VAR a: ARRAY OF BYTE);
+VAR i: INTEGER;
+BEGIN FOR i := 0 TO LEN(a) - 1 DO a[i] := 0C0H + i END END Seed;
+
+PROCEDURE Source(VAR a: ARRAY OF BYTE; start, count: INTEGER);
+VAR i: INTEGER;
+BEGIN Seed(a); FOR i := 0 TO count - 1 DO a[start + i] := S.Byte(i) END END Source;
+
+PROCEDURE Requested(p: S.Provider; i, start, count: INTEGER): BOOLEAN;
+VAR s, c: INTEGER;
+BEGIN S.Request(p, i, s, c); RETURN (s = start) & (c = count) END Requested;
+
+(* Bytes delivered into a[start, start + n) and guards elsewhere. *)
+PROCEDURE Delivered(a: ARRAY OF BYTE; start, n: INTEGER): BOOLEAN;
+VAR i: INTEGER; ok: BOOLEAN;
+BEGIN
+  ok := TRUE;
+  FOR i := 0 TO LEN(a) - 1 DO
+    IF (i >= start) & (i < start + n) THEN ok := ok & (a[i] = S.Byte(i - start))
+    ELSE ok := ok & (a[i] = 0C0H + i)
+    END
+  END;
+  RETURN ok
+END Delivered;
+
+PROCEDURE Sunk(p: S.Provider; n: INTEGER): BOOLEAN;
+VAR i: INTEGER; ok: BOOLEAN;
+BEGIN
+  ok := S.Accepted(p) = n;
+  FOR i := 0 TO n - 1 DO ok := ok & (S.Sunk(p, i) = S.Byte(i)) END;
+  RETURN ok
+END Sunk;
+
+(* E15 and E17 the IO.md way: the caller advances its own pending range. *)
+PROCEDURE StatelessResume;
+VAR p: S.Provider; a: ARRAY 6 OF BYTE; pending: Bytes.Range; n: INTEGER;
+BEGIN
+  S.Reset(p); S.Add(p, IO.Ok, 2); S.Add(p, IO.WouldBlock, 0); S.Add(p, IO.Ok, 2);
+  Source(a, 1, 4); Range(1, 4, pending); n := 77;
+  ASSERT(S.WriteAllRange(p, a, pending, n) = IO.WouldBlock); ASSERT(n = 2);
+  INC(pending.start, n); DEC(pending.count, n);
+  ASSERT(S.WriteAllRange(p, a, pending, n) = IO.Ok); ASSERT(n = 2);
+  ASSERT(S.Calls(p) = 3); ASSERT(Requested(p, 2, 3, 2)); ASSERT(Sunk(p, 4));
+  (* E16: the suffix call sees End only. The application owns the truncation. *)
+  S.Reset(p); S.Add(p, IO.Ok, 2); S.Add(p, IO.WouldBlock, 0); S.Add(p, IO.End, 0);
+  Seed(a); Range(1, 4, pending);
+  ASSERT(S.ReadExactRange(p, a, pending, n) = IO.WouldBlock); ASSERT(n = 2);
+  INC(pending.start, n); DEC(pending.count, n);
+  ASSERT(S.ReadExactRange(p, a, pending, n) = IO.End); ASSERT(n = 0);
+  ASSERT(Delivered(a, 1, 2)); ASSERT(S.Calls(p) = 3)
+END StatelessResume;
+
+(* The same scripts with one IO.Transfer.State kept across suspensions. *)
+PROCEDURE StatefulResume;
+VAR p: S.Provider; a: ARRAY 6 OF BYTE; t: T.State; part, rest: Bytes.Range; n: INTEGER;
+BEGIN
+  (* E17 · progress 1, 1, 2 over five requests, no byte repeated or skipped *)
+  S.Reset(p); S.Add(p, IO.Ok, 1); S.Add(p, IO.WouldBlock, 0); S.Add(p, IO.Ok, 1);
+  S.Add(p, IO.WouldBlock, 0); S.Add(p, IO.Ok, 2);
+  Seed(a); Range(1, 4, part); n := 77;
+  ASSERT(T.Begin(t, T.Read, LEN(a), part) = IO.Ok); ASSERT(T.Active(t));
+  ASSERT(S.ReadTransfer(p, a, t, n) = IO.WouldBlock); ASSERT(n = 1);
+  T.Rest(t, rest); ASSERT((rest.start = 2) & (rest.count = 3)); ASSERT(T.Active(t));
+  ASSERT(S.ReadTransfer(p, a, t, n) = IO.WouldBlock); ASSERT(n = 1);
+  ASSERT(S.ReadTransfer(p, a, t, n) = IO.Ok); ASSERT(n = 2);
+  ASSERT(S.Calls(p) = 5); ASSERT(Requested(p, 0, 1, 4)); ASSERT(Requested(p, 1, 2, 3));
+  ASSERT(Requested(p, 2, 2, 3)); ASSERT(Requested(p, 3, 3, 2)); ASSERT(Requested(p, 4, 3, 2));
+  ASSERT(Delivered(a, 1, 4)); ASSERT(T.Done(t) = 4); ASSERT(~T.Active(t));
+  (* A complete transfer makes no further call. *)
+  ASSERT(S.ReadTransfer(p, a, t, n) = IO.Ok); ASSERT(n = 0); ASSERT(S.Calls(p) = 5);
+  (* E16 stateful: the state remembers the field, so the stop is Truncated. *)
+  S.Reset(p); S.Add(p, IO.Ok, 2); S.Add(p, IO.WouldBlock, 0); S.Add(p, IO.End, 0);
+  Seed(a); ASSERT(T.Begin(t, T.Read, LEN(a), part) = IO.Ok);
+  ASSERT(S.ReadTransfer(p, a, t, n) = IO.WouldBlock); ASSERT(n = 2);
+  ASSERT(S.ReadTransfer(p, a, t, n) = IO.Truncated); ASSERT(n = 0);
+  ASSERT(T.Done(t) = 2); T.Rest(t, rest); ASSERT((rest.start = 3) & (rest.count = 2));
+  ASSERT(~T.Active(t)); ASSERT(Delivered(a, 1, 2));
+  (* End is stable: no further provider call. *)
+  ASSERT(S.ReadTransfer(p, a, t, n) = IO.Truncated); ASSERT(n = 0); ASSERT(S.Calls(p) = 3);
+  (* E15 stateful write and NoSpace as a resumable suspension *)
+  S.Reset(p); S.Add(p, IO.Ok, 2); S.Add(p, IO.WouldBlock, 0); S.Add(p, IO.NoSpace, 0);
+  S.Add(p, IO.Ok, 2);
+  Source(a, 1, 4); ASSERT(T.Begin(t, T.Write, LEN(a), part) = IO.Ok);
+  ASSERT(S.WriteTransfer(p, a, t, n) = IO.WouldBlock); ASSERT(n = 2);
+  ASSERT(S.WriteTransfer(p, a, t, n) = IO.NoSpace); ASSERT(n = 0); ASSERT(T.Active(t));
+  ASSERT(S.WriteTransfer(p, a, t, n) = IO.Ok); ASSERT(n = 2);
+  ASSERT(Sunk(p, 4)); ASSERT(Requested(p, 3, 3, 2)); ASSERT(S.Calls(p) = 4);
+  (* Busy from a provider (a pending connect) is resumable too. *)
+  S.Reset(p); S.Add(p, IO.Busy, 0); S.Add(p, IO.Ok, 4);
+  Seed(a); ASSERT(T.Begin(t, T.Read, LEN(a), part) = IO.Ok);
+  ASSERT(S.ReadTransfer(p, a, t, n) = IO.Busy); ASSERT(n = 0); ASSERT(T.Active(t));
+  ASSERT(S.ReadTransfer(p, a, t, n) = IO.Ok); ASSERT(n = 4); ASSERT(Delivered(a, 1, 4));
+  (* Terminal stops are latched: no provider call after Failed. *)
+  S.Reset(p); S.Add(p, IO.Ok, 1); S.Add(p, IO.Failed, 0); S.Add(p, IO.Ok, 3);
+  Seed(a); ASSERT(T.Begin(t, T.Read, LEN(a), part) = IO.Ok);
+  ASSERT(S.ReadTransfer(p, a, t, n) = IO.Failed); ASSERT(n = 1);
+  ASSERT(S.ReadTransfer(p, a, t, n) = IO.Failed); ASSERT(n = 0); ASSERT(S.Calls(p) = 2);
+  ASSERT(~T.Active(t)); ASSERT(~T.Cancel(t))
+END StatefulResume;
+
+PROCEDURE Cancellation;
+VAR p: S.Provider; a: ARRAY 6 OF BYTE; t: T.State; part, rest: Bytes.Range; n: INTEGER;
+BEGIN
+  S.Reset(p); S.Add(p, IO.Ok, 2); S.Add(p, IO.WouldBlock, 0); S.Add(p, IO.Ok, 2);
+  Source(a, 1, 4); Range(1, 4, part);
+  ASSERT(T.Begin(t, T.Write, LEN(a), part) = IO.Ok);
+  ASSERT(S.WriteTransfer(p, a, t, n) = IO.WouldBlock); ASSERT(n = 2);
+  ASSERT(T.Cancel(t)); ASSERT(~T.Active(t)); ASSERT(~T.Cancel(t));
+  (* Confirmed progress and the unsent suffix survive cancellation. *)
+  ASSERT(T.Done(t) = 2); T.Rest(t, rest); ASSERT((rest.start = 3) & (rest.count = 2));
+  ASSERT(S.WriteTransfer(p, a, t, n) = IO.Closed); ASSERT(n = 0);
+  ASSERT(S.Calls(p) = 2); ASSERT(Sunk(p, 2));
+  (* Cancelling before the first round: no provider call at all. *)
+  S.Reset(p); S.Add(p, IO.Ok, 4);
+  ASSERT(T.Begin(t, T.Read, LEN(a), part) = IO.Ok); ASSERT(T.Cancel(t));
+  Seed(a); ASSERT(S.ReadTransfer(p, a, t, n) = IO.Closed); ASSERT(n = 0);
+  ASSERT(S.Calls(p) = 0); ASSERT(Delivered(a, 1, 0));
+  (* Nothing to cancel once complete, or for a zero or invalid request. *)
+  S.Reset(p); S.Add(p, IO.Ok, 4);
+  ASSERT(T.Begin(t, T.Read, LEN(a), part) = IO.Ok);
+  ASSERT(S.ReadTransfer(p, a, t, n) = IO.Ok); ASSERT(~T.Cancel(t));
+  ASSERT(S.ReadTransfer(p, a, t, n) = IO.Ok); ASSERT(n = 0);
+  Range(6, 0, part); ASSERT(T.Begin(t, T.Read, LEN(a), part) = IO.Ok); ASSERT(~T.Cancel(t));
+  Range(7, 0, part); ASSERT(T.Begin(t, T.Read, LEN(a), part) = IO.InvalidRange);
+  ASSERT(~T.Cancel(t)); ASSERT(~T.Active(t))
+END Cancellation;
+
+(* Bounded work: a round makes at most min(limit, remaining) provider calls. *)
+PROCEDURE Budget;
+VAR p: S.Provider; a: ARRAY 6 OF BYTE; t: T.State; part: Bytes.Range; n: INTEGER;
+BEGIN
+  S.Reset(p); S.Add(p, IO.Ok, 1); S.Add(p, IO.Ok, 1); S.Add(p, IO.Ok, 1); S.Add(p, IO.Ok, 1);
+  S.Add(p, IO.Failed, 0);
+  Seed(a); Range(1, 4, part);
+  ASSERT(T.Begin(t, T.Read, LEN(a), part) = IO.Ok);
+  ASSERT(~T.Limit(t, 0)); ASSERT(~T.Limit(t, -1)); ASSERT(T.Limit(t, 3));
+  ASSERT(S.ReadTransfer(p, a, t, n) = IO.Busy); ASSERT(n = 3); ASSERT(S.Calls(p) = 3);
+  ASSERT(T.Active(t));
+  ASSERT(S.ReadTransfer(p, a, t, n) = IO.Ok); ASSERT(n = 1); ASSERT(S.Calls(p) = 4);
+  ASSERT(Delivered(a, 1, 4));
+  (* One call per round walks the suffix rule step by step. *)
+  S.Reset(p); S.Add(p, IO.Ok, 2); S.Add(p, IO.Ok, 2);
+  Seed(a); ASSERT(T.Begin(t, T.Read, LEN(a), part) = IO.Ok); ASSERT(T.Limit(t, 1));
+  ASSERT(S.ReadTransfer(p, a, t, n) = IO.Busy); ASSERT(n = 2);
+  ASSERT(S.ReadTransfer(p, a, t, n) = IO.Ok); ASSERT(n = 2);
+  ASSERT(Requested(p, 1, 3, 2)); ASSERT(Delivered(a, 1, 4))
+END Budget;
+
+(* The state machine refuses misuse without disturbing the transfer. *)
+PROCEDURE Misuse;
+VAR p: S.Provider; a: ARRAY 6 OF BYTE; b: ARRAY 5 OF BYTE; t, z: T.State;
+    part, rest: Bytes.Range; n, start, count: INTEGER;
+BEGIN
+  S.Reset(p); S.Add(p, IO.Ok, 2); S.Add(p, IO.WouldBlock, 0); S.Add(p, IO.Ok, 2);
+  Seed(a); Range(1, 4, part);
+  ASSERT(T.Begin(t, T.Read, LEN(a), part) = IO.Ok);
+  ASSERT(S.ReadTransfer(p, a, t, n) = IO.WouldBlock); ASSERT(n = 2);
+  (* A different array length on resume is refused before any call. *)
+  n := 77; ASSERT(S.ReadTransfer(p, b, t, n) = IO.InvalidRange); ASSERT(n = 0);
+  ASSERT(S.Calls(p) = 2); ASSERT(T.Active(t));
+  (* A write pump on a read transfer is refused too. *)
+  n := 77; ASSERT(S.WriteTransfer(p, a, t, n) = IO.InvalidRange); ASSERT(n = 0);
+  ASSERT(S.ReadTransfer(p, a, t, n) = IO.Ok); ASSERT(n = 2); ASSERT(Delivered(a, 1, 4));
+  (* A zero state never touches a provider. *)
+  n := 77; ASSERT(S.ReadTransfer(p, a, z, n) = IO.InvalidRange); ASSERT(n = 0);
+  ASSERT(S.Calls(p) = 3);
+  (* Step without an offered request is a contract fault. The first stop stays. *)
+  ASSERT(T.Begin(t, T.Read, LEN(a), part) = IO.Ok);
+  T.Resume(t, T.Read, LEN(a)); T.Step(t, IO.Ok, 1);
+  ASSERT(T.Finish(t, n) = IO.ProviderError); ASSERT(n = 0); ASSERT(~T.Active(t));
+  T.Step(t, IO.Failed, 0); ASSERT(T.Finish(t, n) = IO.ProviderError);
+  (* Next is idempotent until Step. Finish twice reports progress once. *)
+  ASSERT(T.Begin(t, T.Write, LEN(a), part) = IO.Ok); T.Resume(t, T.Write, LEN(a));
+  ASSERT(T.Next(t, start, count)); ASSERT((start = 1) & (count = 4));
+  ASSERT(T.Next(t, start, count)); ASSERT((start = 1) & (count = 4));
+  T.Step(t, IO.Ok, 3);
+  ASSERT(T.Next(t, start, count)); ASSERT((start = 4) & (count = 1));
+  T.Step(t, IO.Ok, 1); ASSERT(~T.Next(t, start, count));
+  ASSERT(T.Finish(t, n) = IO.Ok); ASSERT(n = 4);
+  ASSERT(T.Finish(t, n) = IO.Ok); ASSERT(n = 0);
+  (* Unknown status codes and Truncated from a provider are contract faults. *)
+  ASSERT(T.Begin(t, T.Read, LEN(a), part) = IO.Ok); T.Resume(t, T.Read, LEN(a));
+  ASSERT(T.Next(t, start, count)); T.Step(t, 99, 0);
+  ASSERT(T.Finish(t, n) = IO.ProviderError);
+  (* Coordinates at the representable limit. *)
+  Range(Max, 0, part); ASSERT(T.Begin(t, T.Read, Max, part) = IO.Ok);
+  Range(Max - 1, 1, part); ASSERT(T.Begin(t, T.Write, Max, part) = IO.Ok);
+  T.Rest(t, rest); ASSERT((rest.start = Max - 1) & (rest.count = 1));
+  ASSERT(T.Begin(t, 0, LEN(a), part) = IO.InvalidRange);
+  ASSERT(T.Begin(t, 3, LEN(a), part) = IO.InvalidRange)
+END Misuse;
+
+(* T16. After one accepted byte and a suspension, a second Step without an
+   intervening Next is a contract fault: ProviderError latches over the
+   suspension. after = TRUE puts a Finish (ending the round) between the
+   suspension and the stray Step. The accepted prefix, Done and Rest stay. *)
+PROCEDURE StrayAfter(direction, suspension, status, k: INTEGER; after: BOOLEAN): BOOLEAN;
+VAR t: T.State; part, rest: Bytes.Range; n, start, count: INTEGER; ok: BOOLEAN;
+BEGIN
+  Range(1, 4, part);
+  ok := T.Begin(t, direction, 6, part) = IO.Ok;
+  T.Resume(t, direction, 6);
+  ok := ok & T.Next(t, start, count) & (start = 1) & (count = 4);
+  T.Step(t, IO.Ok, 1);
+  ok := ok & T.Next(t, start, count) & (start = 2) & (count = 3);
+  T.Step(t, suspension, 0);
+  IF after THEN
+    ok := ok & (T.Finish(t, n) = suspension) & (n = 1) & T.Active(t)
+  END;
+  T.Step(t, status, k);
+  ok := ok & ~T.Next(t, start, count) & ~T.Active(t) & ~T.Cancel(t);
+  IF after THEN ok := ok & (T.Finish(t, n) = IO.ProviderError) & (n = 0)
+  ELSE ok := ok & (T.Finish(t, n) = IO.ProviderError) & (n = 1)
+  END;
+  T.Rest(t, rest);
+  ok := ok & (T.Done(t) = 1) & (rest.start = 2) & (rest.count = 3);
+  (* Latched: a later round offers nothing and keeps the fault. *)
+  T.Resume(t, direction, 6);
+  ok := ok & ~T.Next(t, start, count) & (T.Finish(t, n) = IO.ProviderError) & (n = 0)
+       & (T.Done(t) = 1);
+  RETURN ok
+END StrayAfter;
+
+(* T17. A latched stop survives a stray Step. result is what Finish reports. *)
+PROCEDURE StopKept(direction, stop, result: INTEGER): BOOLEAN;
+VAR t: T.State; part, rest: Bytes.Range; n, start, count: INTEGER; ok: BOOLEAN;
+BEGIN
+  Range(1, 4, part);
+  ok := T.Begin(t, direction, 6, part) = IO.Ok;
+  T.Resume(t, direction, 6);
+  ok := ok & T.Next(t, start, count);
+  T.Step(t, IO.Ok, 1);
+  ok := ok & T.Next(t, start, count);
+  T.Step(t, stop, 0);
+  T.Step(t, IO.Ok, 1); T.Step(t, IO.WouldBlock, 0);
+  ok := ok & ~T.Next(t, start, count) & ~T.Active(t)
+       & (T.Finish(t, n) = result) & (n = 1);
+  T.Rest(t, rest);
+  ok := ok & (T.Done(t) = 1) & (rest.start = 2) & (rest.count = 3);
+  RETURN ok
+END StopKept;
+
+PROCEDURE StraySteps;
+VAR d, i, s: INTEGER;
+BEGIN
+  (* Every suspension, legal per direction, with three stray outcomes. *)
+  FOR d := T.Read TO T.Write DO
+    FOR i := 0 TO 3 DO
+      IF i = 0 THEN s := IO.WouldBlock ELSIF i = 1 THEN s := IO.Busy
+      ELSIF i = 2 THEN s := IO.InvalidRange ELSE s := IO.NoSpace
+      END;
+      IF (s # IO.NoSpace) OR (d = T.Write) THEN
+        ASSERT(StrayAfter(d, s, IO.Ok, 1, FALSE));
+        ASSERT(StrayAfter(d, s, s, 0, FALSE));
+        ASSERT(StrayAfter(d, s, IO.Failed, 0, FALSE));
+        ASSERT(StrayAfter(d, s, IO.Ok, 1, TRUE))
+      END
+    END
+  END;
+  (* T17. Latched stops are kept, End after progress is Truncated. *)
+  ASSERT(StopKept(T.Read, IO.End, IO.Truncated));
+  FOR d := T.Read TO T.Write DO
+    ASSERT(StopKept(d, IO.Closed, IO.Closed)); ASSERT(StopKept(d, IO.Failed, IO.Failed));
+    ASSERT(StopKept(d, IO.NoProgress, IO.NoProgress));
+    ASSERT(StopKept(d, IO.ProviderError, IO.ProviderError))
+  END
+END StraySteps;
+
+(* One round of the scripted pump in either direction. *)
+PROCEDURE Round(VAR p: S.Provider; direction: INTEGER; VAR a: ARRAY OF BYTE;
+                VAR t: T.State; VAR n: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF direction = T.Read THEN status := S.ReadTransfer(p, a, t, n)
+  ELSE status := S.WriteTransfer(p, a, t, n)
+  END;
+  RETURN status
+END Round;
+
+(* A fresh (1,4) of six with a limit, read guards or write source in place. *)
+PROCEDURE Fresh(direction, limit: INTEGER; VAR a: ARRAY OF BYTE; VAR t: T.State): BOOLEAN;
+VAR part: Bytes.Range;
+BEGIN
+  Range(1, 4, part);
+  IF direction = T.Read THEN Seed(a) ELSE Source(a, 1, 4) END;
+  RETURN (T.Begin(t, direction, LEN(a), part) = IO.Ok) & T.Limit(t, limit)
+END Fresh;
+
+(* Still active with done bytes confirmed and the suffix after them pending. *)
+PROCEDURE Pending(t: T.State; done: INTEGER): BOOLEAN;
+VAR rest: Bytes.Range;
+BEGIN
+  T.Rest(t, rest);
+  RETURN T.Active(t) & (T.Done(t) = done) & (rest.start = 1 + done) & (rest.count = 4 - done)
+END Pending;
+
+(* All four bytes arrived exactly once: delivered to a, or sunk by p. *)
+PROCEDURE Complete(p: S.Provider; direction: INTEGER; a: ARRAY OF BYTE; t: T.State): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := ~T.Active(t) & (T.Done(t) = 4);
+  IF direction = T.Read THEN ok := ok & Delivered(a, 1, 4) ELSE ok := ok & Sunk(p, 4) END;
+  RETURN ok
+END Complete;
+
+(* T18 to T21. Busy has two causes, an exhausted call budget and a provider
+   Busy, and Finish reports both as Busy with the transfer active. Busy with
+   n = 0 identifies the provider only on the first Finish of a round driven
+   until Next returned FALSE: a repeated Finish reports zero fresh progress. *)
+PROCEDURE BusyCauses;
+VAR d, n, start, count: INTEGER; p: S.Provider; a: ARRAY 6 OF BYTE; t: T.State;
+BEGIN
+  FOR d := T.Read TO T.Write DO
+    (* T18. The independent counterexample, driven by hand without a provider:
+       Limit 1, one accepted byte, then Finish twice. *)
+    ASSERT(Fresh(d, 1, a, t)); T.Resume(t, d, LEN(a));
+    ASSERT(T.Next(t, start, count)); ASSERT((start = 1) & (count = 4));
+    T.Step(t, IO.Ok, 1); ASSERT(~T.Next(t, start, count));
+    ASSERT(T.Finish(t, n) = IO.Busy); ASSERT(n = 1); ASSERT(Pending(t, 1));
+    ASSERT(T.Finish(t, n) = IO.Busy); ASSERT(n = 0); ASSERT(Pending(t, 1));
+
+    (* T19. Budget stop on a scripted provider that never reports Busy. *)
+    S.Reset(p); S.Add(p, IO.Ok, 1); S.Add(p, IO.Ok, 3);
+    ASSERT(Fresh(d, 1, a, t));
+    ASSERT(Round(p, d, a, t, n) = IO.Busy); ASSERT(n = 1); ASSERT(Pending(t, 1));
+    ASSERT(S.Calls(p) = 1);
+    ASSERT(T.Finish(t, n) = IO.Busy); ASSERT(n = 0); ASSERT(Pending(t, 1));
+    ASSERT(T.Finish(t, n) = IO.Busy); ASSERT(n = 0); ASSERT(Pending(t, 1));
+    ASSERT(S.Calls(p) = 1);
+    ASSERT(Round(p, d, a, t, n) = IO.Ok); ASSERT(n = 3); ASSERT(S.Calls(p) = 2);
+    ASSERT(Requested(p, 1, 2, 3)); ASSERT(Complete(p, d, a, t));
+    ASSERT(T.Finish(t, n) = IO.Ok); ASSERT(n = 0);
+
+    (* T20. Provider Busy with budget left and no prior progress. *)
+    S.Reset(p); S.Add(p, IO.Busy, 0); S.Add(p, IO.Ok, 4);
+    ASSERT(Fresh(d, 5, a, t));
+    ASSERT(Round(p, d, a, t, n) = IO.Busy); ASSERT(n = 0); ASSERT(Pending(t, 0));
+    ASSERT(S.Calls(p) = 1);
+    ASSERT(T.Finish(t, n) = IO.Busy); ASSERT(n = 0); ASSERT(Pending(t, 0));
+    ASSERT(S.Calls(p) = 1);
+    ASSERT(Round(p, d, a, t, n) = IO.Ok); ASSERT(n = 4); ASSERT(S.Calls(p) = 2);
+    ASSERT(Requested(p, 1, 1, 4)); ASSERT(Complete(p, d, a, t));
+
+    (* T21. Provider Busy with budget left after one accepted byte. *)
+    S.Reset(p); S.Add(p, IO.Ok, 1); S.Add(p, IO.Busy, 0); S.Add(p, IO.Ok, 3);
+    ASSERT(Fresh(d, 5, a, t));
+    ASSERT(Round(p, d, a, t, n) = IO.Busy); ASSERT(n = 1); ASSERT(Pending(t, 1));
+    ASSERT(S.Calls(p) = 2); ASSERT(Requested(p, 1, 2, 3));
+    ASSERT(T.Finish(t, n) = IO.Busy); ASSERT(n = 0); ASSERT(Pending(t, 1));
+    ASSERT(S.Calls(p) = 2);
+    ASSERT(Round(p, d, a, t, n) = IO.Ok); ASSERT(n = 3); ASSERT(S.Calls(p) = 3);
+    ASSERT(Requested(p, 2, 2, 3)); ASSERT(Complete(p, d, a, t))
+  END
+END BusyCauses;
+
+(* A01 to A03 and A10 on IO.Memory. *)
+PROCEDURE Memory;
+VAR s, s2: M.Source; k: M.Sink; store: ARRAY 4 OF BYTE; copy: ARRAY 4 OF BYTE;
+    dst: ARRAY 6 OF BYTE; small: ARRAY 4 OF BYTE; sink: ARRAY 5 OF BYTE;
+    packet: ARRAY 6 OF BYTE; live: Bytes.Range; n, i: INTEGER;
+BEGIN
+  FOR i := 0 TO 3 DO store[i] := S.Byte(i); copy[i] := S.Byte(i) END;
+  ASSERT(~M.InitSource(s, -1));
+  ASSERT(M.InitSource(s, 2)); Seed(dst); n := 77;
+  ASSERT(M.ReadSome(s, store, dst, 1, 4, n) = IO.Ok); ASSERT(n = 2);
+  ASSERT(M.ReadSome(s, store, dst, 3, 3, n) = IO.End); ASSERT(n = 0);
+  ASSERT(M.ReadSome(s, store, dst, 3, 0, n) = IO.Ok); ASSERT(n = 0);
+  ASSERT(Delivered(dst, 1, 2)); ASSERT(M.Offset(s) = 2);
+  ASSERT(M.InitSource(s, 2)); Seed(small); n := 77;
+  ASSERT(M.ReadExact(s, store, small, n) = IO.Truncated); ASSERT(n = 2);
+  ASSERT(Delivered(small, 0, 2));   (* no stale 33 44 tail *)
+  ASSERT(M.ReadExact(s, store, small, n) = IO.End); ASSERT(n = 0);
+  ASSERT(M.InitSource(s, 5)); ASSERT(M.ReadExact(s, store, small, n) = IO.InvalidRange);
+  ASSERT(n = 0); ASSERT(M.Offset(s) = 0);
+  (* A02 · three bytes free, four offered *)
+  Seed(sink); Source(packet, 1, 4); ASSERT(M.InitSink(k, 3)); ASSERT(~M.InitSink(k, -1));
+  ASSERT(M.WriteSome(k, sink, packet, 1, 4, n) = IO.Ok); ASSERT(n = 3);
+  ASSERT(M.WriteSome(k, sink, packet, 4, 1, n) = IO.NoSpace); ASSERT(n = 0);
+  Seed(sink); ASSERT(M.InitSink(k, 3)); Range(1, 4, live);
+  ASSERT(M.WriteAllRange(k, sink, packet, live, n) = IO.NoSpace); ASSERT(n = 3);
+  ASSERT(M.Used(k) = 3); ASSERT(Delivered(sink, 0, 3));   (* guards past the limit survive *)
+  (* A03 · independent sources, and a forwarded alias updates the original *)
+  ASSERT(M.InitSource(s, 4)); ASSERT(M.InitSource(s2, 4)); Seed(dst);
+  ASSERT(M.ReadExactRange(s, store, dst, live, n) = IO.Ok); ASSERT(M.Offset(s) = 4);
+  ASSERT(M.Offset(s2) = 0); Seed(small);
+  ASSERT(M.ReadExact(s2, copy, small, n) = IO.Ok); ASSERT(Delivered(small, 0, 4));
+  (* A10 · only the live prefix of a reused packet is sent *)
+  ASSERT(M.InitSink(k, 5)); Seed(sink); Source(packet, 0, 6);
+  ASSERT(Bytes.Prefix(packet, 2, live));
+  ASSERT(M.WriteAllRange(k, sink, packet, live, n) = IO.Ok); ASSERT(n = 2);
+  ASSERT(Delivered(sink, 0, 2));
+  ASSERT(M.InitSink(k, 5)); ASSERT(M.WriteAll(k, sink, packet, n) = IO.NoSpace); ASSERT(n = 5);
+  ASSERT(M.InitSink(k, 0)); ASSERT(M.WriteAll(k, sink, packet, n) = IO.NoSpace); ASSERT(n = 0);
+  ASSERT(M.InitSink(k, 6)); ASSERT(M.WriteAll(k, sink, packet, n) = IO.InvalidRange);
+  ASSERT(n = 0); ASSERT(M.Used(k) = 0);
+  (* A04 · the original direct calls keep their conventions *)
+  i := 1; ASSERT(M.Read(store, i, small) = 3); ASSERT(i = 4);
+  i := 5; ASSERT(M.Read(store, i, small) = -1); ASSERT(i = 5);
+  i := 0; ASSERT(M.Write(small, i, store, 4) = 4); ASSERT(i = 4)
+END Memory;
+
+(* Ring wrap: one span per call, a full ring suspends with the suffix kept. *)
+PROCEDURE Ring;
+VAR b, z: B.Buffer; ring: ARRAY 5 OF BYTE; src: ARRAY 6 OF BYTE; dst: ARRAY 6 OF BYTE;
+    three: ARRAY 3 OF BYTE; t: T.State; part, rest: Bytes.Range; n, i: INTEGER;
+BEGIN
+  B.Init(b, ring); Source(src, 0, 6); Seed(dst);
+  Range(0, 3, part);
+  ASSERT(B.WriteAllRange(b, ring, src, part, n) = IO.Ok); ASSERT(n = 3);
+  ASSERT(B.ReadExactRange(b, ring, dst, part, n) = IO.Ok); ASSERT(n = 3);
+  ASSERT(Delivered(dst, 0, 3));
+  (* head = tail = 3: four bytes wrap after two *)
+  Source(src, 1, 4); Range(1, 4, part);
+  ASSERT(B.WriteAllRange(b, ring, src, part, n) = IO.Ok); ASSERT(n = 4);
+  ASSERT(B.Pending(b) = 4);
+  Seed(dst); ASSERT(B.ReadExactRange(b, ring, dst, part, n) = IO.Ok); ASSERT(n = 4);
+  ASSERT(Delivered(dst, 1, 4)); ASSERT(B.Pending(b) = 0);
+  (* A full ring suspends mid-field. Drain, then resume the same state. *)
+  Source(src, 0, 6); Range(0, 6, part);
+  ASSERT(T.Begin(t, T.Write, LEN(src), part) = IO.Ok);
+  ASSERT(B.WriteTransfer(b, ring, src, t, n) = IO.WouldBlock); ASSERT(n = 5);
+  T.Rest(t, rest); ASSERT((rest.start = 5) & (rest.count = 1));
+  ASSERT(B.ReadExact(b, ring, three, n) = IO.Ok); ASSERT(n = 3);
+  FOR i := 0 TO 2 DO ASSERT(three[i] = S.Byte(i)) END;
+  ASSERT(B.WriteTransfer(b, ring, src, t, n) = IO.Ok); ASSERT(n = 1);
+  ASSERT(B.ReadExact(b, ring, three, n) = IO.Ok);
+  FOR i := 0 TO 2 DO ASSERT(three[i] = S.Byte(3 + i)) END;
+  (* An empty ring suspends a read. The state picks up as bytes arrive. *)
+  Seed(dst); Range(1, 4, part);
+  ASSERT(T.Begin(t, T.Read, LEN(dst), part) = IO.Ok);
+  ASSERT(B.ReadTransfer(b, ring, dst, t, n) = IO.WouldBlock); ASSERT(n = 0);
+  Source(src, 0, 2); Range(0, 2, part);
+  ASSERT(B.WriteAllRange(b, ring, src, part, n) = IO.Ok);
+  ASSERT(B.ReadTransfer(b, ring, dst, t, n) = IO.WouldBlock); ASSERT(n = 2);
+  ASSERT(B.WriteAllRange(b, ring, src, part, n) = IO.Ok);
+  ASSERT(B.ReadTransfer(b, ring, dst, t, n) = IO.Ok); ASSERT(n = 2);
+  ASSERT(dst[1] = S.Byte(0)); ASSERT(dst[2] = S.Byte(1));
+  ASSERT(dst[3] = S.Byte(0)); ASSERT(dst[4] = S.Byte(1));
+  ASSERT(dst[0] = 0C0H); ASSERT(dst[5] = 0C5H);
+  (* Storage of another size is refused. A zero ring is closed. *)
+  B.Init(b, three);
+  ASSERT(B.ReadExact(b, ring, dst, n) = IO.InvalidRange); ASSERT(n = 0);
+  ASSERT(B.WriteAll(z, ring, src, n) = IO.Closed); ASSERT(n = 0)
+END Ring;
+
+(* Case C and A05 with the third-party wrapper. *)
+PROCEDURE Counted;
+VAR w: C.Writer; r: C.Reader; store: ARRAY 2 OF BYTE; data: ARRAY 4 OF BYTE;
+    four: ARRAY 4 OF BYTE; src: ARRAY 2 OF BYTE; n: INTEGER;
+BEGIN
+  src[0] := 0; src[1] := 42;
+  ASSERT(C.InitWriter(w, 2, 1)); ASSERT(~C.InitWriter(w, 2, 0));
+  ASSERT(C.WriteAll(w, store, src, n) = IO.Ok); ASSERT(n = 2);
+  ASSERT(C.WriterCalls(w) = 2); ASSERT(C.WriterBytes(w) = 2); ASSERT(M.Used(w.inner) = 2);
+  ASSERT((store[0] = 0) & (store[1] = 42));
+  (* A05 adapted: the inner sink stops after two bytes *)
+  Source(four, 0, 4); ASSERT(C.InitWriter(w, 2, 1));
+  ASSERT(C.WriteAll(w, store, four, n) = IO.NoSpace); ASSERT(n = 2);
+  ASSERT(C.WriterCalls(w) = 3); ASSERT(C.WriterBytes(w) = 2); ASSERT(M.Used(w.inner) = 2);
+  ASSERT((store[0] = S.Byte(0)) & (store[1] = S.Byte(1)));
+  (* One byte per call: exactly one provider call per byte and no probe *)
+  Source(data, 0, 4); ASSERT(C.InitReader(r, 4, 1)); Seed(four);
+  ASSERT(C.ReadExact(r, data, four, n) = IO.Ok); ASSERT(n = 4);
+  ASSERT(C.ReaderCalls(r) = 4); ASSERT(C.ReaderBytes(r) = 4); ASSERT(Delivered(four, 0, 4));
+  ASSERT(C.ReadExact(r, data, four, n) = IO.End); ASSERT(C.ReaderCalls(r) = 5)
+END Counted;
+
+(* Bounded work at scale: N one-byte calls for N bytes, never more. *)
+PROCEDURE Scale;
+VAR r: C.Reader; w: C.Writer; data: ARRAY 1000 OF BYTE; out: ARRAY 1000 OF BYTE;
+    t: T.State; part: Bytes.Range; n, i, rounds, status: INTEGER;
+BEGIN
+  FOR i := 0 TO 999 DO data[i] := i MOD 251 END;
+  ASSERT(C.InitReader(r, 1000, 1));
+  ASSERT(C.ReadExact(r, data, out, n) = IO.Ok); ASSERT(n = 1000);
+  ASSERT(C.ReaderCalls(r) = 1000);
+  FOR i := 0 TO 999 DO ASSERT(out[i] = i MOD 251) END;
+  ASSERT(C.InitWriter(w, 1000, 7)); Range(0, 1000, part);
+  ASSERT(T.Begin(t, T.Write, LEN(data), part) = IO.Ok); ASSERT(T.Limit(t, 10));
+  rounds := 0;
+  REPEAT
+    INC(rounds); i := C.WriterCalls(w); n := -1;
+    status := C.WriteTransfer(w, out, data, t, n);
+    ASSERT(C.WriterCalls(w) - i <= 10);
+    IF T.Active(t) THEN ASSERT((status = IO.Busy) & (n = 70)) ELSE ASSERT(status = IO.Ok) END
+  UNTIL ~T.Active(t);
+  ASSERT(rounds = 15); ASSERT(C.WriterCalls(w) = 143); ASSERT(C.WriterBytes(w) = 1000);
+  FOR i := 0 TO 999 DO ASSERT(out[i] = i MOD 251) END
+END Scale;
+
+(* A06 · forward one chunk: R W W W W R, one provider call per step. *)
+PROCEDURE Forward;
+VAR rd, wr: S.Provider; scratch: ARRAY 4 OF BYTE; t: T.State; part, rest: Bytes.Range;
+    n, status, i: INTEGER;
+BEGIN
+  S.Reset(rd); S.Add(rd, IO.Ok, 4); S.Add(rd, IO.End, 0);
+  S.Reset(wr); S.Add(wr, IO.Ok, 1); S.Add(wr, IO.WouldBlock, 0); S.Add(wr, IO.Ok, 2);
+  S.Add(wr, IO.Ok, 1);
+  ASSERT(S.ReadSome(rd, scratch, 0, LEN(scratch), n) = IO.Ok); ASSERT(n = 4);
+  Range(0, n, part); ASSERT(T.Begin(t, T.Write, LEN(scratch), part) = IO.Ok);
+  ASSERT(T.Limit(t, 1));
+  T.Rest(t, rest); ASSERT((rest.start = 0) & (rest.count = 4));
+  ASSERT(S.WriteTransfer(wr, scratch, t, n) = IO.Busy); ASSERT(n = 1);
+  T.Rest(t, rest); ASSERT((rest.start = 1) & (rest.count = 3));
+  ASSERT(S.WriteTransfer(wr, scratch, t, n) = IO.WouldBlock); ASSERT(n = 0);
+  T.Rest(t, rest); ASSERT((rest.start = 1) & (rest.count = 3));
+  ASSERT(S.WriteTransfer(wr, scratch, t, n) = IO.Busy); ASSERT(n = 2);
+  T.Rest(t, rest); ASSERT((rest.start = 3) & (rest.count = 1));
+  ASSERT(S.WriteTransfer(wr, scratch, t, n) = IO.Ok); ASSERT(n = 1);
+  T.Rest(t, rest); ASSERT((rest.start = 4) & (rest.count = 0));
+  ASSERT(S.Calls(rd) = 1);   (* no refill while output was pending *)
+  status := S.ReadSome(rd, scratch, 0, LEN(scratch), n);
+  ASSERT((status = IO.End) & (n = 0)); ASSERT(S.Calls(wr) = 4); ASSERT(Sunk(wr, 4));
+  (* D04 · the writer fails after one of four bytes *)
+  S.Reset(rd); S.Add(rd, IO.Ok, 4); S.Reset(wr); S.Add(wr, IO.Ok, 1); S.Add(wr, IO.Failed, 0);
+  ASSERT(S.ReadSome(rd, scratch, 0, LEN(scratch), n) = IO.Ok); ASSERT(n = 4);
+  Range(0, n, part); ASSERT(T.Begin(t, T.Write, LEN(scratch), part) = IO.Ok);
+  ASSERT(S.WriteTransfer(wr, scratch, t, n) = IO.Failed); ASSERT(n = 1);
+  T.Rest(t, rest); ASSERT((rest.start = 1) & (rest.count = 3)); ASSERT(T.Done(t) = 1);
+  FOR i := 1 TO 3 DO ASSERT(scratch[i] = S.Byte(i)) END;   (* unsent bytes intact *)
+  ASSERT(S.Calls(rd) = 1)
+END Forward;
+
+(* A07 and case A: the unchanged Frame consumer over five providers.
+   Stream 00 03 41 42 43. EOF after 0 or 5 bytes is clean, else truncated. *)
+PROCEDURE Expect(status, size: INTEGER; r: F.Reader; cut: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  IF cut = 5 THEN
+    ok := (status = IO.Ok) & (size = 3) & (r.data[2] = 41H) & (r.data[3] = 42H) & (r.data[4] = 43H)
+  ELSIF cut = 0 THEN ok := (status = IO.End) & (size = 0)
+  ELSE ok := (status = IO.Truncated) & (size = 0)
+  END;
+  RETURN ok
+END Expect;
+
+PROCEDURE Message(VAR m: ARRAY OF BYTE);
+BEGIN m[0] := 0; m[1] := 3; m[2] := 41H; m[3] := 42H; m[4] := 43H END Message;
+
+PROCEDURE ScriptFrame(cut: INTEGER): BOOLEAN;
+VAR p: S.Provider; r: F.Reader; m: ARRAY 5 OF BYTE; start, count, got, status, size, i: INTEGER;
+BEGIN
+  Message(m); S.Reset(p); S.Feed(p, m);
+  (* header in two one-byte reads, payload split 1 and 2 *)
+  IF cut = 5 THEN S.Add(p, IO.Ok, 1); S.Add(p, IO.Ok, 1); S.Add(p, IO.Ok, 1); S.Add(p, IO.Ok, 2)
+  ELSE FOR i := 1 TO cut DO S.Add(p, IO.Ok, 1) END; S.Add(p, IO.End, 0)
+  END;
+  F.Begin(r); F.Resume(r);
+  WHILE F.Next(r, start, count) DO
+    status := S.ReadSome(p, r.data, start, count, got);
+    F.Step(r, status, got)
+  END;
+  status := F.Finish(r, size);
+  RETURN Expect(status, size, r, cut)
+END ScriptFrame;
+
+PROCEDURE MemoryFrame(cut: INTEGER): BOOLEAN;
+VAR s: M.Source; r: F.Reader; m: ARRAY 5 OF BYTE; start, count, got, status, size: INTEGER;
+    ok: BOOLEAN;
+BEGIN
+  Message(m); ASSERT(M.InitSource(s, cut));
+  F.Begin(r); F.Resume(r);
+  WHILE F.Next(r, start, count) DO
+    status := M.ReadSome(s, m, r.data, start, count, got);
+    F.Step(r, status, got)
+  END;
+  status := F.Finish(r, size); ok := Expect(status, size, r, cut);
+  IF cut = 5 THEN   (* a further frame finds a clean end *)
+    F.Begin(r); F.Resume(r);
+    WHILE F.Next(r, start, count) DO
+      status := M.ReadSome(s, m, r.data, start, count, got);
+      F.Step(r, status, got)
+    END;
+    ok := ok & (F.Finish(r, size) = IO.End)
+  END;
+  RETURN ok
+END MemoryFrame;
+
+PROCEDURE CountedFrame(cut: INTEGER): BOOLEAN;
+VAR c: C.Reader; r: F.Reader; m: ARRAY 5 OF BYTE; start, count, got, status, size: INTEGER;
+BEGIN
+  Message(m); ASSERT(C.InitReader(c, cut, 1));
+  F.Begin(r); F.Resume(r);
+  WHILE F.Next(r, start, count) DO
+    status := C.ReadSome(c, m, r.data, start, count, got);
+    F.Step(r, status, got)
+  END;
+  status := F.Finish(r, size);
+  RETURN Expect(status, size, r, cut) & (C.ReaderCalls(c) = cut + ORD(cut < 5))
+END CountedFrame;
+
+(* Through the ring the frame arrives one byte per round. Each WouldBlock
+   suspends the frame with its suffix intact. *)
+PROCEDURE RingFrame(cut: INTEGER): BOOLEAN;
+VAR b: B.Buffer; ring: ARRAY 3 OF BYTE; r: F.Reader; m: ARRAY 5 OF BYTE;
+    start, count, got, status, size, fed, rounds: INTEGER; part: Bytes.Range;
+BEGIN
+  Message(m); B.Init(b, ring); F.Begin(r); fed := 0; rounds := 0;
+  REPEAT
+    IF fed < cut THEN
+      Range(fed, 1, part); ASSERT(B.WriteAllRange(b, ring, m, part, got) = IO.Ok); INC(fed)
+    END;
+    F.Resume(r);
+    WHILE F.Next(r, start, count) DO
+      status := B.ReadSome(b, ring, r.data, start, count, got);
+      F.Step(r, status, got)
+    END;
+    status := F.Finish(r, size); INC(rounds)
+  UNTIL (status # IO.WouldBlock) OR (fed = cut);
+  (* The ring never reports End. Its owner decides EOF at the boundary. *)
+  IF status = IO.WouldBlock THEN
+    IF cut = 0 THEN status := IO.End
+    ELSIF cut < 5 THEN status := IO.Truncated
+    END
+  END;
+  RETURN Expect(status, size, r, cut) & (rounds = cut + ORD(cut = 0))
+END RingFrame;
+
+PROCEDURE Frames;
+VAR cut: INTEGER;
+BEGIN
+  FOR cut := 0 TO 5 DO
+    ASSERT(ScriptFrame(cut)); ASSERT(MemoryFrame(cut));
+    ASSERT(CountedFrame(cut)); ASSERT(RingFrame(cut))
+  END
+END Frames;
+
+PROCEDURE Run*;
+BEGIN
+  StatelessResume; StatefulResume; Cancellation; Budget; Misuse; StraySteps; BusyCauses;
+  Memory; Ring; Counted; Scale; Forward; Frames
+END Run;
+END Cases.

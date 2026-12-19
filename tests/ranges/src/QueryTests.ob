@@ -1,0 +1,360 @@
+MODULE Main;
+IMPORT Bytes;
+
+PROCEDURE Whole(a, b: ARRAY OF BYTE; order, hit: INTEGER; prefix, suffix: BOOLEAN);
+VAR left, right: Bytes.Range; ok, same: BOOLEAN; result: INTEGER;
+BEGIN
+  ASSERT(Bytes.Equal(a, b) = (order = 0));
+  ASSERT(Bytes.Compare(a, b) = order);
+  ASSERT(Bytes.Find(a, b) = hit);
+  ASSERT(Bytes.Contains(a, b) = (hit >= 0));
+  ASSERT(Bytes.StartsWith(a, b) = prefix);
+  ASSERT(Bytes.EndsWith(a, b) = suffix);
+  left.start := 0; left.count := LEN(a);
+  right.start := 0; right.count := LEN(b);
+  same := order # 0;
+  ok := Bytes.EqualRange(a, left, b, right, same);
+  ASSERT(ok & (same = (order = 0)));
+  result := 77;
+  ok := Bytes.CompareRange(a, left, b, right, result);
+  ASSERT(ok & (result = order));
+  result := 77;
+  ok := Bytes.FindRange(a, left, b, right, result);
+  ASSERT(ok & (result = hit))
+END Whole;
+
+PROCEDURE WholeTests;
+VAR x, y: ARRAY 1 OF BYTE; ab, bc: ARRAY 2 OF BYTE;
+    abc, aba: ARRAY 3 OF BYTE; five: ARRAY 5 OF BYTE; i, j, order: INTEGER;
+BEGIN
+  ab[0] := 0; ab[1] := 255;
+  Whole(ab, ab, 0, 0, TRUE, TRUE);
+  abc[0] := 65; abc[1] := 0; abc[2] := 66; x[0] := 0;
+  Whole(abc, x, 1, 1, FALSE, FALSE);
+  abc[1] := 66; abc[2] := 67;
+  ab[0] := 65; ab[1] := 66; bc[0] := 66; bc[1] := 67;
+  Whole(abc, ab, 1, 0, TRUE, FALSE);
+  Whole(abc, bc, -1, 1, FALSE, TRUE);
+  Whole(ab, abc, -1, -1, FALSE, FALSE);
+  aba[0] := 65; aba[1] := 66; aba[2] := 65;
+  FOR i := 0 TO 4 DO five[i] := 65 + i MOD 2 END;
+  Whole(five, aba, 1, 0, TRUE, TRUE);
+  FOR i := 0 TO 3 DO five[i] := 65 END;
+  five[4] := 66; aba[1] := 65; aba[2] := 66;
+  Whole(five, aba, -1, 2, FALSE, TRUE);
+  abc[0] := 255; abc[1] := 0; abc[2] := 255; x[0] := 255;
+  Whole(abc, x, 1, 0, TRUE, TRUE);
+  ASSERT(Bytes.FindByte(abc, 255) = 0);
+  ASSERT(Bytes.FindByte(abc, 0) = 1);
+  ASSERT(Bytes.FindByte(abc, 1) = -1);
+  FOR i := 0 TO 255 DO
+    x[0] := i;
+    FOR j := 0 TO 3 DO
+      IF j = 0 THEN y[0] := 0 ELSIF j = 1 THEN y[0] := 127
+      ELSIF j = 2 THEN y[0] := 128 ELSE y[0] := 255 END;
+      IF i < y[0] THEN order := -1 ELSIF i > y[0] THEN order := 1 ELSE order := 0 END;
+      ASSERT(Bytes.Compare(x, y) = order);
+      ASSERT(Bytes.Equal(x, y) = (order = 0));
+      ASSERT(Bytes.FindByte(x, y[0]) = Bytes.Find(x, y))
+    END
+  END
+END WholeTests;
+
+PROCEDURE InvalidQuery(start, count: INTEGER);
+VAR a: ARRAY 4 OF BYTE; bad, good, left, right: Bytes.Range;
+    ok, same: BOOLEAN; index, status, i: INTEGER;
+BEGIN
+  FOR i := 0 TO 3 DO a[i] := i END;
+  bad.start := start; bad.count := count; good.start := 0;
+  FOR i := 0 TO 1 DO
+    good.count := i; same := i = 0;
+    ok := Bytes.EqualRange(a, bad, a, good, same);
+    ASSERT(~ok & (same = (i = 0)));
+    ok := Bytes.EqualRange(a, good, a, bad, same);
+    ASSERT(~ok & (same = (i = 0)));
+    index := 77;
+    ok := Bytes.CompareRange(a, bad, a, good, index);
+    ASSERT(~ok & (index = 77));
+    ok := Bytes.CompareRange(a, good, a, bad, index);
+    ASSERT(~ok & (index = 77));
+    ok := Bytes.FindByteRange(a, bad, 0, index);
+    ASSERT(~ok & (index = 77));
+    ok := Bytes.FindRange(a, bad, a, good, index);
+    ASSERT(~ok & (index = 77));
+    ok := Bytes.FindRange(a, good, a, bad, index);
+    ASSERT(~ok & (index = 77))
+  END;
+  left.start := 11; left.count := 12; right.start := 13; right.count := 14;
+  status := Bytes.CutByte(a, bad, 0, left, right);
+  ASSERT(status = Bytes.InvalidRange);
+  ASSERT((left.start = 11) & (left.count = 12) & (right.start = 13) & (right.count = 14));
+  FOR i := 0 TO 3 DO ASSERT(a[i] = i) END
+END InvalidQuery;
+
+(* Compare every pair of valid intervals of one input against a direct byte oracle. *)
+PROCEDURE Intervals;
+VAR data: ARRAY 8 OF BYTE; a, b: Bytes.Range;
+    i, j, n, m, k, candidate, hit, order, result: INTEGER; ok, same: BOOLEAN;
+BEGIN
+  data[0] := 65; data[1] := 0; data[2] := 65; data[3] := 66;
+  data[4] := 65; data[5] := 66; data[6] := 65; data[7] := 255;
+  FOR i := 0 TO 8 DO
+    FOR n := 0 TO 8 - i DO
+      a.start := i; a.count := n;
+      FOR j := 0 TO 8 DO
+        FOR m := 0 TO 8 - j DO
+          b.start := j; b.count := m;
+          order := n - m;
+          k := n; IF m < k THEN k := m END;
+          WHILE k > 0 DO
+            DEC(k);
+            IF data[i+k] # data[j+k] THEN order := data[i+k] - data[j+k] END
+          END;
+          IF order < 0 THEN order := -1 ELSIF order > 0 THEN order := 1 END;
+          result := 77;
+          ok := Bytes.CompareRange(data, a, data, b, result);
+          ASSERT(ok & (result = order));
+          same := order # 0;
+          ok := Bytes.EqualRange(data, a, data, b, same);
+          ASSERT(ok & (same = (order = 0)));
+          hit := -1;
+          FOR candidate := i TO i + n - m DO
+            same := TRUE;
+            FOR k := 0 TO m - 1 DO
+              IF data[candidate+k] # data[j+k] THEN same := FALSE END
+            END;
+            IF same & (hit < 0) THEN hit := candidate END
+          END;
+          result := 77;
+          ok := Bytes.FindRange(data, a, data, b, result);
+          ASSERT(ok & (result = hit));
+          IF m = 1 THEN
+            result := 77;
+            ok := Bytes.FindByteRange(data, a, data[j], result);
+            ASSERT(ok & (result = hit))
+          END
+        END
+      END
+    END
+  END
+END Intervals;
+
+(* Test oracle: first match of pat[b, b+m) inside src[a, a+n), as an absolute index of src. *)
+PROCEDURE Naive(src: ARRAY OF BYTE; a, n: INTEGER; pat: ARRAY OF BYTE; b, m: INTEGER): INTEGER;
+VAR c, k, hit: INTEGER;
+BEGIN
+  hit := -1; c := a;
+  WHILE (hit < 0) & (c <= a + n - m) DO
+    k := 0;
+    WHILE (k < m) & (src[c + k] = pat[b + k]) DO INC(k) END;
+    IF k = m THEN hit := c ELSE INC(c) END
+  END;
+  RETURN hit
+END Naive;
+
+(* Bits of code, least significant first, as 00/FF bytes at buf[at, at+n). *)
+PROCEDURE Spell(VAR buf: ARRAY OF BYTE; at, n, code: INTEGER);
+VAR k: INTEGER;
+BEGIN
+  FOR k := 0 TO n - 1 DO buf[at + k] := 255 * (code MOD 2); code := code DIV 2 END
+END Spell;
+
+(* Every 00/FF source of up to 10 bytes against every needle of up to 6 bytes. Both
+   ranges start inside their arrays and are followed by stale bytes, so a hit that
+   reaches past either range must not be reported. *)
+PROCEDURE Exhaustive;
+VAR buf: ARRAY 16 OF BYTE; pat: ARRAY 10 OF BYTE; part, field: Bytes.Range;
+    n, m, s, p, fill, k, hit, index: INTEGER; ok: BOOLEAN;
+BEGIN
+  part.start := 3; field.start := 2;
+  FOR fill := 0 TO 255 BY 255 DO
+    FOR k := 0 TO LEN(buf) - 1 DO buf[k] := fill END;
+    FOR k := 0 TO LEN(pat) - 1 DO pat[k] := fill END;
+    FOR n := 0 TO 10 DO
+      part.count := n;
+      s := 0;
+      WHILE s < LSL(1, n) DO
+        Spell(buf, part.start, n, s);
+        FOR m := 0 TO 6 DO
+          field.count := m;
+          FOR p := 0 TO LSL(1, m) - 1 DO
+            Spell(pat, field.start, m, p);
+            hit := Naive(buf, part.start, n, pat, field.start, m);
+            index := 77;
+            ok := Bytes.FindRange(buf, part, pat, field, index);
+            ASSERT(ok & (index = hit))
+          END;
+          FOR k := field.start TO LEN(pat) - 1 DO pat[k] := fill END
+        END;
+        INC(s)
+      END;
+      FOR k := 0 TO LEN(buf) - 1 DO buf[k] := fill END
+    END
+  END
+END Exhaustive;
+
+(* src and needle are the same array: every pair of windows of every 00/FF array of 8 bytes. *)
+PROCEDURE Aliased;
+VAR data: ARRAY 8 OF BYTE; a, b: Bytes.Range; s, i, n, j, m, index: INTEGER; ok: BOOLEAN;
+BEGIN
+  FOR s := 0 TO 255 DO
+    Spell(data, 0, 8, s);
+    FOR i := 0 TO 8 DO
+      FOR n := 0 TO 8 - i DO
+        a.start := i; a.count := n;
+        FOR j := 0 TO 8 DO
+          FOR m := 0 TO 8 - j DO
+            b.start := j; b.count := m; index := 77;
+            ok := Bytes.FindRange(data, a, data, b, index);
+            ASSERT(ok & (index = Naive(data, i, n, data, j, m)))
+          END
+        END
+      END
+    END
+  END
+END Aliased;
+
+(* All three entry points agree with the oracle and with the expected first hit; shrunk
+   windows of the source and of the needle keep absolute source coordinates. *)
+PROCEDURE Agree(src, needle: ARRAY OF BYTE; expected: INTEGER);
+VAR part, field: Bytes.Range; n, m, index: INTEGER; ok: BOOLEAN;
+BEGIN
+  n := LEN(src); m := LEN(needle);
+  ASSERT(Naive(src, 0, n, needle, 0, m) = expected);
+  ASSERT(Bytes.Find(src, needle) = expected);
+  ASSERT(Bytes.Contains(src, needle) = (expected >= 0));
+  part.start := 0; part.count := n; field.start := 0; field.count := m;
+  index := 77; ok := Bytes.FindRange(src, part, needle, field, index);
+  ASSERT(ok & (index = expected));
+  part.start := 1; part.count := n - 2;
+  index := 77; ok := Bytes.FindRange(src, part, needle, field, index);
+  ASSERT(ok & (index = Naive(src, 1, n - 2, needle, 0, m)));
+  part.start := 0; part.count := n; field.start := 1; field.count := m - 2;
+  index := 77; ok := Bytes.FindRange(src, part, needle, field, index);
+  ASSERT(ok & (index = Naive(src, 0, n, needle, 1, m - 2)))
+END Agree;
+
+(* Long periodic and overlapping needles, long common prefixes and suffixes, final hits. *)
+PROCEDURE Long;
+VAR text, copy: ARRAY 2048 OF BYTE; short: ARRAY 33 OF BYTE; wide: ARRAY 64 OF BYTE;
+    i: INTEGER;
+BEGIN
+  FOR i := 0 TO 2047 DO text[i] := 0 END;
+  FOR i := 0 TO 32 DO short[i] := 0 END;
+  Agree(text, short, 0);
+  short[32] := 255;
+  Agree(text, short, -1);
+  text[2047] := 255;
+  Agree(text, short, 2015);
+  text[2047] := 0; text[2000] := 255; short[32] := 0; short[16] := 255;
+  Agree(text, short, 1984);
+  FOR i := 0 TO 2047 DO text[i] := 255 * (i MOD 2) END;
+  text[2047] := 0;
+  FOR i := 0 TO 31 DO short[i] := 255 - 255 * (i MOD 2) END;
+  short[32] := 0;
+  Agree(text, short, 2015);
+  FOR i := 0 TO 2047 DO
+    IF i MOD 3 = 2 THEN text[i] := 255 ELSE text[i] := 0 END
+  END;
+  FOR i := 0 TO 63 DO wide[i] := text[i + 1] END;
+  Agree(text, wide, 1);
+  wide[63] := 7;
+  Agree(text, wide, -1);
+  FOR i := 0 TO 2047 DO copy[i] := text[i] END;
+  Agree(text, copy, 0);
+  copy[2047] := 7;
+  Agree(text, copy, -1)
+END Long;
+
+(* Contract edges: empty pattern, valid miss, and absolute indices from both origins. *)
+PROCEDURE Edges;
+VAR data: ARRAY 6 OF BYTE; part, field: Bytes.Range; index: INTEGER; ok: BOOLEAN;
+BEGIN
+  data[0] := 0; data[1] := 255; data[2] := 0; data[3] := 255; data[4] := 255; data[5] := 0;
+  part.start := 6; part.count := 0; field.start := 6; field.count := 0;
+  index := 77; ok := Bytes.FindRange(data, part, data, field, index);
+  ASSERT(ok & (index = 6));
+  part.start := 4; part.count := 2; field.start := 0;
+  index := 77; ok := Bytes.FindRange(data, part, data, field, index);
+  ASSERT(ok & (index = 4));
+  field.start := 2; field.count := 2;
+  index := 77; ok := Bytes.FindRange(data, part, data, field, index);
+  ASSERT(ok & (index = -1));
+  part.start := 1; part.count := 5;
+  index := 77; ok := Bytes.FindRange(data, part, data, field, index);
+  ASSERT(ok & (index = 2));
+  field.start := 3; field.count := 3;
+  index := 77; ok := Bytes.FindRange(data, part, data, field, index);
+  ASSERT(ok & (index = 3));
+  part.count := 4;
+  index := 77; ok := Bytes.FindRange(data, part, data, field, index);
+  ASSERT(ok & (index = -1));
+  field.count := 4;
+  index := 77; ok := Bytes.FindRange(data, part, data, field, index);
+  ASSERT(~ok & (index = 77))
+END Edges;
+
+PROCEDURE Split;
+VAR line: ARRAY 8 OF BYTE; key, pattern: ARRAY 2 OF BYTE;
+    part, left, right, field: Bytes.Range; status, index: INTEGER; ok, same: BOOLEAN;
+BEGIN
+  line[0] := 120; line[1] := 120; line[2] := 97; line[3] := 61;
+  line[4] := 98; line[5] := 61; line[6] := 99; line[7] := 33;
+  part.start := 2; part.count := 5;
+  status := Bytes.CutByte(line, part, 61, left, right);
+  ASSERT((status = Bytes.Found) & (left.start = 2) & (left.count = 1));
+  ASSERT((right.start = 4) & (right.count = 3));
+  part.start := 3; part.count := 2;
+  status := Bytes.CutByte(line, part, 61, left, right);
+  ASSERT((status = Bytes.Found) & (left.start = 3) & (left.count = 0));
+  ASSERT((right.start = 4) & (right.count = 1));
+  part.start := 2;
+  status := Bytes.CutByte(line, part, 61, left, right);
+  ASSERT((status = Bytes.Found) & (left.start = 2) & (left.count = 1));
+  ASSERT((right.start = 4) & (right.count = 0));
+  part.start := 3; part.count := 1;
+  status := Bytes.CutByte(line, part, 61, left, right);
+  ASSERT((status = Bytes.Found) & (left.start = 3) & (left.count = 0));
+  ASSERT((right.start = 4) & (right.count = 0));
+  line[0] := 255; line[1] := 0; line[2] := 128;
+  part.start := 0; part.count := 3;
+  status := Bytes.CutByte(line, part, 0, left, right);
+  ASSERT((status = Bytes.Found) & (left.start = 0) & (left.count = 1));
+  ASSERT((right.start = 2) & (right.count = 1));
+  (* Refill only the first two bytes. The old equals signs must stay invisible. *)
+  line[0] := 120; line[1] := 121; part.count := 2;
+  status := Bytes.CutByte(line, part, 61, left, right);
+  ASSERT(status = Bytes.Missing);
+  ASSERT((left.start = 0) & (left.count = 1) & (right.start = 2) & (right.count = 1));
+  index := 77;
+  ok := Bytes.FindByteRange(line, part, 61, index);
+  ASSERT(ok & (index = -1));
+  ASSERT(Bytes.FindByte(line, 61) = 3);
+  pattern[0] := 61; pattern[1] := 98; field.start := 0; field.count := 2;
+  index := 77;
+  ok := Bytes.FindRange(line, part, pattern, field, index);
+  ASSERT(ok & (index = -1));
+  key[0] := 120; key[1] := 121;
+  same := FALSE;
+  ok := Bytes.EqualRange(line, part, key, field, same);
+  ASSERT(ok & same);
+  part.start := 8; part.count := 0;
+  status := Bytes.CutByte(line, part, 61, left, right);
+  ASSERT(status = Bytes.Missing);
+  ASSERT((left.start = 0) & (left.count = 1) & (right.start = 2) & (right.count = 1))
+END Split;
+
+PROCEDURE QueryTests;
+BEGIN
+  WholeTests;
+  Intervals;
+  Split;
+  Exhaustive;
+  Aliased;
+  Long;
+  Edges;
+  InvalidQuery(-1, 0); InvalidQuery(0, -1); InvalidQuery(4, 1);
+  InvalidQuery(5, 0); InvalidQuery(2, 3); InvalidQuery(Max, 1);
+  InvalidQuery(1, Max); InvalidQuery(-Max - 1, 0); InvalidQuery(0, -Max - 1)
+END QueryTests;
+END Main.

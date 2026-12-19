@@ -1,0 +1,33 @@
+MODULE Bytes;
+
+(* The source and destination must have distinct backing storage. *)
+PROCEDURE Copy*(src: ARRAY OF BYTE; start, count: INTEGER;
+                VAR dst: ARRAY OF BYTE; dstStart: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN; i: INTEGER;
+BEGIN
+  ok := ValidRange(LEN(src), start, count) & ValidRange(LEN(dst), dstStart, count);
+  IF ok THEN
+    FOR i := 0 TO count - 1 DO dst[dstStart + i] := src[start + i] END
+  END;
+  RETURN ok
+END Copy;
+
+(* Read from the original interval even when the destination overlaps it. *)
+PROCEDURE Move*(VAR data: ARRAY OF BYTE; start, count, dstStart: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN; i: INTEGER;
+BEGIN
+  ok := ValidRange(LEN(data), start, count) & ValidRange(LEN(data), dstStart, count);
+  IF ok THEN
+    IF dstStart < start THEN
+      FOR i := 0 TO count - 1 DO data[dstStart + i] := data[start + i] END
+    ELSIF dstStart > start THEN
+      i := count;
+      WHILE i > 0 DO
+        i := i - 1;
+        data[dstStart + i] := data[start + i]
+      END
+    END
+  END;
+  RETURN ok
+END Move;
+END Bytes.

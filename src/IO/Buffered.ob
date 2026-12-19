@@ -1,0 +1,113 @@
+MODULE IO.Buffered;
+IMPORT IO, Bytes;
+
+(* Keep one cursor with its caller-owned array. No data reference escapes. *)
+TYPE Buffer* = RECORD capacity, head, tail, used: INTEGER END;
+
+PROCEDURE Init*(VAR b: Buffer; storage: ARRAY OF BYTE);
+BEGIN
+  b.capacity := LEN(storage); b.head := 0; b.tail := 0; b.used := 0
+END Init;
+
+PROCEDURE Pending*(b: Buffer): INTEGER;
+BEGIN RETURN b.used END Pending;
+
+PROCEDURE Available*(b: Buffer): INTEGER;
+BEGIN RETURN b.capacity - b.used END Available;
+
+PROCEDURE Span(start, capacity, count: INTEGER): INTEGER;
+BEGIN
+  IF count > capacity - start THEN count := capacity - start END;
+  RETURN count
+END Span;
+
+(* Windows end at the physical boundary even when more bytes wrap around. *)
+PROCEDURE Readable*(b: Buffer; VAR part: Bytes.Range): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF b.capacity = 0 THEN status := IO.Closed
+  ELSIF b.used = 0 THEN status := IO.WouldBlock
+  ELSE
+    part.start := b.head; part.count := Span(b.head, b.capacity, b.used);
+    status := IO.Ok
+  END;
+  RETURN status
+END Readable;
+
+PROCEDURE Writable*(b: Buffer; VAR part: Bytes.Range): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  IF b.capacity = 0 THEN status := IO.Closed
+  ELSIF b.used = b.capacity THEN status := IO.WouldBlock
+  ELSE
+    part.start := b.tail; part.count := Span(b.tail, b.capacity, Available(b));
+    status := IO.Ok
+  END;
+  RETURN status
+END Writable;
+
+PROCEDURE Consume*(VAR b: Buffer; count: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := (b.capacity > 0) & (count >= 0) & (count <= Span(b.head, b.capacity, b.used));
+  IF ok THEN
+    INC(b.head, count); DEC(b.used, count);
+    IF b.head = b.capacity THEN b.head := 0 END
+  END;
+  RETURN ok
+END Consume;
+
+PROCEDURE Commit*(VAR b: Buffer; count: INTEGER): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := (b.capacity > 0) & (count >= 0) & (count <= Span(b.tail, b.capacity, Available(b)));
+  IF ok THEN
+    INC(b.tail, count); INC(b.used, count);
+    IF b.tail = b.capacity THEN b.tail := 0 END
+  END;
+  RETURN ok
+END Commit;
+
+(* Copy at most one contiguous span. Keep the transfer array disjoint
+   from storage. Empty reads and full writes can resume after progress. *)
+PROCEDURE ReadSome*(VAR b: Buffer; storage: ARRAY OF BYTE; VAR dst: ARRAY OF BYTE;
+                    start, count: INTEGER; VAR n: INTEGER): INTEGER;
+VAR part: Bytes.Range; status: INTEGER;
+BEGIN
+  n := 0;
+  IF b.capacity = 0 THEN status := IO.Closed
+  ELSIF (LEN(storage) # b.capacity) OR ~Bytes.ValidRange(LEN(dst), start, count) THEN
+    status := IO.InvalidRange
+  ELSIF count = 0 THEN status := IO.Ok
+  ELSE
+    status := Readable(b, part);
+    IF status = IO.Ok THEN
+      IF count > part.count THEN count := part.count END;
+      ASSERT(Bytes.Copy(storage, part.start, count, dst, start));
+      ASSERT(Consume(b, count)); n := count
+    END
+  END;
+  RETURN status
+END ReadSome;
+
+PROCEDURE WriteSome*(VAR b: Buffer; VAR storage: ARRAY OF BYTE; src: ARRAY OF BYTE;
+                     start, count: INTEGER; VAR n: INTEGER): INTEGER;
+VAR part: Bytes.Range; status: INTEGER;
+BEGIN
+  n := 0;
+  IF b.capacity = 0 THEN status := IO.Closed
+  ELSIF (LEN(storage) # b.capacity) OR ~Bytes.ValidRange(LEN(src), start, count) THEN
+    status := IO.InvalidRange
+  ELSIF count = 0 THEN status := IO.Ok
+  ELSE
+    status := Writable(b, part);
+    IF status = IO.Ok THEN
+      IF count > part.count THEN count := part.count END;
+      ASSERT(Bytes.Copy(src, start, count, storage, part.start));
+      ASSERT(Commit(b, count)); n := count
+    END
+  END;
+  RETURN status
+END WriteSome;
+
+END IO.Buffered.

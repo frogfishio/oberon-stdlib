@@ -1,0 +1,24 @@
+MODULE Binary;
+IMPORT Bytes;
+
+
+(* Only the live interval is readable. Commit both outputs together on success. *)
+PROCEDURE TakeU32BE*(src: ARRAY OF BYTE; VAR remaining: Bytes.Range;
+                     VAR value: INTEGER): INTEGER;
+VAR status, pos: INTEGER;
+BEGIN
+  IF ~Bytes.ValidRange(LEN(src), remaining.start, remaining.count) THEN
+    status := InvalidRange
+  ELSIF remaining.count < 4 THEN status := NeedMore
+  ELSE
+    pos := remaining.start;
+    IF ReadU32BE(src, pos, value) THEN
+      remaining.start := pos;
+      remaining.count := remaining.count - 4;
+      status := Ready
+    ELSE status := InvalidRange
+    END
+  END;
+  RETURN status
+END TakeU32BE;
+END Binary.

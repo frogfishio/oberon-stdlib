@@ -1,0 +1,32 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+MODULE Text;
+IMPORT R := Text.Real;
+
+(* Text.Real's grammar over the scalars of s; positions count scalars. The
+   scanner keeps a bounded digit prefix, so no STRING is built. Statuses are
+   Text.Parse's: Ok, MissingDigits, InvalidDigit and Overflow (at 0), and
+   InvalidRange (-1) beyond Text.Real.MaxUnits scalars. value is written only
+   on Ok. *)
+PROCEDURE ParseReal*(s: STRING; VAR value: REAL; VAR errorAt: INTEGER): INTEGER;
+VAR scan: R.Scanner; i: INTEGER;
+BEGIN
+  R.Start(scan, 0); i := 0;
+  WHILE (i < LEN(s)) & R.Feed(scan, ORD(s[i])) DO INC(i) END;
+  RETURN R.Finish(scan, value, errorAt)
+END ParseReal;
+
+(* The shortest spelling that ParseReal reads back to the same bits. A
+   nonfinite value traps: a STRING has no refusal value. Test with
+   Math.IsFinite or use Text.Real.FormatBytes, which returns -1. *)
+PROCEDURE FromReal*(value: REAL): STRING;
+VAR bytes: ARRAY R.MaxBytes OF BYTE; chars: ARRAY R.MaxBytes + 1 OF CHAR; count, i: INTEGER;
+BEGIN
+  count := R.FormatBytes(bytes, value);
+  ASSERT(count >= 0);
+  FOR i := 0 TO count - 1 DO chars[i] := CHR(bytes[i]) END;
+  chars[count] := 0X;
+  RETURN STR(chars)
+END FromReal;
+END Text.

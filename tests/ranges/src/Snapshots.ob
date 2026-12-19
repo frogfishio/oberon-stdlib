@@ -1,0 +1,132 @@
+MODULE Main;
+IMPORT M := Bytes.Managed, Bytes, Buf, Binary;
+
+PROCEDURE Refuse(src: ARRAY OF BYTE; used, start, count: INTEGER; old: BYTES);
+VAR part: Bytes.Range; saved: BYTES;
+BEGIN
+  part.start := start; part.count := count; saved := old;
+  ASSERT(M.FreezeRange(src, used, part, saved) = M.InvalidRange);
+  ASSERT(saved = old)
+END Refuse;
+
+PROCEDURE Retained(): BYTES;
+VAR src: ARRAY 5 OF BYTE; part: Bytes.Range; saved, next: BYTES;
+BEGIN
+  src[0] := 170; src[1] := 0; src[2] := 255; src[3] := 187; src[4] := 204;
+  part.start := 1; part.count := 2;
+  ASSERT(M.FreezeRange(src, 4, part, saved) = M.Ok);
+  Refuse(src, 2, 1, 2, saved); Refuse(src, 2, 2, 1, saved);
+  Refuse(src, 2, 3, 0, saved); Refuse(src, 4, -1, 0, saved);
+  Refuse(src, 4, 1, -1, saved); Refuse(src, 4, Max, 1, saved);
+  Refuse(src, 4, 1, Max, saved); Refuse(src, 6, 0, 0, saved);
+  ASSERT((src[0] = 170) & (src[2] = 255) & (src[4] = 204));
+  src[2] := 42;
+  ASSERT(M.FreezeRange(src, 4, part, next) = M.Ok);
+  ASSERT(next[1] = 42);
+  part.start := 2; part.count := 0;
+  ASSERT(M.FreezeRange(src, 2, part, next) = M.Ok);
+  ASSERT(LEN(next) = 0)
+RETURN saved
+END Retained;
+
+PROCEDURE Copies(src: BYTES; VAR dst: ARRAY OF BYTE);
+VAR x, y, n, i: INTEGER; part: Bytes.Range; valid: BOOLEAN;
+BEGIN
+  FOR x := -1 TO LEN(src)+1 DO
+    FOR y := -1 TO LEN(dst)+1 DO
+      FOR n := -1 TO 5 DO
+        FOR i := 0 TO LEN(dst)-1 DO dst[i] := 165 END;
+        part.start := x; part.count := n;
+        valid := (n >= 0) & (x >= 0) & (y >= 0) & (x+n <= LEN(src)) & (y+n <= LEN(dst));
+        ASSERT(M.CopyFrom(src, part, dst, y) = valid);
+        FOR i := 0 TO LEN(dst)-1 DO
+          IF valid & (i >= y) & (i < y+n) THEN ASSERT(dst[i] = src[x+i-y])
+          ELSE ASSERT(dst[i] = 165) END
+        END
+      END
+    END
+  END;
+  part.start := Max; part.count := 1;
+  ASSERT(~M.CopyFrom(src, part, dst, 0));
+  part.start := 0; part.count := Max;
+  ASSERT(~M.CopyFrom(src, part, dst, 0));
+  part.count := 0;
+  ASSERT(~M.CopyFrom(src, part, dst, Max))
+END Copies;
+
+PROCEDURE Boundaries;
+VAR src: ARRAY 2051 OF BYTE; dst: ARRAY 4 OF BYTE;
+    part: Bytes.Range; saved: BYTES; i, n, pos, size: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(src)-1 DO src[i] := i MOD 251 END;
+  part.start := 1;
+  FOR n := 0 TO 1025 DO
+    part.count := n;
+    ASSERT(M.FreezeRange(src, n+1, part, saved) = M.Ok);
+    ASSERT(LEN(saved) = n);
+    FOR i := 0 TO n-1 DO ASSERT(saved[i] = src[i+1]) END
+  END;
+  src[2045] := 0; src[2046] := 0; src[2047] := 0; src[2048] := 42;
+  ASSERT(M.Freeze(src, 2049, saved) = M.Ok);
+  part.start := 2045; part.count := 4;
+  ASSERT(M.CopyFrom(saved, part, dst, 0));
+  pos := 0; ASSERT(Binary.ReadU32BE(dst, pos, size) & (size = 42) & (pos = 4));
+  part.start := 2046; ASSERT(~M.CopyFrom(saved, part, dst, 0))
+END Boundaries;
+
+PROCEDURE LargeRanges;
+VAR raw: ARRAY 32771 OF BYTE; i, n, size: INTEGER; part: Bytes.Range; saved: BYTES;
+BEGIN
+  part.start := 1; size := 4096;
+  WHILE size <= 32768 DO
+    FOR n := size - 1 TO size + 1 DO
+      FOR i := 0 TO LEN(raw)-1 DO raw[i] := i MOD 251 END;
+      part.count := n;
+      ASSERT(M.FreezeRange(raw, n+1, part, saved) = M.Ok);
+      ASSERT(LEN(saved) = n);
+      FOR i := 0 TO n-1 DO raw[i+1] := 0; ASSERT(saved[i] = (i+1) MOD 251) END
+    END;
+    size := size * 2
+  END
+END LargeRanges;
+
+PROCEDURE Snapshots;
+VAR src: ARRAY 4 OF BYTE; a: ARRAY 1 OF BYTE; b: ARRAY 2 OF BYTE;
+    c: ARRAY 3 OF BYTE; d: ARRAY 4 OF BYTE;
+    used, i: INTEGER; saved, old: BYTES; part: Bytes.Range;
+BEGIN
+  LargeRanges;
+  saved := Retained();
+  ASSERT((LEN(saved) = 2) & (saved[0] = 0) & (saved[1] = 255));
+  b[0] := 222; b[1] := 173; old := BYTES(b); saved := old;
+  ASSERT(M.Freeze(src, 0, saved) = M.Ok);
+  ASSERT((LEN(saved) = 0) & (old[0] = 222) & (old[1] = 173));
+  src[1] := 2; src[2] := 171; src[3] := 205;
+  ASSERT(M.Freeze(src, 2, saved) = M.Ok);
+  FOR i := 0 TO 3 DO src[i] := 42 END;
+  ASSERT((LEN(saved) = 2) & (saved[0] = 0) & (saved[1] = 2));
+  old := saved;
+  ASSERT(M.Freeze(src, -1, saved) = M.InvalidRange);
+  ASSERT(M.Freeze(src, 5, saved) = M.InvalidRange);
+  ASSERT(M.Freeze(src, -Max-1, saved) = M.InvalidRange);
+  ASSERT(M.Freeze(src, Max, saved) = M.InvalidRange);
+  ASSERT(saved = old);
+  src[0] := 0; src[1] := 255; src[2] := 128; src[3] := 0;
+  FOR i := 0 TO 4 DO
+    ASSERT(M.Freeze(src, i, saved) = M.Ok);
+    Copies(saved, a); Copies(saved, b); Copies(saved, c); Copies(saved, d)
+  END;
+  ASSERT(saved = BYTES(src));
+  used := 0;
+  ASSERT(Buf.AppendByte(d, used, 0) & Buf.AppendByte(d, used, 255));
+  ASSERT(M.Freeze(d, used, saved) = M.Ok);
+  ASSERT((used = 2) & Buf.Truncate(d, used, 0) & Buf.AppendByte(d, used, 44));
+  ASSERT((LEN(saved) = 2) & (saved[0] = 0) & (saved[1] = 255));
+  part.start := 0; part.count := 2; used := 2;
+  IF M.CopyFrom(saved, part, d, used) THEN INC(used, part.count) END;
+  part.count := 1;
+  IF M.CopyFrom(saved, part, d, used) THEN INC(used) END;
+  ASSERT((used = 4) & (d[0] = 44) & (d[2] = 0) & (d[3] = 255));
+  Boundaries
+END Snapshots;
+END Main.

@@ -1,0 +1,34 @@
+MODULE Main;
+IMPORT A := Arena;
+
+(* K12. The test copy allows three serial values per owner and two marks.
+   Open uses serial 1. *)
+PROCEDURE main(): INTEGER;
+VAR h, alias: A.Handle; m0, m1, kept: A.Marker; a, b, c: A.Block;
+    src: ARRAY 2 OF BYTE;
+BEGIN
+  ASSERT(A.MaxMarks = 2);
+  ASSERT(A.Open(h, 8) = A.Ok); alias := h;
+  ASSERT(A.Keep(h, src, 0, 1, a) = A.Ok);
+  ASSERT(A.Mark(h, m0) = A.Ok);                    (* serial 2 *)
+  ASSERT(A.Keep(h, src, 0, 1, b) = A.Ok);
+  ASSERT(A.Mark(alias, m1) = A.Ok);                (* serial 3 *)
+  ASSERT(A.Keep(h, src, 0, 1, c) = A.Ok);
+  kept := m1;
+  ASSERT(A.Mark(h, kept) = A.TooDeep);             (* depth checked first *)
+  ASSERT(A.Rewind(h, m1) = A.Ok);
+  ASSERT(A.Rewind(h, kept) = A.InvalidMark);       (* refusal left the copy of m1 *)
+  ASSERT(A.Mark(h, kept) = A.IdentityExhausted);
+  ASSERT(A.Reset(h) = A.IdentityExhausted);
+  (* Exhaustion changes nothing: b and a stay valid, c stays retired, m0 still rewinds. *)
+  ASSERT((A.Length(h, a) = 1) & (A.Length(h, b) = 1) & (A.Length(h, c) = -1));
+  ASSERT(A.Used(h) = 2);
+  ASSERT(A.Rewind(alias, m0) = A.Ok);
+  ASSERT((A.Length(h, b) = -1) & (A.Length(h, a) = 1) & (A.Used(h) = 1));
+  (* Rewind needs no new identity, so a spent owner can still shrink. *)
+  ASSERT(A.Keep(h, src, 0, 1, b) = A.Ok);
+  ASSERT(A.Length(h, b) = 1);
+  ASSERT(A.Release(h) = A.Ok);
+  ASSERT((A.Rewind(alias, m0) = A.Closed) & (A.Mark(alias, m0) = A.Closed))
+RETURN 0 END main;
+END Main.

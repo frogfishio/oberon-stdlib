@@ -1,0 +1,58 @@
+MODULE Main;
+(* Built only after check.py rewrites Text's MaxScalars to 4, the reduced
+   analogue of maximum INTEGER DIV 4. Four-byte scalars then meet the same
+   16-byte encoded boundary as a Builder with limit 16. *)
+IMPORT Text, B := Text.Builder;
+
+CONST Max = 9223372036854775807; Smile = "🙂";
+
+PROCEDURE main*(): INTEGER;
+VAR b: B.Builder; four, result, kept: STRING; items: ARRAY 6 OF STRING;
+    bytes: BYTES; i, at: INTEGER;
+BEGIN
+  (* Last fitting expansion and refusal of the next scalar. *)
+  ASSERT(Text.Repeat(Smile, 4, four));
+  ASSERT((LEN(four) = 4) & (Text.UTF8Length(four) = 16));
+  bytes := Text.Encode(four); ASSERT(LEN(bytes) = 16);
+  ASSERT(Text.Decode(bytes, result, at) = 0); ASSERT((result = four) & (at = -1));
+  result := four;
+  ASSERT(~Text.Repeat(Smile, 5, result)); ASSERT(result = four);
+  ASSERT(Text.Repeat("🙂🙂", 2, result)); ASSERT(result = four);
+  kept := result;
+  ASSERT(~Text.Repeat("🙂🙂", 3, result)); ASSERT(result = kept);
+  ASSERT(~Text.Repeat("🙂🙂🙂🙂🙂", 1, result)); ASSERT(result = kept);
+  ASSERT(~Text.Repeat("a", Max, result)); ASSERT(result = kept);
+  ASSERT(~Text.Repeat("ab", Max DIV 2 + 1, result));
+  ASSERT(Text.Repeat("", Max, result)); ASSERT(result = "");
+  ASSERT(Text.Repeat("abcd", 1, result)); ASSERT(result = "abcd");
+  ASSERT(~Text.Repeat("abcde", 1, result)); ASSERT(result = "abcd");
+
+  (* Builder meets the same encoded boundary at limit 16. *)
+  ASSERT(B.Init(b, 16));
+  FOR i := 1 TO 4 DO ASSERT(B.Append(b, Smile)) END;
+  kept := B.Snapshot(b);
+  ASSERT(~B.Append(b, Smile)); ASSERT(~B.AppendChar(b, "a"));
+  ASSERT((B.Snapshot(b) = four) & (kept = four) & (B.Available(b) = 0));
+  ASSERT(B.Init(b, 15));
+  ASSERT(~B.Append(b, four)); ASSERT(B.UTF8Length(b) = 0);
+  B.Reset(b); ASSERT(kept = four);
+
+  (* Join: separators count toward the same scalar boundary. *)
+  items[0] := Smile; items[1] := "🙂🙂";
+  ASSERT(Text.Join(items, 2, Smile, result)); ASSERT(result = four);
+  ASSERT(~Text.Join(items, 2, "🙂🙂", result)); ASSERT(result = four);
+  items[0] := "🙂🙂🙂🙂🙂";
+  ASSERT(~Text.Join(items, 1, "", result)); ASSERT(result = four);
+  FOR i := 0 TO 5 DO items[i] := "" END;
+  ASSERT(Text.Join(items, 5, Smile, result)); ASSERT(result = four);
+  ASSERT(~Text.Join(items, 6, Smile, result)); ASSERT(result = four);
+  items[0] := "ab"; items[1] := "cd"; items[2] := "e";
+  ASSERT(Text.Join(items, 2, "", result)); ASSERT(result = "abcd");
+  ASSERT(~Text.Join(items, 3, "", result)); ASSERT(result = "abcd");
+
+  (* The boundary is in scalars. ASCII reaches it at four bytes. *)
+  ASSERT(Text.Repeat("a", 4, result)); ASSERT(Text.UTF8Length(result) = 4);
+  ASSERT(~Text.Repeat("a", 5, result));
+  RETURN 0
+END main;
+END Main.

@@ -1,0 +1,11 @@
+MODULE Main;
+(* A STRING result cannot refuse: FromReal of an infinity must stop the program. *)
+IMPORT Text;
+VAR zero: REAL; s: STRING;
+PROCEDURE main*(): INTEGER;
+BEGIN
+  zero := 0.0;
+  s := Text.FromReal(1.0 / zero);
+  RETURN 100 + LEN(s)
+END main;
+END Main.

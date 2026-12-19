@@ -1,0 +1,103 @@
+;; Check the append expectations against an independent bounds model, bind the
+;; public client's imports, and, given a compiler, build and run the client.
+;;
+;; As tests/ranges/check.py does: the client is built with --heap-stats and
+;; run, then built with -O and run. A private copy of Bytes/Managed.ob lowers
+;; MaxSnapshot to 2 and Limit.ob, built with -O, meets that size guard.
+;;
+;;   models stdlib: P     the Parts expectations; reads only
+;;   native stdlib: P scratch: S gritpack: G [compiler: C]
+;;                        the models, every import bound, and, given C, the
+;;                        clients built and run
+module Oberon::RangesCheck.
+
+use Oberon::Suite.
+
+;; --- the append expectations -------------------------------------------------------
+
+;; A Parts argument: a whole number, or Max, the largest INTEGER.
+field word: Text -> Result[Decimal] [
+  (word = "Max") ifTrue: [ ret Ok { v: (9223372036854775807 as: Decimal) } ].
+  n := try Int parse: word radix: 10.
+  ret Ok { v: (n as: Decimal) }.
+].
+
+;; AppendParts(dst, used, src, a, src, b) with an 8-byte destination holding 6
+;; and a 5-byte source accepts exactly these ranges. Decimal holds every sum
+;; of these INTEGERs, so no bound wraps.
+valid a: Decimal n: Decimal b: Decimal m: Decimal used: Decimal -> bool [
+  zero := 0 as: Decimal.
+  five := 5 as: Decimal.
+  six := 6 as: Decimal.
+  ret (zero <= used) & (used <= six)
+    & (zero <= a) & (a <= (a + n)) & ((a + n) <= five)
+    & (zero <= b) & (b <= (b + m)) & ((b + m) <= five)
+    & (((used + n) + m) <= six).
+].
+
+checkParts stdlib: Path -> Result[Text] [
+  source := try Suite::readText root: stdlib relative: "tests/ranges/src/Main.ob".
+  vectors := List empty: Text.
+  (source lines) forEach: [ :line |
+    ("^  Parts\((.*)\);?$"#regex find: line) ifSome: [ :m | vectors := vectors push: ((m groups) at: 1) ] ifNone: [ ].
+  ].
+  (vectors isEmpty) ifTrue: [ ret Fail { err: (Suite::problem why: "No append cases found") } ].
+  vectors forEach: [ :vector |
+    words := vector splitOn: ", ".
+    try Suite::require that: ((words count) = 6) else: ("Invalid expectation for " append: vector).
+    a := try field word: (words at: 0).
+    n := try field word: (words at: 1).
+    b := try field word: (words at: 2).
+    m := try field word: (words at: 3).
+    used := try field word: (words at: 4).
+    want := (valid a: a n: n b: b m: m used: used) ifTrue: [ "TRUE" ] ifFalse: [ "FALSE" ].
+    try Suite::require that: ((words at: 5) = want) else: ("Invalid expectation for " append: vector).
+  ].
+  ret Ok { v: (("Checked " append: (Text from: (vectors count))) append: " append expectations") }.
+].
+
+;; --- the native client ---------------------------------------------------------------
+
+inside workspace: Suite::Workspace -> Result[Text] [
+  try Suite::addBoth workspace: workspace.
+  try Suite::initialise workspace: workspace.
+  graph := try Suite::capture workspace: workspace.
+  names := Suite::resolvedNames graph: graph.
+  #( "Main", "Buf", "Bytes", "Binary" ) forEach: [ :want |
+    try Suite::require that: (names includes: want) else: "Incomplete import graph".
+  ].
+  try Suite::requireSources graph: graph files: #( "Bytes.ob", "Bytes/Transfer.ob", "Bytes/Queries.ob", "Bytes/Fields.ob" ).
+  try Suite::requireSources graph: graph files: #( "Buf.ob", "Buf/Capacity.ob", "Buffers.ob" ).
+  try Suite::requireSources graph: graph files: #( "Transfers.ob", "QueryTests.ob" ).
+  report text: (((("Gritpack resolved all " append: (Text from: ((graph imports) count)))
+    append: " imports across ") append: (Text from: (names count))) append: " modules").
+  (workspace compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: "passed, without a compiler" } ].
+
+  try Suite::buildAndRun workspace: workspace flags: #( "--heap-stats" ) out: "client" building: 10min running: 60s.
+  report text: "Native ranges assertions passed".
+  try Suite::buildAndRun workspace: workspace flags: #( "-O" ) out: "client-O" building: 10min running: 60s.
+  report text: "Native ranges assertions passed with -O".
+
+  ;; The same size guard at a reachable boundary, in the private copy only.
+  try Suite::edit workspace: workspace
+    relative: ((Suite::stdlibName workspace: workspace) append: "/src/Bytes/Managed.ob")
+    from: "MaxSnapshot = 9223372036854775807;" with: "MaxSnapshot = 2;".
+  try Suite::onlyMain workspace: workspace file: "Limit.ob".
+  try Suite::buildAndRun workspace: workspace flags: #( "-O" ) out: "client" building: 10min running: 60s.
+  report text: "Reduced snapshot size limit passed".
+  ret Ok { v: "passed" }.
+].
+
+;; --- entries ------------------------------------------------------------------------------
+
+export models stdlib: Path -> Result[Text] [
+  parts := try checkParts stdlib: stdlib.
+  report text: parts.
+  ret Ok { v: "passed" }.
+].
+
+export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
+  try models stdlib: stdlib.
+  w := try Suite::open stdlib: stdlib suite: "ranges" scratch: scratch gritpack: gritpack compiler: compiler.
+  ret Suite::close workspace: w outcome: (inside workspace: w).
+].

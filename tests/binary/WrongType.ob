@@ -1,0 +1,9 @@
+MODULE Main;
+IMPORT Binary;
+PROCEDURE main(): INTEGER;
+VAR buf: ARRAY 8 OF BYTE; pos, signed: INTEGER;
+BEGIN
+  ASSERT(Binary.WriteU64LE(buf, pos, signed));
+  RETURN 0
+END main;
+END Main.

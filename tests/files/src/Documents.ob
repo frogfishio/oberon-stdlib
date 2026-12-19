@@ -1,0 +1,39 @@
+MODULE Main;
+IMPORT IO, F := IO.Files;
+
+PROCEDURE TextFiles;
+VAR report: F.Report; value, saved: STRING;
+BEGIN
+  value := "keep";
+  ASSERT(F.ReadText("missing", -1, value, report) = IO.Failed);
+  ASSERT((report.stage = F.Validate) & (report.reason = F.InvalidLimit));
+  ASSERT(F.ReadText("missing", 0, value, report) = IO.Failed);
+  ASSERT((report.stage = F.Open) & (report.reason = F.Missing));
+  ASSERT(F.ReadText("invalid", 8, value, report) = IO.Failed);
+  ASSERT((report.stage = F.Decode) & (report.reason = F.InvalidUTF8));
+  ASSERT((report.errorAt = 1) & (report.publication = F.NotApplicable));
+  ASSERT(F.ReadText("unfinished", 514, value, report) = IO.Failed);
+  ASSERT((report.reason = F.InvalidUTF8) & (report.errorAt = 511));
+  ASSERT(F.ReadText("unfinished", 513, value, report) = IO.Failed);
+  ASSERT((report.stage = F.Read) & (report.reason = F.TooLarge));
+  ASSERT((report.errorAt = -1) & (value = "keep"));
+  ASSERT(F.ReadText("cross", 515, value, report) = IO.Ok);
+  ASSERT((LEN(value) = 512) & (ORD(value[511]) = 128578));
+  saved := value;
+  ASSERT(F.WriteText("document", "café🙂\0\r\n", report) = IO.Ok);
+  ASSERT((report.publication = F.Published) & (report.errorAt = -1));
+  ASSERT(F.ReadText("document", 11, value, report) = IO.Failed);
+  ASSERT((report.reason = F.TooLarge) & (value = saved));
+  ASSERT(F.ReadText("document", 12, value, report) = IO.Ok);
+  ASSERT((value = "café🙂\0\r\n") & (report.errorAt = -1));
+  ASSERT((report.stage = F.None) & (report.reason = F.None));
+  ASSERT((LEN(saved) = 512) & (ORD(saved[511]) = 128578));
+  saved := value;
+  ASSERT(F.WriteText("document", "", report) = IO.Ok);
+  ASSERT(F.ReadText("document", 0, value, report) = IO.Ok);
+  ASSERT((value = "") & (saved = "café🙂\0\r\n"));
+  ASSERT(F.WriteText("document", saved, report) = IO.Ok);
+  ASSERT(F.ReadText("document", 0, value, report) = IO.Failed);
+  ASSERT((report.reason = F.TooLarge) & (value = ""))
+END TextFiles;
+END Main.

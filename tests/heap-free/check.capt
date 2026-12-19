@@ -1,0 +1,165 @@
+;; Check the stdlib memory profiles and execute the heap-free public client.
+;;
+;; The README's heap inventory must classify every module the stdlib declares,
+;; once, and the client must import exactly the heap-free group and use each
+;; of those modules inside an assertion. Given a compiler, the client is built
+;; with `--heap none`, at default optimization and with -O, and run.
+;;
+;; As tests/heap-free/check.py does, the workspace is made a Gritpack
+;; workspace but its imports are not captured.
+;;
+;;   models stdlib: P     the inventory; reads only
+;;   native stdlib: P scratch: S gritpack: G [compiler: C]
+;;                        the inventory, the Gritpack workspace and, given C,
+;;                        the client built and run in both profiles
+module Oberon::HeapFreeCheck.
+
+use Oberon::Suite.
+use Std::FileTree.
+
+;; --- reading the texts -----------------------------------------------------------
+
+;; What follows the first `marker`, which must be there.
+after text: Text marker: Text what: Text -> Result[Text] [
+  pieces := text splitOn: marker.
+  ((pieces count) < 2) ifTrue: [ ret Fail { err: (Suite::problem why: ((what append: " lacks ") append: marker)) } ].
+  ret Ok { v: ((rest of: pieces) join: marker) }.
+].
+
+;; A list without its first item.
+rest of: List[Text] -> List[Text] [
+  out := List empty: Text.
+  i := 1.
+  [ i < (of count) ] whileTrue: [
+    out := out push: (of at: i).
+    i := i + 1.
+  ].
+  ret out.
+].
+
+;; What precedes the first `marker`, or all of the text.
+before text: Text marker: Text -> Text [ ret (text splitOn: marker) at: 0. ].
+
+;; The characters a pattern reads as operators, each taken literally.
+literally text: Text -> Text [
+  ret "([\\.+*?()|\[\]{}^$#&\-~])"#regex replace: text with: "\\$1".
+].
+
+;; --- the inventory ------------------------------------------------------------------
+
+export struct Class { name: Text, group: Text }.
+
+;; The README's table under "## Heap-free modules": a group, then its modules.
+classes stdlib: Path -> Result[List[Class]] [
+  readme := try Suite::readText root: stdlib relative: "README.md".
+  section := try after text: readme marker: "## Heap-free modules\n" what: "README.md".
+  fenced := try after text: section marker: "```text\n" what: "the heap section".
+  table := before text: fenced marker: "```".
+  out := List empty: Class.
+  (table lines) forEach: [ :line |
+    words := "\s+"#regex split: (line trimmed).
+    group := words at: 0.
+    names := rest of: words.
+    ((#( "heap-free", "managed", "dynamic", "host" ) includes: group) & ((names isEmpty) not))
+      ifFalse: [ ret Fail { err: (Suite::problem why: ("Invalid heap inventory row " append: line)) } ].
+    names forEach: [ :name |
+      ((out collect: [ :c | (c name) ]) includes: name)
+        ifTrue: [ ret Fail { err: (Suite::problem why: ("Duplicate heap classification for " append: name)) } ].
+      out := out push: Class { name: name, group: group }.
+    ].
+  ].
+  ret Ok { v: out }.
+].
+
+;; The module every .ob beneath the stdlib's src declares.
+declared stdlib: Path -> Result[List[Text]] [
+  entries := try FileTree::entries root: stdlib prefix: "src" excludedRoot: (List empty: Text).
+  out := List empty: Text.
+  (entries select: [ :e | ((e kind) = #file) & ((e path) endsWith: ".ob") ]) forEach: [ :e |
+    source := try Suite::readText root: stdlib relative: (e path).
+    ("(?m)^MODULE\s+([\w.]+)\s*;"#regex find: source)
+      ifSome: [ :m | out := out push: ((m groups) at: 1) ]
+      ifNone: [ ret Fail { err: (Suite::problem why: ("No module declaration in " append: (e path))) } ].
+  ].
+  ret Ok { v: (out distinct) }.
+].
+
+;; The elements of one list that the other lacks, both ways, sorted.
+difference left: List[Text] right: List[Text] -> List[Text] [
+  ret ((((left reject: [ :n | right includes: n ]) inject: (right reject: [ :n | left includes: n ])
+    into: [ :all :n | all push: n ]) sorted)).
+].
+
+sameSet left: List[Text] right: List[Text] -> bool [
+  ret ((difference left: left right: right) isEmpty).
+].
+
+;; Each import of the client, used inside an assertion before RETURN.
+covered stdlib: Path -> Result[List[Text]] [
+  raw := try Suite::readText root: stdlib relative: "tests/heap-free/src/Main.ob".
+  client := "(?s)\(\*.*?\*\)"#regex replace: raw with: "".
+  importing := try after text: client marker: "IMPORT" what: "the client".
+  imports := before text: importing marker: ";".
+  begun := try after text: client marker: "BEGIN" what: "the client".
+  body := before text: begun marker: "RETURN".
+  out := List empty: Text.
+  (imports splitOn: ",") forEach: [ :item |
+    parts := (item trimmed) splitOn: ":=".
+    alias := ((parts at: 0) trimmed).
+    name := ((parts at: (parts count) - 1) trimmed).
+    ;; IO exports only constants. All other modules must be called in an assertion.
+    usage := (name = "IO") ifTrue: [ "IO\\.(?:Ok|Busy)\\b" ]
+      ifFalse: [ ("\\b" append: (literally text: alias)) append: "\\.\\w+\\(" ].
+    pattern := try Regex parse: ("ASSERT\\([^;]*" append: usage).
+    (pattern occursIn: body)
+      ifFalse: [ ret Fail { err: (Suite::problem why: ("Missing assertion using " append: name)) } ].
+    out := out push: name.
+  ].
+  ret Ok { v: (out distinct) }.
+].
+
+inventory stdlib: Path -> Result[Text] [
+  all := try classes stdlib: stdlib.
+  modules := try declared stdlib: stdlib.
+  names := all collect: [ :c | (c name) ].
+  (sameSet left: modules right: names) ifFalse: [
+    ret Fail { err: (Suite::problem why: ("Update heap inventory for "
+      append: ((difference left: modules right: names) join: ", "))) }.
+  ].
+  client := try covered stdlib: stdlib.
+  promised := (all select: [ :c | (c group) = "heap-free" ]) collect: [ :c | (c name) ].
+  (((promised isEmpty) not) & (sameSet left: client right: promised)) ifFalse: [
+    ret Fail { err: (Suite::problem why: ("Update heap-free client for "
+      append: ((difference left: client right: promised) join: ", "))) }.
+  ].
+  ret Ok { v: ("Heap-free modules " append: ((client sorted) join: " ")) }.
+].
+
+;; --- the native client ------------------------------------------------------------------
+
+inside workspace: Suite::Workspace -> Result[Text] [
+  try Suite::addBoth workspace: workspace.
+  try Suite::initialise workspace: workspace.
+  (workspace compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: "passed, without a compiler" } ].
+  try Suite::buildAndRun workspace: workspace flags: #( "--heap", "none" ) out: "default"
+    building: 150s running: 60s.
+  report text: "C10 main default".
+  try Suite::buildAndRun workspace: workspace flags: #( "--heap", "none", "-O" ) out: "optimized"
+    building: 150s running: 60s.
+  report text: "C10 main -O".
+  ret Ok { v: "passed" }.
+].
+
+;; --- entries ------------------------------------------------------------------------------
+
+export models stdlib: Path -> Result[Text] [
+  line := try inventory stdlib: stdlib.
+  report text: line.
+  ret Ok { v: "passed" }.
+].
+
+export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
+  try models stdlib: stdlib.
+  w := try Suite::open stdlib: stdlib suite: "heap-free" scratch: scratch gritpack: gritpack compiler: compiler.
+  ret Suite::close workspace: w outcome: (inside workspace: w).
+].

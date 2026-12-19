@@ -1,0 +1,52 @@
+MODULE Main;
+(* Evaluate every record of the input file named by the first argument and
+   write each result encoding to stdout. Records hold a function index and
+   two operand encodings, all little-endian 64-bit words. *)
+IMPORT SYSTEM, Host, Math;
+CONST Chunk = 4096;
+VAR out: ARRAY Chunk * 8 OF BYTE; used: INTEGER; cell: ARRAY 8 OF BYTE;
+
+PROCEDURE Word(data: BYTES; at: INTEGER): INTEGER;
+VAR i, w: INTEGER;
+BEGIN
+  w := 0;
+  FOR i := 7 TO 0 BY -1 DO w := ORD(BITS(LSL(w, 8)) + BITS(data[at + i])) END;
+  RETURN w
+END Word;
+
+PROCEDURE Real(w: INTEGER): REAL;
+VAR r: REAL;
+BEGIN
+  SYSTEM.PUTLE(SYSTEM.ADR(cell), w); SYSTEM.GETLE(SYSTEM.ADR(cell), r);
+  RETURN r
+END Real;
+
+PROCEDURE Emit(r: REAL);
+BEGIN
+  IF used = LEN(out) THEN Host.Write(BYTES(out)); used := 0 END;
+  SYSTEM.PUTLE(SYSTEM.OFFSET(SYSTEM.ADR(out), used), r); used := used + 8
+END Emit;
+
+PROCEDURE main*(): INTEGER;
+VAR data: BYTES; at, f: INTEGER; x, y, r: REAL;
+BEGIN
+  data := Host.ReadFile(Host.Arg(1)); at := 0; used := 0;
+  WHILE at < LEN(data) DO
+    f := Word(data, at); x := Real(Word(data, at + 8)); y := Real(Word(data, at + 16));
+    IF f = 0 THEN r := Math.Sqrt(x)
+    ELSIF f = 1 THEN r := Math.Exp(x)
+    ELSIF f = 2 THEN r := Math.Log(x)
+    ELSIF f = 3 THEN r := Math.Sin(x)
+    ELSIF f = 4 THEN r := Math.Cos(x)
+    ELSIF f = 5 THEN r := Math.Tan(x)
+    ELSIF f = 6 THEN r := Math.Atan2(x, y)
+    ELSE ASSERT(f = 7); r := Math.Pow(x, y)
+    END;
+    Emit(r); at := at + 24
+  END;
+  (* Pad the final chunk. The checker knows the record count. *)
+  WHILE used < LEN(out) DO Emit(0.0) END;
+  Host.Write(BYTES(out));
+  RETURN 0
+END main;
+END Main.

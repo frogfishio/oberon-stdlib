@@ -1,0 +1,35 @@
+;; Resolve Net.TCP and run the native public client over IPv4 and IPv6
+;; loopback. The client opens its own listeners on ephemeral ports of
+;; 127.0.0.1 and ::1 and talks to itself; the suite only builds and runs it.
+;;
+;; The client also uses the Frames module of the oberon-examples package
+;; beside the stdlib, copied into the suite's sources as check.py copies it.
+;; It is built once, unoptimized with heap statistics. No fixture models.
+;;
+;;   native stdlib: P scratch: S gritpack: G [compiler: C]
+;;                        every import bound, and, given C, the client built
+;;                        and run
+module Oberon::TCPCheck.
+
+use Oberon::Suite.
+
+inside workspace: Suite::Workspace -> Result[Text] [
+  try Suite::addBoth workspace: workspace.
+  examples := try Suite::parent path: (workspace stdlib).
+  try Suite::copy workspace: workspace root: examples relative: "oberon-examples/frames/src/Frames.ob"
+    to: ((Suite::suiteName workspace: workspace) append: "/src/Frames.ob").
+  try Suite::bindImports workspace: workspace
+    requiring: #( "Main", "Frames", "Net.TCP", "Net.IP", "Host.Net", "Host.Events" ).
+  (workspace compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: "passed, without a compiler" } ].
+  try Suite::buildAndRunClean workspace: workspace flags: (List empty: Text) out: "tcp-test"
+    building: 10min running: 30s.
+  report text: "IPv4 and IPv6 loopback, TCP_NODELAY, refusal, reset, fragmented frames, half-close and handle checks passed".
+  ret Ok { v: "passed" }.
+].
+
+;; --- entries ------------------------------------------------------------------------------
+
+export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
+  w := try Suite::open stdlib: stdlib suite: "tcp" scratch: scratch gritpack: gritpack compiler: compiler.
+  ret Suite::close workspace: w outcome: (inside workspace: w).
+].

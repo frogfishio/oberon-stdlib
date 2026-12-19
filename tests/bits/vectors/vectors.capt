@@ -1,0 +1,338 @@
+;; The generated Bits clients, as the former tests/bits/vectors.py wrote
+;; them: native checks whose expected values come from independent unsigned
+;; 64-bit calculations here, never from the library.
+;;
+;;   mixedClient   Bits on 256 mixed words: for each count k from 0 to 63,
+;;                 0x5555555555555555, 0xAAAAAAAAAAAAAAAA and two sampled
+;;                 words, with Test, Set, Clear, Toggle, both shifts, both
+;;                 rotations, PopCount, LeadingZeros and TrailingZeros.
+;;   unsignedClient
+;;                 Bits.U64 on 356 unsigned pairs: the 14 x 14 edge crosses
+;;                 and 160 sampled pairs, each word shifted right by a sampled
+;;                 count from 0 to 63 (both halves and small values); checked
+;;                 and wrapping add, subtract and multiply, divide, modulo,
+;;                 MultiplyHigh and the comparisons, every value's word and
+;;                 integer conversions, rotations against SYSTEM.ROL64 and
+;;                 ROR64, and FNV-1a 64 over four inputs.
+;;
+;; Every expectation is Std::Words arithmetic (DR-0046 §2): bit operations,
+;; logical shifts and rotations, modulo 2^64 sums and products, the upper half
+;; of a product, unsigned division and comparison. vectors.py drew its words
+;; from random.Random(42) and random.Random(64); here they are Std::Samples
+;; (DR-0046 §4) of the seed the caller gives, the same kind and number of
+;; samples (owner decision DR-0046 decision 2). Sample i is the i-th draw
+;; vectors.py made, in its order.
+;;
+;; The one definition of the generator: tests/bits/check.capt and
+;; tests/host-free/check.capt (its "bits-u64" consumer) both use it, as both
+;; check.py files imported vectors.py. This file is not an entry file, so it
+;; can be an include root (-I tests/bits/vectors).
+module Oberon::BitsVectors.
+
+use Std::Samples.
+use Std::Words.
+
+;; --- words as Oberon writes them ---------------------------------------------
+
+texts of: List[Text] -> List[Text] [ ret of. ].
+words of: List[i64] -> List[i64] [ ret of. ].
+
+lowest x: i32 -> i64 [ ret ((0 as: i64) - 9223372036854775807) - 1. ].
+
+;; vectors.py's `literal`: the word as a signed INTEGER; Oberon has no literal
+;; for the lowest one.
+literal value: i64 -> Text [
+  ret (value = (lowest x: 0)) ifTrue: [ "(-9223372036854775807 - 1)" ] ifFalse: [ Text from: value ].
+].
+
+;; vectors.py's `u`: the word as a UINT64.
+u value: i64 -> Text [ ret ("W(" append: (literal value: value)) append: ")". ].
+
+truth value: bool -> Text [ ret value ifTrue: [ "TRUE" ] ifFalse: [ "FALSE" ]. ].
+
+;; A word written in hexadecimal, as Python writes 0x5555555555555555.
+hex digits: Text -> Result[i64] [ ret Words parse: digits radix: 16. ].
+
+;; --- the mixed-word client ---------------------------------------------------
+
+export struct Mixed { source: Text, vectors: i32 }.
+
+mixedHead x: i32 -> List[Text] [
+  ret texts of: #( "MODULE Main;",
+    "IMPORT Bits;",
+    "PROCEDURE Check(w, k, added, removed, flipped, left, right, rl, rr, pop, lz, tz: INTEGER;",
+    "                expected: BOOLEAN);",
+    "VAR x: INTEGER; flag: BOOLEAN;",
+    "BEGIN",
+    "  ASSERT(Bits.Test(w, k, flag)); ASSERT(flag = expected);",
+    "  x := w; ASSERT(Bits.Set(x, k)); ASSERT(x = added);",
+    "  x := w; ASSERT(Bits.Clear(x, k)); ASSERT(x = removed);",
+    "  x := w; ASSERT(Bits.Toggle(x, k)); ASSERT(x = flipped);",
+    "  ASSERT(Bits.ShiftLeft(w, k, x)); ASSERT(x = left);",
+    "  ASSERT(Bits.ShiftRight(w, k, x)); ASSERT(x = right);",
+    "  ASSERT(Bits.RotateLeft(w, k, x)); ASSERT(x = rl);",
+    "  ASSERT(Bits.RotateRight(w, k, x)); ASSERT(x = rr);",
+    "  ASSERT(Bits.PopCount(w) = pop);",
+    "  ASSERT(Bits.LeadingZeros(w) = lz);",
+    "  ASSERT(Bits.TrailingZeros(w) = tz)",
+    "END Check;",
+    "PROCEDURE main*(): INTEGER;",
+    "BEGIN" ).
+].
+
+;; One Check call: the word, k and the eleven results, then whether bit k is set.
+check word: i64 k: i32 -> Text [
+  bit := Words shiftLeft: 1 by: k.
+  values := words of: #( word, (k as: i64),
+    (Words or: word with: bit),
+    (Words and: word with: (Words not: bit)),
+    (Words xor: word with: bit),
+    (Words shiftLeft: word by: k),
+    (Words shiftRight: word by: k),
+    (Words rotateLeft: word by: k),
+    (Words rotateRight: word by: k),
+    ((Words ones: word) as: i64),
+    ((Words leadingZeros: word) as: i64),
+    ((Words trailingZeros: word) as: i64) ).
+  set := (Words and: word with: bit) != 0.
+  ret ((("Check(" append: ((values collect: [ :v | literal value: v ]) join: ", ")) append: ", ")
+    append: (truth value: set)) append: ");".
+].
+
+;; vectors.py's client(): four words for every k, two of them samples 2k and
+;; 2k + 1 of the seed.
+export mixedClient seed: i64 -> Result[Mixed] [
+  lines := mixedHead x: 0.
+  fives := try hex digits: "5555555555555555".
+  tens := try hex digits: "AAAAAAAAAAAAAAAA".
+  vectors := 0.
+  k := 0.
+  [ k < 64 ] whileTrue: [
+    at := (k as: i64) * 2.
+    (words of: #( fives, tens, (Samples word: at seed: seed), (Samples word: at + 1 seed: seed) )) forEach: [ :word |
+      lines := lines push: (check word: word k: k).
+      vectors := vectors + 1.
+    ].
+    k := k + 1.
+  ].
+  lines := lines push: "RETURN 0 END main; END Main.".
+  ret Ok { v: Mixed { source: (lines join: "\n"), vectors: vectors } }.
+].
+
+;; --- the unsigned client -----------------------------------------------------
+
+export struct Unsigned { source: Text, pairs: i32 }.
+
+struct Pair { a: i64, b: i64 }.
+
+;; vectors.py's UNSIGNED_EDGES: 0, 1, 2, 3, 7, 2^32 - 1, 2^32, 2^32 + 1,
+;; 2^62 + 1, 2^63 - 1, 2^63, 2^63 + 1, 2^64 - 2 and 2^64 - 1, as words.
+edges x: i32 -> List[i64] [
+  ret words of: #( (0 as: i64), (1 as: i64), (2 as: i64), (3 as: i64), (7 as: i64),
+    (4294967295 as: i64), (4294967296 as: i64), (4294967297 as: i64), (4611686018427387905 as: i64),
+    (9223372036854775807 as: i64), (lowest x: 0), ((lowest x: 0) + 1), ((0 as: i64) - 2), ((0 as: i64) - 1) ).
+].
+
+;; One sampled word shifted right by a sampled count: samples i and i + 1.
+shifted at: i64 seed: i64 -> Result[i64] [
+  count := try ((Samples below: 64 at: at + 1 seed: seed) tryAs: i32).
+  ret Ok { v: (Words shiftRight: (Samples word: at seed: seed) by: count) }.
+].
+
+;; vectors.py's unsigned_pairs(): the edge crosses, then 160 sampled pairs,
+;; four samples each (a's word and count, then b's).
+pairs seed: i64 -> Result[List[Pair]] [
+  out := List empty: Pair.
+  (edges x: 0) forEach: [ :a |
+    (edges x: 0) forEach: [ :b | out := out push: Pair { a: a, b: b } ].
+  ].
+  p := 0 as: i64.
+  [ p < 160 ] whileTrue: [
+    a := try shifted at: p * 4 seed: seed.
+    b := try shifted at: (p * 4) + 2 seed: seed.
+    out := out push: Pair { a: a, b: b }.
+    p := p + 1.
+  ].
+  ret Ok { v: out }.
+].
+
+;; vectors.py's fnv1a64: FNV-1a 64, reduced modulo 2^64 by Words.
+fnv data: List[i64] -> Result[i64] [
+  h := try hex digits: "CBF29CE484222325".
+  data forEach: [ :byte | h := Words multiply: (Words xor: h with: byte) by: 1099511628211 ].
+  ret Ok { v: h }.
+].
+
+unsignedHead x: i32 -> List[Text] [
+  ret texts of: #( "MODULE Main;",
+    "IMPORT SYSTEM, Bits, U64 := Bits.U64;",
+    "CONST Sentinel = 91;",
+    "PROCEDURE W(word: INTEGER): UINT64;",
+    "BEGIN RETURN U64.FromWord(word) END W;",
+    "PROCEDURE Pair(a, b: UINT64; mask: INTEGER; sum, difference, product, quotient, remainder,",
+    "               wsum, wdifference, wproduct, high: UINT64);",
+    "VAR r, s: UINT64;",
+    "BEGIN",
+    "  s := W(Sentinel);",
+    "  r := s; ASSERT(U64.Add(a, b, r) = (0 IN BITS(mask))); ASSERT(r = sum);",
+    "  r := s; ASSERT(U64.Subtract(a, b, r) = (1 IN BITS(mask))); ASSERT(r = difference);",
+    "  r := s; ASSERT(U64.Multiply(a, b, r) = (2 IN BITS(mask))); ASSERT(r = product);",
+    "  r := s; ASSERT(U64.Divide(a, b, r) = (3 IN BITS(mask))); ASSERT(r = quotient);",
+    "  r := s; ASSERT(U64.Modulo(a, b, r) = (3 IN BITS(mask))); ASSERT(r = remainder);",
+    "  ASSERT(U64.WrapAdd(a, b) = wsum);",
+    "  ASSERT(U64.WrapSubtract(a, b) = wdifference);",
+    "  ASSERT(U64.WrapMultiply(a, b) = wproduct);",
+    "  ASSERT(U64.MultiplyHigh(a, b) = high);",
+    "  ASSERT((a < b) = (4 IN BITS(mask))); ASSERT((a = b) = (5 IN BITS(mask)));",
+    "  ASSERT((a > b) = (6 IN BITS(mask)))",
+    "END Pair;",
+    "PROCEDURE Value(u: UINT64; word, int: INTEGER; fits: BOOLEAN);",
+    "VAR x: INTEGER; v: UINT64;",
+    "BEGIN",
+    "  ASSERT(U64.ToWord(u) = word); ASSERT(U64.FromWord(word) = u);",
+    "  x := Sentinel; ASSERT(U64.ToInteger(u, x) = fits); ASSERT(x = int);",
+    "  v := W(Sentinel); ASSERT(U64.FromInteger(word, v) = (word >= 0));",
+    "  IF word >= 0 THEN ASSERT(v = u) ELSE ASSERT(v = W(Sentinel)) END",
+    "END Value;",
+    "(* Bits refuses counts outside 0..63; SYSTEM reduces them. They agree inside. *)",
+    "PROCEDURE Rotations(u: UINT64; last: INTEGER);",
+    "VAR k, y: INTEGER;",
+    "BEGIN",
+    "  FOR k := 0 TO last DO",
+    "    ASSERT(Bits.RotateLeft(U64.ToWord(u), k, y)); ASSERT(y = U64.ToWord(SYSTEM.ROL64(u, k)));",
+    "    ASSERT(Bits.RotateRight(U64.ToWord(u), k, y)); ASSERT(y = U64.ToWord(SYSTEM.ROR64(u, k)));",
+    "    ASSERT(SYSTEM.ROL64(u, k + 64) = SYSTEM.ROL64(u, k))",
+    "  END",
+    "END Rotations;",
+    "(* The documented caller: FNV-1a 64 is modular by definition. *)",
+    "PROCEDURE Fnv(data: ARRAY OF BYTE; count: INTEGER): UINT64;",
+    "VAR hash, prime: UINT64; i: INTEGER;",
+    "BEGIN",
+    "  hash := U64.FromWord(-3750763034362895579); prime := U64.FromWord(1099511628211);",
+    "  FOR i := 0 TO count - 1 DO",
+    "    hash := U64.FromWord(ORD(BITS(U64.ToWord(hash)) / BITS(data[i])));",
+    "    hash := U64.WrapMultiply(hash, prime)",
+    "  END;",
+    "  RETURN hash",
+    "END Fnv;",
+    "" ).
+].
+
+;; The bytes 0 to n - 1.
+upTo n: i64 -> List[i64] [
+  out := List empty: i64.
+  i := 0 as: i64.
+  [ i < n ] whileTrue: [
+    out := out push: i.
+    i := i + 1.
+  ].
+  ret out.
+].
+
+;; One FNV-1a call: the bytes into `text`, then the hash.
+fnvCall data: List[i64] -> Result[Text] [
+  assigns := List empty: Text.
+  i := 0.
+  [ i < (data count) ] whileTrue: [
+    assigns := assigns push: (((("text[" append: (Text from: i)) append: "] := ") append: (Text from: (data at: i))) append: ";").
+    i := i + 1.
+  ].
+  hash := try fnv data: data.
+  head := ((assigns join: " ") append: " ASSERT(Fnv(text, ") append: (Text from: (data count)).
+  ret Ok { v: (((head append: ") = ") append: (u value: hash)) append: ");") }.
+].
+
+;; One Pair call. Bit 0 to 2 of the mask: the exact sum, difference and
+;; product lie in 0 to 2^64 - 1, and each result is that value or the
+;; sentinel 91; bit 3: b is not zero, and quotient and remainder are given;
+;; bits 4 to 6: a < b, a = b, a > b, unsigned. Then the wrapped sum,
+;; difference and product and the product's upper 64 bits.
+pairCall a: i64 b: i64 -> Text [
+  sentinel := 91 as: i64.
+  sum := Words add: a to: b.
+  difference := Words subtract: b from: a.
+  product := Words multiply: a by: b.
+  high := Words multiplyHigh: a by: b.
+  sumFits := ((Words isLess: sum than: a) not).
+  differenceFits := ((Words isLess: a than: b) not).
+  productFits := high = 0.
+  nonzero := b != 0.
+  less := Words isLess: a than: b.
+  greater := Words isLess: b than: a.
+  mask := 0.
+  sumFits ifTrue: [ mask := mask + 1 ].
+  differenceFits ifTrue: [ mask := mask + 2 ].
+  productFits ifTrue: [ mask := mask + 4 ].
+  nonzero ifTrue: [ mask := mask + 8 ].
+  less ifTrue: [ mask := mask + 16 ].
+  (a = b) ifTrue: [ mask := mask + 32 ].
+  greater ifTrue: [ mask := mask + 64 ].
+  results := words of: #( (sumFits ifTrue: [ sum ] ifFalse: [ sentinel ]),
+    (differenceFits ifTrue: [ difference ] ifFalse: [ sentinel ]),
+    (productFits ifTrue: [ product ] ifFalse: [ sentinel ]),
+    (nonzero ifTrue: [ Words divide: a by: b ] ifFalse: [ sentinel ]),
+    (nonzero ifTrue: [ Words remainder: a by: b ] ifFalse: [ sentinel ]),
+    sum, difference, product, high ).
+  ret ((((((("Pair(" append: (u value: a)) append: ", ") append: (u value: b)) append: ", ")
+    append: (Text from: mask)) append: ", ") append: ((results collect: [ :r | u value: r ]) join: ", ")) append: ");".
+].
+
+;; One Value call: a word fits an INTEGER exactly when it is below 2^63.
+valueCall value: i64 -> Text [
+  fits := value >= 0.
+  int := fits ifTrue: [ literal value: value ] ifFalse: [ "91" ].
+  parts := texts of: #( (u value: value), (literal value: value), int, (truth value: fits) ).
+  ret ("Value(" append: (parts join: ", ")) append: ");".
+].
+
+;; vectors.py's unsigned_client(): the calls in procedures of at most 24
+;; each, which keeps optimized builds fast.
+export unsignedClient seed: i64 -> Result[Unsigned] [
+  calls := texts of: #( "ASSERT(U64.Max = W(-1)); ASSERT(U64.ToWord(U64.Max) = (-1));" ).
+  inputs := (List empty: List[i64]) push: (List empty: i64).
+  inputs := inputs push: (words of: #( (97 as: i64) )).
+  inputs := inputs push: (words of: #( (102 as: i64), (111 as: i64), (111 as: i64), (98 as: i64), (97 as: i64), (114 as: i64) )).
+  inputs := inputs push: (upTo n: 64).
+  inputs forEach: [ :data |
+    call := try fnvCall data: data.
+    calls := calls push: call.
+  ].
+  every := try pairs seed: seed.
+  seen := List empty: i64.
+  every forEach: [ :pair |
+    calls := calls push: (pairCall a: (pair a) b: (pair b)).
+    (words of: #( (pair a), (pair b) )) forEach: [ :value |
+      (seen includes: value) ifFalse: [
+        seen := seen push: value.
+        calls := calls push: (valueCall value: value).
+        (((edges x: 0) includes: value) | (((seen count) - (((seen count) / 8) * 8)) = 0)) ifTrue: [
+          calls := calls push: (("Rotations(" append: (u value: value)) append: ", 63);").
+        ].
+      ].
+    ].
+  ].
+  lines := unsignedHead x: 0.
+  groups := 0.
+  start := 0.
+  [ start < (calls count) ] whileTrue: [
+    name := "Group" append: (Text from: groups).
+    decl := (groups = 0) ifTrue: [ "VAR text: ARRAY 64 OF BYTE;" ] ifFalse: [ "" ].
+    lines := (lines push: ((("PROCEDURE " append: name) append: "; ") append: decl)) push: "BEGIN".
+    i := start.
+    [ (i < (start + 24)) & (i < (calls count)) ] whileTrue: [
+      lines := lines push: (calls at: i).
+      i := i + 1.
+    ].
+    lines := lines push: (("END " append: name) append: ";").
+    start := start + 24.
+    groups := groups + 1.
+  ].
+  lines := (lines push: "PROCEDURE main*(): INTEGER;") push: "BEGIN".
+  n := 0.
+  [ n < groups ] whileTrue: [
+    lines := lines push: (("Group" append: (Text from: n)) append: ";").
+    n := n + 1.
+  ].
+  lines := lines push: "RETURN 0 END main; END Main.".
+  ret Ok { v: Unsigned { source: (lines join: "\n"), pairs: (every count) } }.
+].

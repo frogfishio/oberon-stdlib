@@ -1,0 +1,54 @@
+MODULE Main;
+IMPORT Path;
+
+PROCEDURE Token(i: INTEGER): STRING;
+VAR s: STRING;
+BEGIN
+  IF i = 0 THEN s := "." ELSIF i = 1 THEN s := ".."
+  ELSIF i = 2 THEN s := "a" ELSIF i = 3 THEN s := "b"
+  ELSIF i = 4 THEN s := "é" ELSE s := "🙂"
+  END;
+  RETURN s
+END Token;
+
+PROCEDURE Generate(f, kind, depth: INTEGER; s: STRING);
+VAR clean, again, dir, base, prefix: STRING; i, k: INTEGER;
+BEGIN
+  ASSERT(Path.Clean(f,s,clean) = Path.Ok);
+  ASSERT((Path.Kind(f,clean,k) = Path.Ok) & (k = kind));
+  ASSERT((Path.Clean(f,clean,again) = Path.Ok) & (again = clean));
+  ASSERT(Path.Dir(f,s,dir) = Path.Ok); ASSERT(Path.Base(f,s,base) = Path.Ok);
+  ASSERT((Path.Join(f,dir,base,again) = Path.Ok) & (again = clean));
+  IF depth < 3 THEN
+    prefix := s;
+    IF depth > 0 THEN prefix := s + "//" END;
+    FOR i := 0 TO 5 DO Generate(f,kind,depth+1,prefix+Token(i)) END
+  END
+END Generate;
+
+PROCEDURE Pairs(f: INTEGER; anchor: STRING);
+VAR i,j,k: INTEGER; a,b,rel,out,target: STRING;
+BEGIN
+  FOR i := 0 TO 35 DO
+    a := anchor + Token(i DIV 6) + "/" + Token(i MOD 6);
+    FOR j := 0 TO 35 DO
+      b := anchor + Token(j DIV 6) + "/" + Token(j MOD 6);
+      ASSERT(Path.Relative(f,a,b,rel) = Path.Ok);
+      ASSERT((Path.Kind(f,rel,k) = Path.Ok) & (k = Path.Plain));
+      ASSERT(Path.Join(f,a,rel,out) = Path.Ok);
+      ASSERT((Path.Clean(f,b,target) = Path.Ok) & (out = target))
+    END
+  END
+END Pairs;
+
+PROCEDURE Properties;
+BEGIN
+  Generate(Path.POSIX,Path.Plain,0,""); Generate(Path.POSIX,Path.PosixRoot,0,"/");
+  Generate(Path.POSIX,Path.PosixDoubleRoot,0,"//");
+  Generate(Path.Windows,Path.Plain,0,""); Generate(Path.Windows,Path.CurrentRoot,0,"/");
+  Generate(Path.Windows,Path.DriveRelative,0,"d:"); Generate(Path.Windows,Path.DriveRoot,0,"d:/");
+  Generate(Path.Windows,Path.ShareRoot,0,"//srv/share/");
+  Pairs(Path.POSIX,"/"); Pairs(Path.POSIX,"//");
+  Pairs(Path.Windows,"C:/"); Pairs(Path.Windows,"//srv/share/")
+END Properties;
+END Main.

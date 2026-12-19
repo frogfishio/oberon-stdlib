@@ -1,0 +1,81 @@
+MODULE Main;
+IMPORT B := IO.Buffered, Bytes, IO;
+
+PROCEDURE Windows;
+VAR b: B.Buffer; span: Bytes.Range; data: ARRAY 5 OF BYTE;
+BEGIN
+  span.start := 19; span.count := 23;
+  ASSERT(B.Readable(b, span) = IO.Closed); ASSERT(B.Writable(b, span) = IO.Closed);
+  ASSERT(~B.Commit(b, 0)); ASSERT(~B.Consume(b, 0));
+  B.Init(b, data); ASSERT(B.Pending(b) = 0); ASSERT(B.Available(b) = 5);
+  ASSERT(B.Readable(b, span) = IO.WouldBlock);
+  ASSERT((span.start = 19) & (span.count = 23));
+  ASSERT(B.Writable(b, span) = IO.Ok); ASSERT((span.start = 0) & (span.count = 5));
+  data[0] := 65; data[1] := 13; data[2] := 10; data[3] := 66;
+  ASSERT(B.Commit(b, 4));
+  ASSERT(~B.Commit(b, 2)); ASSERT(~B.Commit(b, -1)); ASSERT(~B.Consume(b, 5));
+  ASSERT(B.Readable(b, span) = IO.Ok); ASSERT((span.start = 0) & (span.count = 4));
+  ASSERT(B.Consume(b, 3));
+  ASSERT(B.Writable(b, span) = IO.Ok); ASSERT((span.start = 4) & (span.count = 1));
+  ASSERT(~B.Commit(b, 2));
+  data[4] := 67; ASSERT(B.Commit(b, 1));
+  ASSERT(B.Writable(b, span) = IO.Ok); ASSERT((span.start = 0) & (span.count = 3));
+  data[0] := 68; data[1] := 69; data[2] := 70; ASSERT(B.Commit(b, 3));
+  ASSERT(B.Writable(b, span) = IO.WouldBlock); ASSERT((span.start = 0) & (span.count = 3));
+  ASSERT(~B.Consume(b, 3)); ASSERT(~B.Consume(b, -1));
+  ASSERT(B.Readable(b, span) = IO.Ok); ASSERT((span.start = 3) & (span.count = 2));
+  ASSERT(data[span.start] = 66); ASSERT(B.Consume(b, 2));
+  ASSERT(B.Readable(b, span) = IO.Ok); ASSERT((span.start = 0) & (span.count = 3));
+  ASSERT(B.Consume(b, 3)); ASSERT(B.Pending(b) = 0);
+  ASSERT(B.Commit(b, 0)); ASSERT(B.Consume(b, 0));
+  ASSERT(B.Readable(b, span) = IO.WouldBlock)
+END Windows;
+
+PROCEDURE Bounds;
+VAR b: B.Buffer; ring: ARRAY 1 OF BYTE; src, dst: ARRAY 3 OF BYTE; n: INTEGER;
+BEGIN
+  n := 42; src[1] := 255; dst[0] := 11; dst[2] := 12;
+  ASSERT(B.WriteSome(b, ring, src, 1, 2, n) = IO.Closed); ASSERT(n = 0);
+  B.Init(b, ring);
+  ASSERT(B.ReadSome(b, ring, dst, 1, 1, n) = IO.WouldBlock); ASSERT(n = 0);
+  ASSERT(B.WriteSome(b, ring, src, 1, 2, n) = IO.Ok); ASSERT(n = 1);
+  ASSERT(B.WriteSome(b, ring, src, 0, 1, n) = IO.WouldBlock); ASSERT(n = 0);
+  ASSERT(B.WriteSome(b, ring, src, 3, 0, n) = IO.Ok); ASSERT(n = 0);
+  ASSERT(B.WriteSome(b, ring, src, -1, 1, n) = IO.InvalidRange); ASSERT(n = 0);
+  ASSERT(B.WriteSome(b, dst, src, 0, 1, n) = IO.InvalidRange); ASSERT(n = 0);
+  ASSERT(B.ReadSome(b, src, dst, 1, 1, n) = IO.InvalidRange); ASSERT(n = 0);
+  ASSERT(B.ReadSome(b, ring, dst, 1, 9223372036854775807, n) = IO.InvalidRange);
+  ASSERT((n = 0) & (B.Pending(b) = 1) & (ring[0] = 255));
+  ASSERT(B.ReadSome(b, ring, dst, 1, 2, n) = IO.Ok);
+  ASSERT((n = 1) & (dst[0] = 11) & (dst[1] = 255) & (dst[2] = 12));
+  ASSERT(B.ReadSome(b, ring, dst, 3, 0, n) = IO.Ok); ASSERT(n = 0)
+END Bounds;
+
+PROCEDURE Pump;
+VAR b: B.Buffer; ring: ARRAY 7 OF BYTE; src: ARRAY 13 OF BYTE; dst: ARRAY 5 OF BYTE;
+    sent, received, i, n, code, turns: INTEGER;
+BEGIN
+  B.Init(b, ring);
+  WHILE received < 10000 DO
+    INC(turns); ASSERT(turns < 20000);
+    IF (sent < 10000) & (turns MOD 4 # 0) THEN
+      FOR i := 0 TO 12 DO src[i] := (sent + i) MOD 251 END;
+      n := 10000 - sent; IF n > 13 THEN n := 13 END;
+      code := B.WriteSome(b, ring, src, 0, n, n);
+      ASSERT((code = IO.Ok) OR ((code = IO.WouldBlock) & (n = 0)));
+      INC(sent, n)
+    END;
+    IF turns MOD 3 # 0 THEN
+      code := B.ReadSome(b, ring, dst, 0, 5, n);
+      ASSERT((code = IO.Ok) OR ((code = IO.WouldBlock) & (n = 0)));
+      FOR i := 0 TO n - 1 DO ASSERT(dst[i] = ((received + i) MOD 251)) END;
+      INC(received, n)
+    END;
+    ASSERT(B.Pending(b) = sent - received); ASSERT(B.Available(b) = 7 - B.Pending(b))
+  END;
+  ASSERT((received = 10000) & (sent = received) & (B.Pending(b) = 0))
+END Pump;
+
+PROCEDURE main*(): INTEGER;
+BEGIN Windows; Bounds; Pump; RETURN 0 END main;
+END Main.

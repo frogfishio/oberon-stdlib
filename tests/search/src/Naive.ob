@@ -1,0 +1,72 @@
+MODULE Naive;
+(* Independent reference for the search suite. Each scan tries every
+   candidate from its first element, the simplest correct form. Nothing
+   here calls the library. Heap-free: no STRING or BYTES declarations.
+
+   Mix is the digest that check.py recomputes from its Python oracle.
+   Next and Draw are the MINSTD generator that check.py replays to build
+   the same seeded random cases. *)
+
+CONST Modulus = 1000000007; Factor = 1000003;
+  Multiplier = 48271; Prime = 2147483647;
+
+PROCEDURE Mix*(h, v: INTEGER): INTEGER;
+BEGIN
+  ASSERT((h >= 0) & (h < Modulus) & (v >= -7) & (v < 100000000));
+  RETURN (h * Factor + v + 7) MOD Modulus
+END Mix;
+
+PROCEDURE Next*(VAR x: INTEGER): INTEGER;
+BEGIN
+  ASSERT((x > 0) & (x < Prime));
+  x := x * Multiplier MOD Prime;
+  RETURN x
+END Next;
+
+(* 0 <= result < k *)
+PROCEDURE Draw*(VAR x: INTEGER; k: INTEGER): INTEGER;
+BEGIN
+  ASSERT(k > 0);
+  RETURN Next(x) MOD k
+END Draw;
+
+(* First i in [start, start + count - size] with src[i + k] = pat[from + k]
+   for all k < size, else -1. An empty pattern is found at start. *)
+PROCEDURE FindBytes*(src: ARRAY OF BYTE; start, count: INTEGER;
+                     pat: ARRAY OF BYTE; from, size: INTEGER): INTEGER;
+VAR i, k, found: INTEGER;
+BEGIN
+  ASSERT((start >= 0) & (count >= 0) & (start + count <= LEN(src)));
+  ASSERT((from >= 0) & (size >= 0) & (from + size <= LEN(pat)));
+  found := -1; i := start;
+  WHILE (found < 0) & (i + size <= start + count) DO
+    k := 0;
+    WHILE (k < size) & (src[i + k] = pat[from + k]) DO INC(k) END;
+    IF k = size THEN found := i ELSE INC(i) END
+  END;
+  RETURN found
+END FindBytes;
+
+(* Live extent of a CHAR array: up to the first 0X, or all of it. *)
+PROCEDURE Extent*(a: ARRAY OF CHAR): INTEGER;
+VAR i: INTEGER;
+BEGIN
+  i := 0;
+  WHILE (i < LEN(a)) & (a[i] # 0X) DO INC(i) END;
+  RETURN i
+END Extent;
+
+PROCEDURE FindChars*(src, pat: ARRAY OF CHAR): INTEGER;
+VAR n, m, i, k, found: INTEGER;
+BEGIN
+  n := Extent(src); m := Extent(pat);
+  found := -1; i := 0;
+  WHILE (found < 0) & (i + m <= n) DO
+    k := 0;
+    WHILE (k < m) & (src[i + k] = pat[k]) DO INC(k) END;
+    IF k = m THEN found := i ELSE INC(i) END
+  END;
+  RETURN found
+END FindChars;
+
+END Naive.

@@ -1,0 +1,942 @@
+;; Resolve Math and run the native public clients with the given compiler,
+;; as tests/math/check.py does.
+;;
+;; check.py has no compiler-free model: without a compiler it binds every
+;; import and stops. With one it runs src/Main.ob with heap statistics, then
+;; a second public client generated from exact arithmetic (vectors.py: every
+;; pair of edge integers, 12 sampled multipliers probed on both sides of their
+;; last safe multiplicand, and the rounding inputs), the heap-free elementary
+;; client unoptimized and -O, a client that holds the compiler to every
+;; fdlibm literal in src/Math/Elementary.ob, and the measurement client over
+;; the elementary.py oracle: the IEEE 754-2019 / C17 Annex F special operands
+;; bit for bit, and the sampled operands (elementary.samples) against
+;; references to 90 significant digits within MATH.md's accuracy contract,
+;; with the unoptimized and -O builds agreeing bit for bit.
+;;
+;; The samples come from Std::Samples (DR-0046 §4) and repeat the Python's
+;; kind and number of samples, not its values (DR-0046 decision 2); the seeds
+;; are reported. The measurement records travel as packed little-endian words
+;; (DR-0046 §3). The references are Std::Maths' correctly rounded functions
+;; (DR-0041), independent of the library under test, where elementary.py used
+;; Decimal and series of its own. Captain computes every function itself and
+;; has no host libm, so where elementary.py counted agreement with the host
+;; libm the report counts agreement with the correctly rounded result.
+;;
+;;   native stdlib: P scratch: S gritpack: G [compiler: C]
+;;                        every import bound, and, given C, the clients
+module Oberon::MathCheck.
+
+use Oberon::Suite.
+use Std::Maths.
+use Std::Samples.
+use Std::Words.
+use Std::TextUtilities.
+
+two power: i32 -> Exact [ ret (Exact integer: 2) power: power. ].
+
+int n: i64 -> Exact [ ret Exact integer: n. ].
+
+;; --- seeded samples (Std::Samples) --------------------------------------------------------
+
+;; vectors.pairs() drew from random.Random(42), elementary.samples() from
+;; random.Random(20261218); the same seeds are used here.
+pairsSeed unit: i32 -> i64 [ ret 42. ].
+samplesSeed unit: i32 -> i64 [ ret 20261218. ].
+
+;; The seed of stream `k` of `seed`: each independent run of draws has its own.
+stream k: i32 seed: i64 -> i64 [ ret Samples word: k seed: seed. ].
+
+;; randrange(low, high): low included, high not.
+randrange low: i64 high: i64 at: i32 seed: i64 -> i64 [
+  ret low + (Samples below: high - low at: at seed: seed).
+].
+
+;; rng.choice((-1, 1)) as a double.
+sign at: i32 seed: i64 -> Binary64 [
+  one := num n: 1.
+  ret ((Samples below: 2 at: at seed: seed) = 0) ifTrue: [ (one negated) ] ifFalse: [ one ].
+].
+
+;; random(): 53 evenly spread bits as a double in [0, 1).
+unitDouble at: i32 seed: i64 -> Binary64 [
+  top := Words shiftRight: (Samples word: at seed: seed) by: 11.
+  ret Binary64 nearest: ((Exact integer: top) / (two power: 53)).
+].
+
+;; uniform(low, high), as Python computes it: low + (high - low) * random().
+uniform low: Binary64 high: Binary64 at: i32 seed: i64 -> Binary64 [
+  ret low + ((high - low) * (unitDouble at: at seed: seed)).
+].
+
+;; real(randrange(low, high)): a double drawn evenly by encoding.
+byEncoding low: i64 high: i64 at: i32 seed: i64 -> Binary64 [
+  ret Binary64 fromBits: (randrange low: low high: high at: at seed: seed).
+].
+
+;; --- doubles --------------------------------------------------------------------------------
+
+num n: i64 -> Binary64 [ ret Binary64 nearest: (int n: n). ].
+dec d: Decimal -> Binary64 [ ret Binary64 nearest: (Exact decimal: d). ].
+pow2 e: i32 -> Binary64 [ ret Binary64 nearest: (two power: e). ].
+tenTo power: i32 -> Binary64 [ ret Binary64 nearest: ((Exact integer: 10) power: power). ].
+
+;; 0x7FF0000000000000, the encoding of +inf.
+infBits unit: i32 -> i64 [ ret 9218868437227405312. ].
+
+;; repr(x), for a message.
+show x: Binary64 -> Text [ ret (x shortest). ].
+
+inf unit: i32 -> Binary64 [ ret Binary64 fromBits: 9218868437227405312. ].   ;; 0x7FF0000000000000
+nan unit: i32 -> Binary64 [ ret Binary64 fromBits: 9221120237041090560. ].   ;; 0x7FF8000000000000, math.nan
+maxDouble unit: i32 -> Binary64 [ ret Binary64 fromBits: 9218868437227405311. ].   ;; 1.7976931348623157e308
+tiny unit: i32 -> Binary64 [ ret Binary64 fromBits: 1. ].                    ;; 5e-324
+pz unit: i32 -> Binary64 [ ret Binary64 fromBits: 0. ].
+nz unit: i32 -> Binary64 [ ret ((Binary64 fromBits: 0) negated). ].
+
+;; The double nearest π, math.pi.
+pi unit: i32 -> Result[Binary64] [
+  p := try Maths piDigits: 40.
+  ret Ok { v: (Binary64 nearest: p) }.
+].
+
+;; The double nearest ln 2, math.log(2).
+ln2 unit: i32 -> Result[Binary64] [
+  l := try Maths ln: (int n: 2) digits: 40.
+  ret Ok { v: (Binary64 nearest: l) }.
+].
+
+;; 2.0 ** u for a finite double u: the double nearest the power.
+exp2 u: Binary64 -> Result[Binary64] [
+  e := try (u exact).
+  p := try Maths pow: (int n: 2) to: e digits: 40.
+  ret Ok { v: (Binary64 nearest: p) }.
+].
+
+;; math.log2(x) for a positive finite double.
+log2 x: Binary64 -> Result[Binary64] [
+  e := try (x exact).
+  l := try Maths ln: e digits: 40.
+  two := try Maths ln: (int n: 2) digits: 40.
+  ret Ok { v: (Binary64 nearest: (l / two)) }.
+].
+
+;; float(text), correctly rounded.
+read text: Text -> Result[Binary64] [ ret Binary64 parse: text. ].
+
+;; floor(log2 a) for a positive rational.
+floorLog2 a: Exact -> i32 [
+  digits := (((a numerator) text) size) - (((a denominator) text) size).
+  e := (digits * 3321) / 1000.
+  [ (two power: e) > a ] whileTrue: [ e := e - 1 ].
+  [ (two power: e + 1) <= a ] whileTrue: [ e := e + 1 ].
+  ret e.
+].
+
+;; --- vectors.py: the second public client -----------------------------------------------
+
+struct Pair { a: Exact, b: Exact }.
+
+low unit: i32 -> Exact [ ret ((two power: 63) negated). ].
+high unit: i32 -> Exact [ ret (two power: 63) - (int n: 1). ].
+
+;; pairs(): every pair of edge integers, then both sides of the last safe
+;; multiplier in each sign quadrant for 12 multipliers sampled from 2 to 2^32.
+pairs seed: i64 -> List[Pair] [
+  lo := low unit: 0.
+  hi := high unit: 0.
+  edges := #( lo, (lo + (int n: 1)), (int n: (0 as: i64) - 3037000500), (int n: (0 as: i64) - 3037000499),
+    (int n: (0 as: i64) - 3), (int n: (0 as: i64) - 2), (int n: (0 as: i64) - 1), (int n: 0), (int n: 1), (int n: 2),
+    (int n: 3), (int n: 3037000499), (int n: 3037000500), (hi - (int n: 1)), hi ).
+  out := List empty: Pair.
+  edges forEach: [ :a | edges forEach: [ :b | out := out push: Pair { a: a, b: b } ] ].
+  i := 0.
+  [ i < 12 ] whileTrue: [
+    p := int n: (randrange low: 2 high: 4294967296 at: i seed: seed).
+    #( p, (p negated) ) forEach: [ :a |
+      #( ((lo / p) floor), ((hi / p) floor) ) forEach: [ :b |
+        #( (0 as: i64) - 1, 0, 1 ) forEach: [ :delta | out := out push: Pair { a: a, b: b + (int n: delta) } ].
+      ].
+    ].
+    i := i + 1.
+  ].
+  ret out.
+].
+
+;; real_values(): zeros, the smallest subnormals, the ends of the INTEGER
+;; range, and halves of both signs with their neighbours.
+realValues unit: i32 -> List[Binary64] [
+  out := #( (pz unit: 0), (nz unit: 0), (tiny unit: 0), ((tiny unit: 0) negated),
+    (Binary64 nearest: (low unit: 0)), ((pow2 e: 63) nextDown) ).
+  #( (0 as: i64) - 1, 1 ) forEach: [ :s |
+    #( (dec d: 0.5), (dec d: 1.5), (dec d: 2.5), (dec d: 1023.5),
+       (Binary64 nearest: ((two power: 52) - (Exact decimal: 0.5))), (pow2 e: 53) ) forEach: [ :value |
+      x := (num n: s) * value.
+      out := ((out push: (x nextDown)) push: x) push: (x nextUp).
+    ].
+  ].
+  ret out.
+].
+
+;; integer(n): Math.MinInt for the lowest INTEGER, which has no literal.
+integer n: Exact -> Text [
+  (n = (low unit: 0)) ifTrue: [ ret "Math.MinInt" ].
+  ret (n text).
+].
+
+inRange n: Exact -> bool [ ret (n >= (low unit: 0)) & (n <= (high unit: 0)). ].
+
+;; An Oberon REAL literal for a finite double: its shortest round-trip digits
+;; as d.dddE[-]x, always with a point (repr(x).upper() in vectors.py).
+literal x: Binary64 -> Result[Text] [
+  out := (x isNegative) ifTrue: [ "-" ] ifFalse: [ "" ].
+  (x isZero) ifTrue: [ ret Ok { v: (out append: "0.0") } ].
+  text := ((x abs) shortest).
+  m := "^(\d+)(?:\.(\d+))?(?:e([+-]?)(\d+))?$"#regex find: text.
+  groups := m ifSome: [ :g | (g groups) ] ifNone: [ ret Fail { err: (Suite::problem why: ("unexpected shortest text " append: text)) } ].
+  whole := groups at: 1.
+  power := ((groups at: 4) isEmpty) ifTrue: [ 0 ] ifFalse: [ try Int parse: (groups at: 4) ].
+  ex := ((groups at: 3) = "-") ifTrue: [ 0 - power ] ifFalse: [ power ].
+  raw := whole append: (groups at: 2).
+  stripped := "^0+"#regex replace: raw with: "".
+  exponent := ((ex + (whole size)) - 1) - ((raw size) - (stripped size)).
+  digits := "0+$"#regex replace: stripped with: "".
+  first := TextUtilities::slice text: digits from: 0 to: 1.
+  rest := TextUtilities::slice text: digits from: 1 to: (digits size).
+  fraction := (rest isEmpty) ifTrue: [ "0" ] ifFalse: [ rest ].
+  ret Ok { v: ((((out append: first) append: ".") append: fraction) append: ("E" append: (Text from: exponent))) }.
+].
+
+;; client(): the generated module, every expectation computed exactly.
+client pairs: List[Pair] reals: List[Binary64] -> Result[Text] [
+  lines := #( "MODULE Main; IMPORT Math;" ).
+  operations := #( "Add", "Subtract", "Multiply", "Divide", "Modulo" ).
+  lines := lines push: "PROCEDURE Pair(a,b,mask,v0,v1,v2,v3,v4: INTEGER); VAR n: INTEGER; BEGIN".
+  i := 0.
+  [ i < 5 ] whileTrue: [
+    lines := lines push: (((((("n := 91; ASSERT(Math." append: (operations at: i)) append: "(a, b, n) = (") append: (Text from: i))
+      append: " IN BITS(mask))); ASSERT(n = v") append: (Text from: i)) append: ");").
+    i := i + 1.
+  ].
+  lines := (lines push: "END Pair;") push: "PROCEDURE Convert(x: REAL; f,c,t,r: INTEGER); VAR n: INTEGER; BEGIN".
+  conversions := #( "Floor", "Ceil", "Trunc", "Round" ).
+  names := #( "f", "c", "t", "r" ).
+  i := 0.
+  [ i < 4 ] whileTrue: [
+    lines := lines push: (((("ASSERT(Math." append: (conversions at: i)) append: "(x, n)); ASSERT(n = ") append: (names at: i)) append: ");").
+    i := i + 1.
+  ].
+  lines := (lines push: "END Convert;") push: "PROCEDURE main*(): INTEGER; BEGIN".
+  zero := int n: 0.
+  bitValues := #( 1, 2, 4, 8, 16 ).
+  pairs forEach: [ :p |
+    a := (p a).
+    b := (p b).
+    values := List empty: Option[Exact].
+    values := ((values push: Some { v: a + b }) push: Some { v: a - b }) push: Some { v: a * b }.
+    (b = zero)
+      ifTrue: [ values := (values push: None) push: None ]
+      ifFalse: [
+        divisor := (b abs).
+        rem := a - (((a / divisor) floor) * divisor).        ;; a % abs(b), never negative
+        quot := (((a - rem) / b) floor).
+        values := (values push: Some { v: quot }) push: Some { v: rem }.
+      ].
+    mask := 0.
+    fields := #( (integer n: a), (integer n: b) ).
+    shown := List empty: Text.
+    k := 0.
+    values forEach: [ :v |
+      fits := v ifSome: [ :n | inRange n: n ] ifNone: [ false ].
+      fits ifTrue: [ mask := mask + (bitValues at: k) ].
+      shown := shown push: (fits ifTrue: [ v ifSome: [ :n | integer n: n ] ifNone: [ "91" ] ] ifFalse: [ "91" ]).
+      k := k + 1.
+    ].
+    fields := fields push: (Text from: mask).
+    shown forEach: [ :s | fields := fields push: s ].
+    lines := lines push: (("Pair(" append: (fields join: ", ")) append: ");").
+  ].
+  half := (int n: 1) / (int n: 2).
+  reals forEach: [ :x |
+    q := try (x exact).
+    magnitude := (((q abs) + half) floor).
+    rounded := (q < zero) ifTrue: [ (magnitude negated) ] ifFalse: [ magnitude ].
+    truncated := (q < zero) ifTrue: [ (((q abs) floor) negated) ] ifFalse: [ (q floor) ].
+    text := try literal x: x.
+    expected := #( (integer n: (q floor)), (integer n: (q ceiling)), (integer n: truncated), (integer n: rounded) ).
+    lines := lines push: (((("Convert(" append: text) append: ", ") append: (expected join: ", ")) append: ");").
+  ].
+  lines := lines push: "RETURN 0 END main; END Main.".
+  ret Ok { v: (lines join: "\n") }.
+].
+
+;; --- elementary.py: special operands (IEEE 754-2019 §9.2, C17 Annex F) -----------------
+
+struct Special { f: Text, x: Binary64, y: Binary64, want: Binary64 }.
+struct Case { f: Text, x: Binary64, y: Binary64 }.
+struct Row { a: Binary64, b: Binary64, c: Binary64 }.
+
+functions unit: i32 -> List[Text] [ ret #( "Sqrt", "Exp", "Log", "Sin", "Cos", "Tan", "Atan2", "Pow" ). ].
+
+sp f: Text x: Binary64 y: Binary64 want: Binary64 -> Special [ ret Special { f: f, x: x, y: y, want: want }. ].
+
+row a: Binary64 b: Binary64 c: Binary64 -> Row [ ret Row { a: a, b: b, c: c }. ].
+
+specials unit: i32 -> Result[List[Special]] [
+  p0 := pz unit: 0.
+  n0 := nz unit: 0.
+  one := num n: 1.
+  minusOne := (one negated).
+  infinity := inf unit: 0.
+  minusInfinity := (infinity negated).
+  nan := nan unit: 0.
+  most := maxDouble unit: 0.
+  least := tiny unit: 0.
+  out := List empty: Special.
+  sqrtRows := #( (row a: p0 b: p0 c: p0), (row a: n0 b: n0 c: p0), (row a: infinity b: infinity c: p0),
+    (row a: minusInfinity b: nan c: p0), (row a: minusOne b: nan c: p0), (row a: (least negated) b: nan c: p0),
+    (row a: nan b: nan c: p0), (row a: one b: one c: p0), (row a: (num n: 4) b: (num n: 2) c: p0),
+    (row a: least b: (Binary64 fromBits: 2188749418902061056) c: p0),                          ;; 0x1e60000000000000
+    (row a: (dec d: 0.25) b: (dec d: 0.5) c: p0) ).
+  sqrtRows forEach: [ :r | out := out push: (sp f: "Sqrt" x: (r a) y: p0 want: (r b)) ].
+  expRows := #( (row a: p0 b: one c: p0), (row a: n0 b: one c: p0), (row a: infinity b: infinity c: p0),
+    (row a: minusInfinity b: p0 c: p0), (row a: nan b: nan c: p0), (row a: (dec d: 709.79) b: infinity c: p0),
+    (row a: ((dec d: 745.14) negated) b: p0 c: p0), (row a: most b: infinity c: p0), (row a: (most negated) b: p0 c: p0) ).
+  expRows forEach: [ :r | out := out push: (sp f: "Exp" x: (r a) y: p0 want: (r b)) ].
+  logRows := #( (row a: p0 b: minusInfinity c: p0), (row a: n0 b: minusInfinity c: p0), (row a: one b: p0 c: p0),
+    (row a: infinity b: infinity c: p0), (row a: minusInfinity b: nan c: p0), (row a: minusOne b: nan c: p0),
+    (row a: (least negated) b: nan c: p0), (row a: nan b: nan c: p0) ).
+  logRows forEach: [ :r | out := out push: (sp f: "Log" x: (r a) y: p0 want: (r b)) ].
+  small := tenTo power: 0 - 300.
+  oddRows := #( (row a: p0 b: p0 c: p0), (row a: n0 b: n0 c: p0), (row a: infinity b: nan c: p0),
+    (row a: minusInfinity b: nan c: p0), (row a: nan b: nan c: p0), (row a: least b: least c: p0),
+    (row a: (least negated) b: (least negated) c: p0), (row a: small b: small c: p0) ).
+  #( "Sin", "Tan" ) forEach: [ :f |
+    oddRows forEach: [ :r | out := out push: (sp f: f x: (r a) y: p0 want: (r b)) ].
+  ].
+  cosRows := #( (row a: p0 b: one c: p0), (row a: n0 b: one c: p0), (row a: infinity b: nan c: p0),
+    (row a: minusInfinity b: nan c: p0), (row a: nan b: nan c: p0), (row a: least b: one c: p0) ).
+  cosRows forEach: [ :r | out := out push: (sp f: "Cos" x: (r a) y: p0 want: (r b)) ].
+  pi := Binary64 fromBits: 4614256656552045848.          ;; 0x400921FB54442D18
+  hpi := Binary64 fromBits: 4609753056924675352.         ;; 0x3FF921FB54442D18
+  qpi := Binary64 fromBits: 4605249457297304856.         ;; 0x3FE921FB54442D18
+  tqpi := ((num n: 3) * pi) / (num n: 4).
+  five := num n: 5.
+  atanRows := #( (row a: p0 b: p0 c: p0), (row a: n0 b: p0 c: n0), (row a: p0 b: n0 c: pi), (row a: n0 b: n0 c: (pi negated)),
+    (row a: p0 b: minusOne c: pi), (row a: n0 b: minusOne c: (pi negated)), (row a: p0 b: one c: p0), (row a: n0 b: one c: n0),
+    (row a: p0 b: minusInfinity c: pi), (row a: n0 b: minusInfinity c: (pi negated)), (row a: p0 b: infinity c: p0),
+    (row a: n0 b: infinity c: n0),
+    (row a: minusOne b: p0 c: (hpi negated)), (row a: minusOne b: n0 c: (hpi negated)), (row a: one b: p0 c: hpi),
+    (row a: one b: n0 c: hpi),
+    (row a: one b: minusInfinity c: pi), (row a: minusOne b: minusInfinity c: (pi negated)), (row a: one b: infinity c: p0),
+    (row a: minusOne b: infinity c: n0),
+    (row a: infinity b: five c: hpi), (row a: minusInfinity b: five c: (hpi negated)), (row a: infinity b: (five negated) c: hpi),
+    (row a: minusInfinity b: (five negated) c: (hpi negated)),
+    (row a: infinity b: minusInfinity c: tqpi), (row a: minusInfinity b: minusInfinity c: (tqpi negated)),
+    (row a: infinity b: infinity c: qpi), (row a: minusInfinity b: infinity c: (qpi negated)),
+    (row a: nan b: one c: nan), (row a: one b: nan c: nan), (row a: nan b: nan c: nan),
+    (row a: one b: one c: qpi), (row a: minusOne b: minusOne c: (tqpi negated)), (row a: one b: minusOne c: tqpi),
+    (row a: minusOne b: one c: (qpi negated)),
+    (row a: most b: least c: hpi), (row a: least b: (most negated) c: pi), (row a: (least negated) b: (most negated) c: (pi negated)),
+    (row a: least b: most c: p0) ).
+  atanRows forEach: [ :r | out := out push: (sp f: "Atan2" x: (r a) y: (r b) want: (r c)) ].
+  ;; pow, IEEE 754-2019 9.2.1
+  half := dec d: 0.5.
+  oneHalf := dec d: 1.5.
+  two := num n: 2.
+  three := num n: 3.
+  #( p0, n0, oneHalf, (oneHalf negated), infinity, minusInfinity, nan ) forEach: [ :x |
+    out := (out push: (sp f: "Pow" x: x y: p0 want: one)) push: (sp f: "Pow" x: x y: n0 want: one).
+  ].
+  #( (dec d: 2.5), infinity, minusInfinity, nan, (num n: (0 as: i64) - 7) ) forEach: [ :y |
+    out := out push: (sp f: "Pow" x: one y: y want: one).
+  ].
+  out := (out push: (sp f: "Pow" x: minusOne y: infinity want: one)) push: (sp f: "Pow" x: minusOne y: minusInfinity want: one).
+  #( (two negated), (half negated), (three negated) ) forEach: [ :x |
+    out := (out push: (sp f: "Pow" x: x y: half want: nan)) push: (sp f: "Pow" x: x y: (oneHalf negated) want: nan).
+  ].
+  out := (out push: (sp f: "Pow" x: nan y: one want: nan)) push: (sp f: "Pow" x: two y: nan want: nan).
+  zeroRows := #( (row a: (three negated) b: infinity c: minusInfinity), (row a: (two negated) b: infinity c: infinity),
+    (row a: (half negated) b: infinity c: infinity), (row a: minusInfinity b: infinity c: infinity),
+    (row a: three b: p0 c: n0), (row a: two b: p0 c: p0), (row a: half b: p0 c: p0), (row a: infinity b: p0 c: p0) ).
+  zeroRows forEach: [ :r |
+    out := (out push: (sp f: "Pow" x: p0 y: (r a) want: (r b))) push: (sp f: "Pow" x: n0 y: (r a) want: (r c)).
+  ].
+  #( half, (half negated) ) forEach: [ :x |
+    out := (out push: (sp f: "Pow" x: x y: minusInfinity want: infinity)) push: (sp f: "Pow" x: x y: infinity want: p0).
+  ].
+  #( two, (two negated) ) forEach: [ :x |
+    out := (out push: (sp f: "Pow" x: x y: minusInfinity want: p0)) push: (sp f: "Pow" x: x y: infinity want: infinity).
+  ].
+  #( (row a: (three negated) b: n0 c: p0), (row a: (two negated) b: p0 c: p0), (row a: (half negated) b: p0 c: p0),
+     (row a: three b: minusInfinity c: p0), (row a: two b: infinity c: p0), (row a: half b: infinity c: p0) ) forEach: [ :r |
+    out := out push: (sp f: "Pow" x: minusInfinity y: (r a) want: (r b)).
+  ].
+  #( (row a: (three negated) b: p0 c: p0), (row a: (half negated) b: p0 c: p0), (row a: three b: infinity c: p0),
+     (row a: half b: infinity c: p0) ) forEach: [ :r |
+    out := out push: (sp f: "Pow" x: infinity y: (r a) want: (r b)).
+  ].
+  edgeRows := #( (row a: two b: (num n: 1024) c: infinity), (row a: (two negated) b: (num n: 1025) c: minusInfinity),
+    (row a: two b: (num n: (0 as: i64) - 1075) c: p0), (row a: (two negated) b: (num n: (0 as: i64) - 1075) c: n0),
+    (row a: two b: (num n: (0 as: i64) - 1074) c: least), (row a: two b: (num n: 1023) c: (Binary64 fromBits: 9214364837600034816)),
+    (row a: three b: (num n: 20) c: (num n: 3486784401)), (row a: (num n: 10) b: (num n: 22) c: (tenTo power: 22)),
+    (row a: (three negated) b: three c: (num n: (0 as: i64) - 27)), (row a: (num n: 7) b: two c: (num n: 49)),
+    (row a: two b: half c: (Binary64 fromBits: 4609047870845172685)), (row a: (num n: 9) b: half c: three),     ;; 0x3FF6A09E667F3BCD
+    (row a: half b: (num n: 1075) c: p0), (row a: (num n: 10) b: (num n: 400) c: infinity),
+    (row a: (num n: 10) b: (num n: (0 as: i64) - 400) c: p0) ).
+  edgeRows forEach: [ :r | out := out push: (sp f: "Pow" x: (r a) y: (r b) want: (r c)) ].
+  ret Ok { v: out }.
+].
+
+;; special_ok: a NaN where a NaN is due, otherwise the same bits.
+specialOk want: Binary64 got: Binary64 -> bool [
+  (want isNaN) ifTrue: [ ret (got isNaN) ].
+  ret (want bits) = (got bits).
+].
+
+;; --- elementary.py: sample domains -------------------------------------------------------
+
+cs f: Text x: Binary64 y: Binary64 -> Case [ ret Case { f: f, x: x, y: y }. ].
+
+;; samples(): the sampled operands per function, in elementary.py's kinds
+;; and numbers.
+samples seed: i64 -> Result[List[Case]] [
+  out := List empty: Case.
+  p0 := pz unit: 0.
+  one := num n: 1.
+  infinity := inf unit: 0.
+  most := maxDouble unit: 0.
+  least := tiny unit: 0.
+  top := infBits unit: 0.
+  pi := try pi unit: 0.
+  ln := try ln2 unit: 0.
+  ;; Sqrt: the whole positive range by encoding, perfect squares and neighbours.
+  s := stream k: 1 seed: seed.
+  i := 0.
+  [ i < 2500 ] whileTrue: [ out := out push: (cs f: "Sqrt" x: (byEncoding low: 1 high: top at: i seed: s) y: p0). i := i + 1. ].
+  squares := List empty: i64.
+  n := 1.
+  [ n < 200 ] whileTrue: [ squares := squares push: (n as: i64). n := n + 1. ].
+  squares := (((squares push: 67108863) push: 67108865) push: 3037000499) push: 94906265.
+  squares forEach: [ :k |
+    sq := Binary64 nearest: ((int n: k) * (int n: k)).
+    out := ((out push: (cs f: "Sqrt" x: (sq nextDown) y: p0)) push: (cs f: "Sqrt" x: sq y: p0)) push: (cs f: "Sqrt" x: (sq nextUp) y: p0).
+  ].
+  #( least, ((num n: 2) * least), (Binary64 fromBits: 4503599627370496), most, (one nextDown), (one nextUp) ) forEach: [ :v |
+    out := out push: (cs f: "Sqrt" x: v y: p0).
+  ].
+  ;; Exp: uniform over the finite-result range, tiny arguments and thresholds.
+  s := stream k: 2 seed: seed.
+  at := 0.
+  i := 0.
+  [ i < 2000 ] whileTrue: [
+    out := out push: (cs f: "Exp" x: (uniform low: ((dec d: 745.2) negated) high: (dec d: 709.8) at: at seed: s) y: p0).
+    at := at + 1.
+    i := i + 1.
+  ].
+  i := 0.
+  [ i < 300 ] whileTrue: [
+    p := try exp2 u: (uniform low: (num n: (0 as: i64) - 60) high: (num n: (0 as: i64) - 1) at: at + 1 seed: s).
+    out := out push: (cs f: "Exp" x: ((sign at: at seed: s) * p) y: p0).
+    at := at + 2.
+    i := i + 1.
+  ].
+  thresholds := List empty: Binary64.
+  #( "709.782712893383973096", "-708.39641853226410622", "-745.13321910194110842" ) forEach: [ :t |
+    v := try read text: t.
+    thresholds := thresholds push: v.
+  ].
+  thresholds := ((thresholds push: ((dec d: 0.5) * ln)) push: ((dec d: 1.5) * ln)) push: (((dec d: 0.5) negated) * ln).
+  thresholds := (thresholds push: (pow2 e: 0 - 28)) push: ((pow2 e: 0 - 28) negated).
+  thresholds forEach: [ :t |
+    out := ((out push: (cs f: "Exp" x: (t nextDown) y: p0)) push: (cs f: "Exp" x: t y: p0)) push: (cs f: "Exp" x: (t nextUp) y: p0).
+  ].
+  k := 0 - 1074.
+  [ k < 1024 ] whileTrue: [ out := out push: (cs f: "Exp" x: ((num n: (k as: i64)) * ln) y: p0). k := k + 37. ].
+  ;; Log: the whole positive range by encoding, near one and powers of two.
+  s := stream k: 3 seed: seed.
+  at := 0.
+  i := 0.
+  [ i < 2000 ] whileTrue: [ out := out push: (cs f: "Log" x: (byEncoding low: 1 high: top at: at seed: s) y: p0). at := at + 1. i := i + 1. ].
+  i := 0.
+  [ i < 500 ] whileTrue: [
+    p := try exp2 u: (uniform low: (num n: (0 as: i64) - 52) high: (num n: (0 as: i64) - 1) at: at + 1 seed: s).
+    out := out push: (cs f: "Log" x: (one + ((sign at: at seed: s) * p)) y: p0).
+    at := at + 2.
+    i := i + 1.
+  ].
+  k := 0 - 1074.
+  [ k < 1024 ] whileTrue: [ out := out push: (cs f: "Log" x: (pow2 e: k) y: p0). k := k + 13. ].
+  #( (one nextDown), (one nextUp), ((num n: 2) sqrt), ((dec d: 0.5) sqrt), most, least ) forEach: [ :v |
+    out := out push: (cs f: "Log" x: v y: p0).
+  ].
+  ;; Trigonometric: primary range, medium range, every binade and hard reductions.
+  hardText := try read text: "5.319372648326541e+255".
+  e22 := try read text: "1.0e22".
+  e300 := try read text: "1.0e300".
+  hard := #( (Binary64 nearest: ((int n: 6381956970095103) * (two power: 797))), hardText, e22, e300, most,
+    (pow2 e: 1023), ((num n: 3) * (pow2 e: 1022)) ).
+  quarter := pi / (num n: 4).
+  million := num n: 1000000.
+  a6744 := try read text: "0.6744".
+  a6745 := try read text: "0.6745".
+  others := #( (pow2 e: 0 - 26), (pow2 e: 0 - 27), (pow2 e: 0 - 28), a6744, a6745, quarter, (((num n: 3) * pi) / (num n: 4)),
+    ((pow2 e: 19) * pi) ).
+  f := 0.
+  #( "Sin", "Cos", "Tan" ) forEach: [ :name |
+    s := stream k: 4 + f seed: seed.
+    at := 0.
+    i := 0.
+    [ i < 900 ] whileTrue: [ out := out push: (cs f: name x: (uniform low: (quarter negated) high: quarter at: at seed: s) y: p0). at := at + 1. i := i + 1. ].
+    i := 0.
+    [ i < 900 ] whileTrue: [ out := out push: (cs f: name x: (uniform low: (million negated) high: million at: at seed: s) y: p0). at := at + 1. i := i + 1. ].
+    i := 0.
+    [ i < 600 ] whileTrue: [
+      v := (sign at: at seed: s) * (byEncoding low: 4485585228861014016 high: top at: at + 1 seed: s).      ;; 0x3E40000000000000
+      out := out push: (cs f: name x: v y: p0).
+      at := at + 2.
+      i := i + 1.
+    ].
+    k := 1.
+    [ k < 400 ] whileTrue: [
+      t := ((num n: (k as: i64)) * pi) / (num n: 2).
+      #( (t nextDown), t, (t nextUp) ) forEach: [ :v |
+        out := (out push: (cs f: name x: v y: p0)) push: (cs f: name x: (v negated) y: p0).
+      ].
+      k := k + 1.
+    ].
+    hard forEach: [ :v | out := (out push: (cs f: name x: v y: p0)) push: (cs f: name x: (v negated) y: p0) ].
+    others forEach: [ :v | out := (out push: (cs f: name x: v y: p0)) push: (cs f: name x: (v negated) y: p0) ].
+    f := f + 1.
+  ].
+  ;; Atan2: all quadrants, every magnitude ratio, axes and the 2^+-64 cutoffs.
+  s := stream k: 7 seed: seed.
+  at := 0.
+  eighty := num n: 80.
+  i := 0.
+  [ i < 2500 ] whileTrue: [
+    py := try exp2 u: (uniform low: (eighty negated) high: eighty at: at + 1 seed: s).
+    px := try exp2 u: (uniform low: (eighty negated) high: eighty at: at + 3 seed: s).
+    out := out push: (cs f: "Atan2" x: ((sign at: at seed: s) * py) y: ((sign at: at + 2 seed: s) * px)).
+    at := at + 4.
+    i := i + 1.
+  ].
+  i := 0.
+  [ i < 300 ] whileTrue: [
+    y := (sign at: at seed: s) * (byEncoding low: 1 high: top at: at + 1 seed: s).
+    x := (sign at: at + 2 seed: s) * (byEncoding low: 1 high: top at: at + 3 seed: s).
+    out := out push: (cs f: "Atan2" x: y y: x).
+    at := at + 4.
+    i := i + 1.
+  ].
+  ratios := #( (pow2 e: 64), (pow2 e: 63), (pow2 e: 0 - 64), (pow2 e: 0 - 63), (dec d: 0.4375), (dec d: 0.6875), (dec d: 1.1875),
+    (dec d: 2.4375) ).
+  ratios forEach: [ :r |
+    #( (one negated), one ) forEach: [ :sy |
+      #( (one negated), one ) forEach: [ :sx |
+        out := (out push: (cs f: "Atan2" x: (sy * r) y: (sx * one))) push: (cs f: "Atan2" x: (sy * one) y: (sx / r)).
+      ].
+    ].
+  ].
+  ;; Pow: positive bases over exponents, bases near one, negative bases with
+  ;; integer exponents, exact integer powers and range edges.
+  s := stream k: 8 seed: seed.
+  at := 0.
+  ten := num n: 10.
+  sixty := num n: 60.
+  i := 0.
+  [ i < 2000 ] whileTrue: [
+    out := out push: (cs f: "Pow" x: (uniform low: p0 high: ten at: at seed: s) y: (uniform low: (sixty negated) high: sixty at: at + 1 seed: s)).
+    at := at + 2.
+    i := i + 1.
+  ].
+  thousand := num n: 1000.
+  i := 0.
+  [ i < 600 ] whileTrue: [
+    x := try exp2 u: (uniform low: (num n: (0 as: i64) - 1074) high: (num n: 1023) at: at seed: s).
+    l := try log2 x: x.
+    scale := ((l abs) > one) ifTrue: [ (l abs) ] ifFalse: [ one ].
+    out := out push: (cs f: "Pow" x: x y: (((uniform low: (one negated) high: one at: at + 1 seed: s) * thousand) / scale)).
+    at := at + 2.
+    i := i + 1.
+  ].
+  near := pow2 e: 0 - 20.
+  far := pow2 e: 40.
+  i := 0.
+  [ i < 400 ] whileTrue: [
+    out := out push: (cs f: "Pow" x: (one + (uniform low: (near negated) high: near at: at seed: s))
+      y: (uniform low: (far negated) high: far at: at + 1 seed: s)).
+    at := at + 2.
+    i := i + 1.
+  ].
+  i := 0.
+  [ i < 400 ] whileTrue: [
+    x := ((uniform low: (dec d: 0.1) high: ten at: at seed: s) negated).
+    out := out push: (cs f: "Pow" x: x y: (num n: (randrange low: (0 as: i64) - 60 high: 61 at: at + 1 seed: s))).
+    at := at + 2.
+    i := i + 1.
+  ].
+  #( (2 as: i64), 3, 5, 7, 10, 11 ) forEach: [ :base |
+    k := 0.
+    [ k < 40 ] whileTrue: [
+      (((int n: base) power: k) < (two power: 53)) ifTrue: [
+        out := out push: (cs f: "Pow" x: (num n: base) y: (num n: (k as: i64))).
+      ].
+      k := k + 1.
+    ].
+  ].
+  y1 := try read text: "1023.999".
+  y2 := try read text: "-1074.5".
+  y4 := try read text: "1.0000001".
+  y5 := try read text: "7.0e9".
+  out := ((out push: (cs f: "Pow" x: (num n: 2) y: y1)) push: (cs f: "Pow" x: (num n: 2) y: y2)) push: (cs f: "Pow" x: (dec d: 0.5) y: (num n: 1074)).
+  out := (out push: (cs f: "Pow" x: most y: y4)) push: (cs f: "Pow" x: y4 y: y5).
+  ret Ok { v: out }.
+].
+
+;; oberon_inputs: per record "<qQQ", the function's index and the two
+;; operand encodings.
+inputs cases: List[Case] -> Octets [
+  names := functions unit: 0.
+  out := Octets fromUtf8: "".
+  cases forEach: [ :c |
+    index := 0.
+    i := 0.
+    names forEach: [ :name | (name = (c f)) ifTrue: [ index := i ]. i := i + 1. ].
+    out := ((out append: (Octets integer: (index as: i64) bytes: 8 order: #Little))
+      append: (Octets integer: ((c x) bits) bytes: 8 order: #Little)) append: (Octets integer: ((c y) bits) bytes: 8 order: #Little).
+  ].
+  ret out.
+].
+
+;; --- elementary.py: references and verdicts ----------------------------------------------
+
+;; Significant digits for reference evaluation.
+work unit: i32 -> i32 [ ret 90. ].
+
+;; The accuracy contract in MATH.md: Sqrt is correctly rounded, Atan2 stays
+;; below 2 ulp and the others are faithful (below 1 ulp).
+bound f: Text -> Exact [
+  (f = "Sqrt") ifTrue: [ ret (int n: 1) / (int n: 2) ].
+  (f = "Atan2") ifTrue: [ ret int n: 2 ].
+  ret int n: 1.
+].
+
+;; |x|^y to `digits` digits, for x > 0. Maths pow gives it exactly where the
+;; exact power is within an Exact's bound and otherwise through exp and ln,
+;; but it refuses (#RangeError) whenever a coarse size estimate,
+;; (bits of x + 1) * |y|, passes its limit, even for a power well inside the
+;; doubles, as 1.0000001^7000000000 = 1.0142e304. Then the power is computed
+;; here as e^t, t = y ln x: ln x to `digits` digits plus guard digits for
+;; the size of t, so that t's absolute error, which is e^t's relative error,
+;; stays below 10^-(digits + 2), and e^t to `digits` digits.
+;; Only where e^t itself is beyond an Exact's bound (|t| > 46,000, so |x^y|
+;; above 2^66000 or below 2^-66000, far outside the doubles) does a stand-in
+;; take its place: 2^1100 above, which ulp_error holds to +inf exactly as
+;; the true value, and 2^-2000 below, which gives every double the same
+;; verdict as the true value does (0 and the least subnormal within the bound,
+;; any other double beyond it).
+power base: Exact to: Exact digits: i32 -> Result[Exact] [
+  (Maths pow: base to: to digits: digits) ifOk: [ :p | ret Ok { v: p } ] ifFail: [ :e |
+    ((e kind) = #RangeError) ifFalse: [ ret Fail { err: e } ].
+  ].
+  zero := int n: 0.
+  lr := try Maths ln: base digits: 30.
+  rough := lr * to.
+  (rough = zero) ifTrue: [ ret Ok { v: int n: 1 } ].
+  ;; decimal digits before the point of |t|, at most.
+  size := ((((floorLog2 a: (rough abs)) + 2) * 3011) / 10000) + 1.
+  guard := (size > 0) ifTrue: [ size + 4 ] ifFalse: [ 4 ].
+  l := try Maths ln: base digits: digits + guard.
+  t := l * to.
+  (Maths exp: t digits: digits) ifOk: [ :p | ret Ok { v: p } ] ifFail: [ :e |
+    ((e kind) = #RangeError) ifFalse: [ ret Fail { err: e } ].
+  ].
+  ret Ok { v: ((t > zero) ifTrue: [ two power: 1100 ] ifFalse: [ two power: 0 - 2000 ]) }.
+].
+
+;; The function at finite operands, to 90 significant digits.
+reference f: Text x: Binary64 y: Binary64 -> Result[Exact] [
+  digits := work unit: 0.
+  xe := try (x exact).
+  (f = "Sqrt") ifTrue: [ ret Maths sqrt: xe digits: digits ].
+  (f = "Exp") ifTrue: [ ret Maths exp: xe digits: digits ].
+  (f = "Log") ifTrue: [ ret Maths ln: xe digits: digits ].
+  (f = "Sin") ifTrue: [ ret Maths sin: xe digits: digits ].
+  (f = "Cos") ifTrue: [ ret Maths cos: xe digits: digits ].
+  (f = "Tan") ifTrue: [ ret Maths tan: xe digits: digits ].
+  ye := try (y exact).
+  (f = "Atan2") ifTrue: [ ret Maths atan2: xe with: ye digits: digits ].
+  ;; Pow: |x|^y, negative for a negative base and an odd integer exponent.
+  magnitude := try power base: (xe abs) to: ye digits: digits.
+  odd := (ye isInteger) & (((ye / (int n: 2)) isInteger) not).
+  ret Ok { v: (((xe < (int n: 0)) & odd) ifTrue: [ (magnitude negated) ] ifFalse: [ magnitude ]) }.
+].
+
+;; ulp_error: |got - ref| in units of the binary64 ulp at ref, or None for a
+;; wrong class (infinitely wrong).
+ulpError got: Binary64 ref: Exact -> Result[Option[Exact]] [
+  zero := int n: 0.
+  (got isNaN) ifTrue: [ ret Ok { v: None } ].
+  (ref = zero) ifTrue: [ ret Ok { v: ((got isZero) ifTrue: [ Some { v: zero } ] ifFalse: [ None ]) } ].
+  a := (ref abs).
+  (a >= ((two power: 1024) - (two power: 970))) ifTrue: [
+    want := (ref > zero) ifTrue: [ inf unit: 0 ] ifFalse: [ ((inf unit: 0) negated) ].
+    ret Ok { v: (((got bits) = (want bits)) ifTrue: [ Some { v: zero } ] ifFalse: [ None ]) }.
+  ].
+  (got isInfinite) ifTrue: [ ret Ok { v: None } ].
+  e := floorLog2 a: a.
+  ulp := two power: (((e > (0 - 1022)) ifTrue: [ e ] ifFalse: [ 0 - 1022 ]) - 52).
+  g := try (got exact).
+  ret Ok { v: Some { v: (((g - ref) abs) / ulp) } }.
+].
+
+;; sqrt_correctly_rounded: an exact check that got is the double nearest
+;; sqrt(x).
+sqrtCorrectlyRounded x: Binary64 got: Binary64 -> Result[bool] [
+  (((got isNegative) & ((got isZero) not)) | (got isInfinite) | (got isNaN)) ifTrue: [ ret Ok { v: false } ].
+  g := try (got exact).
+  xe := try (x exact).
+  e := (got isZero) ifTrue: [ 0 ] ifFalse: [ (floorLog2 a: g) + 1 ].        ;; math.frexp's exponent
+  half := two power: (((e - 1) > (0 - 1022)) ifTrue: [ e - 1 ] ifFalse: [ 0 - 1022 ]) - 53.
+  ret Ok { v: ((((g - half) * (g - half)) <= xe) & (xe <= ((g + half) * (g + half)))) }.
+].
+
+;; A ulp error for a report: 4 places, or inf.
+showError err: Option[Exact] -> Text [
+  ret err ifSome: [ :e | e fixed: 4 rounding: #HalfEven ] ifNone: [ "inf" ].
+].
+
+;; err > than: an infinite error is above everything.
+above err: Option[Exact] than: Option[Exact] -> bool [
+  ret err ifSome: [ :e | than ifSome: [ :t | e > t ] ifNone: [ false ] ] ifNone: [ than ifSome: [ :t | true ] ifNone: [ false ] ].
+].
+
+struct Worst { err: Option[Exact], where: Text }.
+
+struct Verdict { lines: List[Text], failures: List[Text] }.
+
+;; check_results: the specials bit for bit, then every sample within its
+;; bound, Sqrt correctly rounded, and Pow exact on representable integer
+;; powers.
+checkResults cases: List[Case] specials: List[Special] raw: Octets -> Result[Verdict] [
+  values := List empty: Binary64.
+  i := 0.
+  [ (i * 8) < (raw count) ] whileTrue: [
+    values := values push: (Binary64 fromBits: (raw unsignedAt: i * 8 bytes: 8 order: #Little)).
+    i := i + 1.
+  ].
+  failures := List empty: Text.
+  lines := List empty: Text.
+  n := (specials count).
+  i := 0.
+  specials forEach: [ :s |
+    got := values at: i.
+    (specialOk want: (s want) got: got) ifFalse: [
+      failures := failures push: ((((((((s f) append: "(") append: (show x: (s x))) append: ", ") append: (show x: (s y)))
+        append: ") = ") append: (show x: got)) append: (", want " append: (show x: (s want)))).
+    ].
+    i := i + 1.
+  ].
+  lines := lines push: (("special operands: " append: (Text from: n)) append: " bit-exact checks").
+  names := functions unit: 0.
+  worst := names collect: [ :f | Worst { err: Some { v: (int n: 0) }, where: "" } ].
+  counts := names collect: [ :f | 0 ].
+  rounded := names collect: [ :f | 0 ].
+  exact := 0.
+  limit := two power: 53.
+  zero := int n: 0.
+  cases forEach: [ :c |
+    got := values at: i.
+    i := i + 1.
+    f := (c f).
+    slot := 0.
+    k := 0.
+    names forEach: [ :name | (name = f) ifTrue: [ slot := k ]. k := k + 1. ].
+    counts := counts at: slot put: ((counts at: slot) + 1).
+    case := ((((f append: "(") append: (show x: (c x))) append: ", ") append: (show x: (c y))) append: ")".
+    (f = "Sqrt") ifTrue: [
+      ok := try sqrtCorrectlyRounded x: (c x) got: got.
+      ok ifFalse: [ failures := failures push: ((("Sqrt(" append: (show x: (c x))) append: ") = ") append: ((show x: got) append: " is not correctly rounded")) ].
+    ].
+    ref := try reference f: f x: (c x) y: (c y).
+    err := try ulpError got: got ref: ref.
+    (above err: err than: ((worst at: slot) err)) ifTrue: [
+      worst := worst at: slot put: Worst { err: err, where: (((("(" append: (show x: (c x))) append: ", ") append: (show x: (c y))) append: ")") }.
+    ].
+    tooFar := err ifSome: [ :e | e >= (bound f: f) ] ifNone: [ true ].
+    (tooFar & (f != "Sqrt")) ifTrue: [
+      failures := failures push: ((((case append: " = ") append: (show x: got)) append: " error ") append: ((showError err: err) append: " ulp")).
+    ].
+    (f = "Pow") ifTrue: [
+      xe := try ((c x) exact).
+      ye := try ((c y) exact).
+      ((xe isInteger) & (ye isInteger) & (ye >= zero)) ifTrue: [
+        base := (xe abs).
+        ;; |x|^y < 2^53: 0 and 1 to any power; otherwise y < 53 is needed.
+        small := (base <= (int n: 1)) | (ye < (int n: 53)).
+        small ifTrue: [
+          wide := try (ye asI64).
+          power := try wide tryAs: i32.
+          p := (base <= (int n: 1))
+            ifTrue: [ ((base = zero) & (ye > zero)) ifTrue: [ zero ] ifFalse: [ int n: 1 ] ]
+            ifFalse: [ base power: power ].
+          (p < limit) ifTrue: [
+            exact := exact + 1.
+            signed := ((xe < zero) & (((ye / (int n: 2)) isInteger) not)) ifTrue: [ (p negated) ] ifFalse: [ p ].
+            ((got bits) = ((Binary64 nearest: signed) bits)) ifFalse: [
+              failures := failures push: ((case append: " = ") append: ((show x: got) append: " is not the exact integer")).
+            ].
+          ].
+        ].
+      ].
+    ].
+    ;; elementary.py counted agreement with the host libm; Captain has none,
+    ;; so this counts agreement with the correctly rounded result.
+    nearest := (f = "Sqrt") ifTrue: [ ((c x) sqrt) ] ifFalse: [ Binary64 nearest: ref ].
+    ((nearest bits) = (got bits)) ifTrue: [ rounded := rounded at: slot put: ((rounded at: slot) + 1) ].
+  ].
+  k := 0.
+  names forEach: [ :f |
+    w := worst at: k.
+    contract := (f = "Sqrt") ifTrue: [ "correctly rounded" ] ifFalse: [ ("< " append: ((bound f: f) text)) append: " ulp" ].
+    line := (((((f append: ": ") append: (Text from: (counts at: k))) append: " samples, max error ") append: (showError err: (w err)))
+      append: ((" ulp (bound " append: contract) append: ")")).
+    line := ((line append: ", equal to the correctly rounded result in ") append: (Text from: (rounded at: k)))
+      append: (((w where) isEmpty) ifTrue: [ "" ] ifFalse: [ ", worst at " append: (w where) ]).
+    lines := lines push: line.
+    k := k + 1.
+  ].
+  lines := lines push: (("Pow returned " append: (Text from: exact)) append: " representable integer powers exactly").
+  ret Ok { v: Verdict { lines: lines, failures: failures } }.
+].
+
+;; --- the fdlibm literals ---------------------------------------------------------------
+
+struct Literal { literal: Text, encoding: Exact }.
+
+;; (literal, expected encoding) for every REAL constant with an fdlibm hex
+;; comment; each literal must denote its published encoding.
+literalTable source: Text -> Result[List[Literal]] [
+  table := List empty: Literal.
+  ("(-?\d+\.\d+(?:E[+-]?\d+)?)\s*;?\s*\(\*\s*([0-9A-F]{8}) ([0-9A-F]{8})\s*\*\)"#regex findAll: source) forEach: [ :m |
+    groups := (m groups).
+    literal := groups at: 1.
+    hi := try Int parse: (groups at: 2) radix: 16.
+    lo := try Int parse: (groups at: 3) radix: 16.
+    want := ((Exact integer: hi) * (two power: 32)) + (Exact integer: lo).
+    x := try Binary64 parse: literal.
+    got := ((x bits) < 0) ifTrue: [ (Exact integer: (x bits)) + (two power: 64) ] ifFalse: [ Exact integer: (x bits) ].
+    (got = want) ifFalse: [
+      ret Fail { err: (Suite::problem why: ((((("literal " append: literal) append: " does not denote ")
+        append: (groups at: 2)) append: " ") append: (groups at: 3))) }.
+    ].
+    table := table push: Literal { literal: literal, encoding: want }.
+  ].
+  ret Ok { v: table }.
+].
+
+;; A client that checks the compiler's conversion of each literal, bit for bit.
+literalClient table: List[Literal] -> Result[Text] [
+  lines := #( "MODULE Main; IMPORT SYSTEM; VAR cell: ARRAY 8 OF BYTE;",
+    "PROCEDURE Check(r: REAL; w: INTEGER); VAR v: INTEGER;",
+    "BEGIN SYSTEM.PUTLE(SYSTEM.ADR(cell), r); SYSTEM.GETLE(SYSTEM.ADR(cell), v); ASSERT(v = w)",
+    "END Check;", "PROCEDURE main*(): INTEGER; BEGIN" ).
+  table forEach: [ :row |
+    wide := ((row encoding) >= (two power: 63)) ifTrue: [ (row encoding) - (two power: 64) ] ifFalse: [ (row encoding) ].
+    signed := try (wide asI64).
+    value := (wide = ((two power: 63) negated)) ifTrue: [ "-9223372036854775807 - 1" ] ifFalse: [ Text from: signed ].
+    lines := lines push: (((("Check(" append: (row literal)) append: ", ") append: value) append: ");").
+  ].
+  lines := lines push: "RETURN 0 END main; END Main.".
+  ret Ok { v: (lines join: "\n") }.
+].
+
+;; --- the native clients ------------------------------------------------------------
+
+;; The suite's Main is `file` from the suite's directory.
+useClient workspace: Suite::Workspace file: Text -> Result[i32] [
+  ret Suite::copy workspace: workspace root: (workspace suite) relative: file
+    to: ((Suite::suiteName workspace: workspace) append: "/src/Main.ob").
+].
+
+writeMain workspace: Suite::Workspace content: Text -> Result[i32] [
+  ret Suite::write workspace: workspace relative: ((Suite::suiteName workspace: workspace) append: "/src/Main.ob") content: content.
+].
+
+;; The measurement client, unoptimized and -O, over the record file: the two
+;; builds agree bit for bit, and their results meet the contract.
+measure workspace: Suite::Workspace -> Result[i32] [
+  specials := try specials unit: 0.
+  cases := try samples seed: (samplesSeed unit: 0).
+  records := (specials collect: [ :s | cs f: (s f) x: (s x) y: (s y) ]).
+  cases forEach: [ :c | records := records push: c ].
+  try Suite::writeOctets workspace: workspace relative: "elementary.bin" content: (inputs cases: records).
+  file := try Suite::path workspace: workspace relative: "elementary.bin".
+  report text: ((((("Elementary records (seed " append: (Text from: (samplesSeed unit: 0))) append: "): ")
+    append: (Text from: (specials count))) append: " special operands and ") append: ((Text from: (cases count)) append: " samples")).
+  want := 8 * (records count).
+  outputs := List empty: Octets.
+  #( false, true ) forEach: [ :optimized |
+    try useClient workspace: workspace file: "clients/Measure.ob".
+    flags := optimized ifTrue: [ #( "-O" ) ] ifFalse: [ List empty: Text ].
+    program := try Suite::build workspace: workspace flags: flags out: "math-test" timeout: 150s.
+    o := Suite::observe workspace: workspace program: program args: #( (Text from: file) ) timeout: 120s.
+    ((Suite::exitOf o: o) = 0) ifFalse: [ ret Fail { err: (Suite::problem why: ("the measurement client failed: " append: ((o stderr) utf8Lossy))) } ].
+    (((o stdout) count) < want) ifTrue: [
+      ret Fail { err: (Suite::problem why: (("Measurement client returned " append: (Text from: ((o stdout) count))) append: " bytes")) }.
+    ].
+    outputs := outputs push: ((o stdout) sliceFrom: 0 to: want).
+  ].
+  try Suite::require that: ((outputs at: 0) = (outputs at: 1)) else: "Optimized and unoptimized elementary results differ".
+  report text: (("Optimized and unoptimized builds agree bit-for-bit on " append: (Text from: (records count))) append: " evaluations").
+  verdict := try checkResults cases: cases specials: specials raw: (outputs at: 0).
+  (verdict lines) forEach: [ :line | report text: line ].
+  failures := (verdict failures).
+  (failures isEmpty) ifFalse: [
+    i := 0.
+    [ (i < (failures count)) & (i < 40) ] whileTrue: [ report text: ("FAIL " append: (failures at: i)). i := i + 1. ].
+    ret Fail { err: (Suite::problem why: ((Text from: (failures count)) append: " elementary function failures")) }.
+  ].
+  report text: "Elementary functions meet the accuracy and special-value contract".
+  ret Ok { v: 0 }.
+].
+
+elementaryChecks workspace: Suite::Workspace -> Result[i32] [
+  #( false, true ) forEach: [ :optimized |
+    flags := #( "--heap", "none" ).
+    optimized ifTrue: [ flags := flags push: "-O" ].
+    try useClient workspace: workspace file: "clients/HeapFree.ob".
+    try Suite::buildAndRun workspace: workspace flags: flags out: "math-test" building: 150s running: 30s.
+    report text: ("Heap-free elementary client passed " append: (flags join: " ")).
+  ].
+  source := try Suite::readText root: (workspace stdlib) relative: "src/Math/Elementary.ob".
+  table := try literalTable source: source.
+  client := try literalClient table: table.
+  try writeMain workspace: workspace content: client.
+  try Suite::buildAndRun workspace: workspace flags: (List empty: Text) out: "math-test" building: 150s running: 30s.
+  report text: (("Compiler converts all " append: (Text from: (table count))) append: " fdlibm literals to their published encodings").
+  ret measure workspace: workspace.
+].
+
+inside workspace: Suite::Workspace -> Result[Text] [
+  try Suite::addBoth workspace: workspace.
+  try Suite::bindImports workspace: workspace requiring: #( "Main", "Math" ).
+  (workspace compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: "passed, without a compiler" } ].
+  try Suite::buildAndRun workspace: workspace flags: #( "--heap-stats" ) out: "math-test" building: 10min running: 30s.
+  probes := pairs seed: (pairsSeed unit: 0).
+  reals := realValues unit: 0.
+  generated := try client pairs: probes reals: reals.
+  try writeMain workspace: workspace content: generated.
+  try Suite::buildAndRun workspace: workspace flags: #( "--heap-stats" ) out: "math-test" building: 10min running: 30s.
+  report text: ((((("Math passed " append: (Text from: (probes count))) append: " integer pairs (seed ")
+    append: (Text from: (pairsSeed unit: 0))) append: ") and ") append: ((Text from: (reals count)) append: " real inputs")).
+  try elementaryChecks workspace: workspace.
+  ret Ok { v: "passed" }.
+].
+
+;; --- entries ------------------------------------------------------------------------------
+
+export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
+  w := try Suite::open stdlib: stdlib suite: "math" scratch: scratch gritpack: gritpack compiler: compiler.
+  ret Suite::close workspace: w outcome: (inside workspace: w).
+].

@@ -1,0 +1,42 @@
+MODULE Text.UTF8;
+
+PROCEDURE Width*(scalar: INTEGER): INTEGER;
+VAR n: INTEGER;
+BEGIN
+  IF (scalar < 0) OR (scalar > 10FFFFH) OR
+     ((scalar >= 0D800H) & (scalar <= 0DFFFH)) THEN n := -1
+  ELSIF scalar < 80H THEN n := 1
+  ELSIF scalar < 800H THEN n := 2
+  ELSIF scalar < 10000H THEN n := 3
+  ELSE n := 4
+  END;
+  RETURN n
+END Width;
+
+(* Check the cursor, scalar and capacity before the first store. *)
+PROCEDURE Encode*(VAR dst: ARRAY OF BYTE; VAR pos: INTEGER;
+                  scalar: INTEGER): INTEGER;
+VAR status, n, i, value: INTEGER;
+BEGIN
+  IF (pos < 0) OR (pos > LEN(dst)) THEN status := InvalidRange
+  ELSE
+    n := Width(scalar);
+    IF n < 0 THEN status := InvalidScalar
+    ELSIF n > LEN(dst) - pos THEN status := NoSpace
+    ELSE
+      value := scalar; i := n - 1;
+      WHILE i > 0 DO
+        dst[pos + i] := 128 + value MOD 64;
+        value := value DIV 64; DEC(i)
+      END;
+      IF n = 1 THEN dst[pos] := value
+      ELSIF n = 2 THEN dst[pos] := 192 + value
+      ELSIF n = 3 THEN dst[pos] := 224 + value
+      ELSE dst[pos] := 240 + value
+      END;
+      pos := pos + n; status := Ok
+    END
+  END;
+  RETURN status
+END Encode;
+END Text.UTF8.

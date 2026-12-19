@@ -1,0 +1,589 @@
+;; What every native suite does: copy the packages into a scratch workspace,
+;; let the given Gritpack bind every import, then build and run clients with
+;; the given compiler.
+;;
+;; The toolchain is always an argument. Nothing here looks for gritpack or
+;; oberon on PATH, and nothing copies them: each runs from the path it was
+;; given, and its SHA-256 is read there and reported before it is used.
+;;
+;; A suite opens a workspace, does its work, and closes it with its outcome:
+;;
+;;   w := try Suite::open ....
+;;   ret Suite::close workspace: w outcome: (inside workspace: w).
+;;
+;; `close` removes the workspace whatever the outcome was.
+module Oberon::Suite.
+
+use Std::Json.
+use Std::FileTree.
+use Std::TextUtilities.
+
+;; `root` is the workspace. `compiler` is the given compiler, when there is one.
+export struct Workspace {
+  scratch: Path, relative: Text, root: Path, stdlib: Path, suite: Path,
+  gritpack: Path, compiler: Option[Path],
+  ;; The modules the compiler provides. Gritpack is told exactly these, and an
+  ;; import of any other module must be bound to a source.
+  provided: List[Text]
+}.
+
+export problem why: Text -> Err [
+  ret Err { kind: #CheckFailed, message: why }.
+].
+
+;; An item the suite cannot perform yet because something it needs is not
+;; provided: a Captain capability (a DR-0046 section, or one with no design
+;; yet), or a toolchain capability native.py also reports as pending. `on` names
+;; it and `item` what check.py does at this point. It is reported at exactly the
+;; point check.py performs the item. Its kind is #Pending, so `captain run`
+;; exits 3 and Bosun shows the step pending: never a pass, and distinct from a
+;; failed check.
+export waiting on: Text item: Text -> Err [
+  ret Err { kind: #Pending, message: ((("WAITING on " append: on) append: ": ") append: item) }.
+].
+
+;; A check that must hold, or the suite stops with `why`.
+export require that: bool else: Text -> Result[i32] [
+  that ifFalse: [ ret Fail { err: (problem why: else) } ].
+  ret Ok { v: 0 }.
+].
+
+;; --- paths -------------------------------------------------------------------
+
+export leaf path: Path -> Text [
+  parts := (Text from: path) splitOn: "/".
+  ret parts at: (parts count) - 1.
+].
+
+export parent path: Path -> Result[Path] [
+  whole := Text from: path.
+  name := leaf path: path.
+  dir := TextUtilities::slice text: whole from: 0 to: ((whole size) - (name size)) - 1.
+  ret Path parse: ((dir isEmpty) ifTrue: [ "/" ] ifFalse: [ dir ]).
+].
+
+;; The name a package has in the workspace: its directory's own name.
+export stdlibName workspace: Workspace -> Text [ ret leaf path: (workspace stdlib) ].
+export suiteName workspace: Workspace -> Text [ ret leaf path: (workspace suite) ].
+
+;; --- the workspace -------------------------------------------------------------
+
+;; Make the workspace. Gritpack, and the compiler if one was given, are
+;; identified where they are; a missing tool fails here, by name.
+export open stdlib: Path suite: Text scratch: Path gritpack: Path compiler: Option[Path]
+    -> Result[Workspace] [
+  from := try FileTree::join root: stdlib relative: ("tests/" append: suite).
+  provided := provides compiler: compiler.
+  try identify tool: "Gritpack" path: gritpack.
+  compiler ifSome: [ :c | try identify tool: "Compiler" path: c ] ifNone: [ ].
+  ;; A client below a suite's directory ("real/driver") names one component.
+  made := try createTemporaryDirectory root: scratch
+    prefix: (("oberon-" append: (suite replace: "/" with: "-")) append: "-").
+  ret Ok { v: Workspace { scratch: scratch, relative: (made relativePath), root: (made path),
+    stdlib: stdlib, suite: from, gritpack: gritpack, compiler: compiler, provided: provided } }.
+].
+
+;; What the target compiler (build 244 and later) provides: Gritpack is told
+;; exactly these, so a module missing here leaves its imports unresolved and the
+;; capture incomplete, and one listed but not provided fails the build. The
+;; compiler shows the same set as package "toolchain" in `oberon inspect --json`.
+;; The compiler is named so that a suite can ask without a workspace, as the
+;; controls of provided-modules do.
+export provides compiler: Option[Path] -> List[Text] [
+  ret #( "SYSTEM", "C", "Host", "Host.Console", "Host.Process", "Host.Children", "Host.Files",
+    "Host.Directories", "Host.Events", "Host.Net", "Host.UDP", "Host.Workers" ).
+].
+
+;; A workspace in a new directory `relative` inside this one, with the same
+;; packages and tools. A suite gives each of several independent clients, or
+;; each separate Gritpack workspace its check.py stages, its own. Closing the
+;; outer workspace removes it; it is never closed itself.
+export nest workspace: Workspace relative: Text -> Result[Workspace] [
+  ret nest workspace: workspace relative: relative package: (workspace suite).
+].
+
+;; The same for another package of the stdlib: `suite` is its directory
+;; beneath the stdlib, such as "tests/parse/managed".
+export nest workspace: Workspace relative: Text suite: Text -> Result[Workspace] [
+  from := try FileTree::join root: (workspace stdlib) relative: suite.
+  ret nest workspace: workspace relative: relative package: from.
+].
+
+nest workspace: Workspace relative: Text package: Path -> Result[Workspace] [
+  try createDirectories root: (workspace root) relativePath: relative mode: 493.
+  inner := try FileTree::join root: (workspace root) relative: relative.
+  ret Ok { v: Workspace { scratch: (workspace scratch),
+    relative: (((workspace relative) append: "/") append: relative), root: inner,
+    stdlib: (workspace stdlib), suite: package, gritpack: (workspace gritpack),
+    compiler: (workspace compiler), provided: (workspace provided) } }.
+].
+
+;; Report a tool's SHA-256, read in place. A tool that cannot be read is named
+;; with its role and path, and the cause is kept.
+identify tool: Text path: Path -> Result[i32] [
+  from := try parent path: path.
+  (observeFileSHA256 root: from relativePath: (leaf path: path) maxBytes: 1GiB)
+    ifOk: [ :digest | report text: ((tool append: " SHA-256 ") append: (Text from: (digest sha256))) ]
+    ifFail: [ :e |
+      ret Fail { err: Err { kind: (e kind), message: ((((tool append: " ") append: (Text from: path))
+        append: ": ") append: (e message)) } } ].
+  ret Ok { v: 0 }.
+].
+
+;; Remove the workspace and give the suite's outcome. A workspace that cannot
+;; be removed fails a suite that passed, and never hides a suite's failure.
+export close workspace: Workspace outcome: Result[Text] -> Result[Text] [
+  removed := removeTree root: (workspace scratch) relativePath: (workspace relative)
+    maxEntries: 100000 maxDepth: 64.
+  try outcome.
+  try removed.
+  ret outcome.
+].
+
+;; --- files in the workspace ------------------------------------------------------
+
+export path workspace: Workspace relative: Text -> Result[Path] [
+  ret FileTree::join root: (workspace root) relative: relative.
+].
+
+makeParents workspace: Workspace relative: Text -> Result[i32] [
+  parts := relative splitOn: "/".
+  ((parts count) < 2) ifTrue: [ ret Ok { v: 0 } ].
+  name := parts at: (parts count) - 1.
+  dir := TextUtilities::slice text: relative from: 0 to: ((relative size) - (name size)) - 1.
+  try createDirectories root: (workspace root) relativePath: dir mode: 493.
+  ret Ok { v: 0 }.
+].
+
+;; Delete one file, which must be there (Python's `unlink()`).
+export drop workspace: Workspace relative: Text -> Result[i32] [
+  state := try observePath root: (workspace root) relativePath: relative.
+  ((state kind) = #File) ifFalse: [
+    ret Fail { err: (problem why: ((relative append: " is not a file to delete: ") append: (Text from: (state kind)))) }
+  ].
+  try removeTree root: (workspace root) relativePath: relative maxEntries: 1 maxDepth: 1.
+  ret Ok { v: 0 }.
+].
+
+;; Delete one file if it is there (Python's `unlink(missing_ok=True)`).
+export dropIfPresent workspace: Workspace relative: Text -> Result[i32] [
+  state := try observePath root: (workspace root) relativePath: relative.
+  ((state kind) = #Missing) ifTrue: [ ret Ok { v: 0 } ].
+  ret drop workspace: workspace relative: relative.
+].
+
+;; Write a file, replacing the one that is there.
+export write workspace: Workspace relative: Text content: Text -> Result[i32] [
+  ret writeOctets workspace: workspace relative: relative content: (Octets fromUtf8: content).
+].
+
+export writeOctets workspace: Workspace relative: Text content: Octets -> Result[i32] [
+  try dropIfPresent workspace: workspace relative: relative.
+  try makeParents workspace: workspace relative: relative.
+  try createFileOctets root: (workspace root) relativePath: relative content: content mode: 420.
+  ret Ok { v: 0 }.
+].
+
+;; A UTF-8 text file beneath any root.
+export readText root: Path relative: Text -> Result[Text] [
+  file := try readFileOctets root: root relativePath: relative maxBytes: 16MiB.
+  ret Text fromUtf8: (file content).
+].
+
+;; Copy a file from beneath `root` into the workspace, replacing what is there.
+export copy workspace: Workspace root: Path relative: Text to: Text -> Result[i32] [
+  try dropIfPresent workspace: workspace relative: to.
+  try makeParents workspace: workspace relative: to.
+  try copyFile sourceRoot: root relativePath: relative destinationRoot: (workspace root)
+    destination: to maxBytes: 64MiB.
+  ret Ok { v: 0 }.
+].
+
+;; Replace text that occurs exactly once in a workspace file. A suite lowers a
+;; limit this way, in its private copy of a module only.
+export edit workspace: Workspace relative: Text from: Text with: Text -> Result[i32] [
+  source := try readText root: (workspace root) relative: relative.
+  changed := (source replaceOnce: from with: with)
+    ifOk: [ :t | t ]
+    ifFail: [ :e | ret Fail { err: (problem why: (((relative append: " does not hold exactly one `")
+      append: from) append: "`")) } ].
+  ret write workspace: workspace relative: relative content: changed.
+].
+
+;; --- packages ----------------------------------------------------------------------
+
+;; Copy a package's src and manifest only. The manifest is required.
+export addSources workspace: Workspace from: Path as: Text -> Result[i32] [
+  entries := try FileTree::entries root: from prefix: "src" excludedRoot: (List empty: Text).
+  try createDirectories root: (workspace root) relativePath: (as append: "/src") mode: 493.
+  entries forEach: [ :entry |
+    target := (as append: "/") append: (entry path).
+    ((entry kind) = #directory) ifTrue: [
+      try createDirectories root: (workspace root) relativePath: target mode: 493.
+    ].
+    ((entry kind) = #file) ifTrue: [
+      try copyFile sourceRoot: from relativePath: (entry path) destinationRoot: (workspace root)
+        destination: target maxBytes: 64MiB.
+    ].
+    (((entry kind) = #directory) | ((entry kind) = #file))
+      ifFalse: [ ret Fail { err: (problem why: ("not a file or directory: " append: (entry path))) } ].
+  ].
+  try copy workspace: workspace root: from relative: "gritpack.toml" to: (as append: "/gritpack.toml").
+  ret Ok { v: (entries count) }.
+].
+
+;; Copy a package's src, manifest, README and licence. The manifest is required.
+export addPackage workspace: Workspace from: Path as: Text -> Result[i32] [
+  count := try addSources workspace: workspace from: from as: as.
+  #( "README.md", "LICENSE" ) forEach: [ :name |
+    state := try observePath root: from relativePath: name.
+    ((state kind) = #File) ifTrue: [
+      try copy workspace: workspace root: from relative: name to: ((as append: "/") append: name).
+    ].
+  ].
+  ret Ok { v: count }.
+].
+
+;; The stdlib and the suite's own package, under their directory names.
+export addBoth workspace: Workspace -> Result[i32] [
+  try addPackage workspace: workspace from: (workspace stdlib) as: (stdlibName workspace: workspace).
+  ret addPackage workspace: workspace from: (workspace suite) as: (suiteName workspace: workspace).
+].
+
+;; Empty a package's src, leaving the directory.
+export clearSources workspace: Workspace package: Text -> Result[i32] [
+  src := package append: "/src".
+  try removeTree root: (workspace root) relativePath: src maxEntries: 10000 maxDepth: 16.
+  try createDirectories root: (workspace root) relativePath: src mode: 493.
+  ret Ok { v: 0 }.
+].
+
+;; The suite's package holds only `file`, taken from the suite, as its Main.
+export onlyMain workspace: Workspace file: Text -> Result[i32] [
+  package := suiteName workspace: workspace.
+  try clearSources workspace: workspace package: package.
+  ret copy workspace: workspace root: (workspace suite) relative: file
+    to: (package append: "/src/Main.ob").
+].
+
+;; --- running programs ------------------------------------------------------------------
+
+export exitOf o: ProcessObservation -> i32 [
+  ((o state) = #Exited) ifFalse: [ ret 0 - 1 ].
+  ret (o exitCode) ifSome: [ :c | c ] ifNone: [ 0 - 1 ].
+].
+
+;; How a process ended and what it said, for a failure message.
+export said o: ProcessObservation -> Text [
+  how := ((Text from: (o state)) append: " ") append: (Text from: (exitOf o: o)).
+  ret ((((how append: " ") append: (o message)) append: ((o stderr) utf8Lossy)) append: " ")
+    append: ((o stdout) utf8Lossy).
+].
+
+;; Run a program in the workspace and give what happened.
+export observe workspace: Workspace program: Path args: List[Text] timeout: Duration
+    -> ProcessObservation [
+  ret observeProcess program: program args: args directory: (workspace root)
+    timeout: timeout stdoutLimit: 16MiB stderrLimit: 16MiB.
+].
+
+;; Show what a process printed, as it would appear if the suite had run it on
+;; a terminal: the runner reads heap statistics from these lines.
+echo o: ProcessObservation -> void [
+  show text: ((o stdout) utf8Lossy).
+  show text: ((o stderr) utf8Lossy).
+].
+
+show text: Text -> void [
+  ((text trimmed) isEmpty) ifFalse: [ report text: (text trimmed) ].
+].
+
+;; Run a program that must exit 0.
+export succeed workspace: Workspace program: Path args: List[Text] timeout: Duration
+    -> Result[ProcessObservation] [
+  o := observe workspace: workspace program: program args: args timeout: timeout.
+  ((exitOf o: o) = 0) ifFalse: [
+    ret Fail { err: (problem why: ((((Text from: program) append: " ") append: (args join: " "))
+      append: (" failed: " append: (said o: o)))) }.
+  ].
+  echo o: o.
+  ret Ok { v: o }.
+].
+
+;; --- gritpack ------------------------------------------------------------------------
+
+;; What a capture says of an import and a module, as far as a suite reads it.
+;; `line` is where the import is written in `display`; `reason` is why an edge
+;; is not bound (JSON null when it has none); `package` is the package that
+;; declares a module, as name@version.
+export struct Position { display: Text, line: Option[i32] }.
+export struct Edge {
+  importer: Option[Text], request: Option[Text], written: Text, outcome: Text, target: Option[Text],
+  at: Option[Position], reason: Option[Text]
+}.
+export struct Module { module: Text, name: Text, package: Option[Text] }.
+export struct Source { display: Text }.
+export struct Graph {
+  complete: bool, modules: List[Module], imports: List[Edge], sources: Option[List[Source]],
+  ;; The capture's `limitations` and `limiting_requests`, as their exact JSON
+  ;; lexemes. Both must be empty arrays for the capture to count as complete;
+  ;; `limiting_requests` may be absent, and reads as "[]" then.
+  limitations: Text, limitingRequests: Text
+}.
+
+;; The members of a capture that decode by type; the two lists of shortfalls
+;; are read as lexemes (their elements have no fixed shape).
+struct Captured {
+  complete: bool, modules: List[Module], imports: List[Edge], sources: Option[List[Source]]
+}.
+
+;; The module an import names: what follows `:=`, or all of it.
+export imported edge: Edge -> Text [
+  parts := (edge written) splitOn: ":=".
+  ret ((parts at: (parts count) - 1) trimmed).
+].
+
+;; A capture that says it is complete and has no limitation and no limiting
+;; request: provided.py's `not graph["complete"] or graph["limitations"] or
+;; graph.get("limiting_requests")`, negated.
+export whole graph: Graph -> bool [
+  ret (graph complete) & (emptyArray lexeme: (graph limitations)) & (emptyArray lexeme: (graph limitingRequests)).
+].
+
+;; Every import must be bound to the module it names, or be one the compiler
+;; provides that no source also defines.
+export validate graph: Graph provided: List[Text] -> Result[Graph] [
+  (whole graph: graph) ifFalse: [ ret Fail { err: (problem why: "Incomplete Gritpack capture") } ].
+  names := (graph modules) collect: [ :m | (m name) ].
+  (names includes: "Main") ifFalse: [ ret Fail { err: (problem why: "Missing Main module") } ].
+  (graph imports) forEach: [ :edge |
+    importer := (edge importer) ifSome: [ :t | t ] ifNone: [ "" ].
+    request := (edge request) ifSome: [ :t | t ] ifNone: [ "" ].
+    known := ((graph modules) select: [ :m | (m module) = importer ]).
+    ((known isEmpty) | (request isEmpty))
+      ifTrue: [ ret Fail { err: (problem why: ("Missing importer or request: " append: (edge written))) } ].
+    name := imported edge: edge.
+    ((edge outcome) = "external")
+      ifTrue: [
+        ((provided includes: name) & ((names includes: name) not))
+          ifFalse: [ ret Fail { err: (problem why: ("Invalid provided edge: " append: (edge written))) } ].
+      ]
+      ifFalse: [
+        target := (edge target) ifSome: [ :t | t ] ifNone: [ "" ].
+        bound := (graph modules) select: [ :m | ((m module) = target) & ((m name) = name) ].
+        (((edge outcome) = "bound") & ((bound isEmpty) not))
+          ifFalse: [ ret Fail { err: (problem why: ("Invalid source edge: " append: (edge written))) } ].
+      ].
+  ].
+  ret Ok { v: graph }.
+].
+
+;; Modules defined by sources and modules the compiler provides.
+export resolvedNames graph: Graph -> List[Text] [
+  names := (graph modules) collect: [ :m | (m name) ].
+  (graph imports) forEach: [ :edge |
+    ((edge outcome) = "external") ifTrue: [ names := names push: (imported edge: edge) ].
+  ].
+  ret (names distinct).
+].
+
+;; A JSON lexeme that is an empty array.
+emptyArray lexeme: Text -> bool [ ret "\[\s*\]"#regex matches: lexeme. ].
+
+;; The value lexemes of the members called `name`.
+member raw: JsonRawObject named: Text -> List[Text] [
+  ret ((raw entries) select: [ :e | ((e key) ifSome: [ :k | k = named ] ifNone: [ false ]) ]) collect: [ :e | (e value) ].
+].
+
+;; Read a capture without judging it. `limitations` is required, as provided.py
+;; reads it; `limiting_requests` is optional.
+export readCapture text: Text -> Result[Graph] [
+  raw := try Json members: text maxBytes: 64MiB maxDepth: 64 maxEntries: 100000 maxNodes: 1000000.
+  limitations := member raw: raw named: "limitations".
+  limiting := member raw: raw named: "limiting_requests".
+  try require that: ((limitations count) = 1) else: "Gritpack capture has no single limitations member".
+  try require that: ((limiting count) <= 1) else: "Gritpack capture repeats limiting_requests".
+  shortfalls := limitations at: 0.
+  requests := (limiting isEmpty) ifTrue: [ "[]" ] ifFalse: [ limiting at: 0 ].
+  c := try Json decode: text as: Captured.
+  ret Ok { v: Graph { complete: (c complete), modules: (c modules), imports: (c imports),
+    sources: (c sources), limitations: shortfalls, limitingRequests: requests } }.
+].
+
+;; Read a capture and validate it.
+export decodeCapture text: Text provided: List[Text] -> Result[Graph] [
+  graph := try readCapture text: text.
+  ret validate graph: graph provided: provided.
+].
+
+;; Make the workspace a Gritpack workspace over the packages in it.
+export initialise workspace: Workspace -> Result[i32] [
+  try succeed workspace: workspace program: (workspace gritpack) args: #( "workspace", "init" ) timeout: 5min.
+  ret Ok { v: 0 }.
+].
+
+;; Pack from Main and check the whole import graph.
+export capture workspace: Workspace -> Result[Graph] [
+  args := #( "sources", "pack", "--root", "Main" ).
+  (workspace provided) forEach: [ :name | args := (args push: "--provided") push: name ].
+  o := observe workspace: workspace program: (workspace gritpack) args: args timeout: 5min.
+  ((exitOf o: o) = 0)
+    ifFalse: [ ret Fail { err: (problem why: ("gritpack sources pack failed: " append: (said o: o))) } ].
+  text := try Text fromUtf8: (o stdout).
+  ret decodeCapture text: text provided: (workspace provided).
+].
+
+;; Initialise, capture, and require these modules among the resolved ones.
+export bindImports workspace: Workspace requiring: List[Text] -> Result[Graph] [
+  try initialise workspace: workspace.
+  graph := try capture workspace: workspace.
+  names := resolvedNames graph: graph.
+  requiring forEach: [ :want |
+    (names includes: want) ifFalse: [ ret Fail { err: (problem why: ("Gritpack did not resolve " append: want)) } ].
+  ].
+  report text: (("Gritpack resolved all " append: (Text from: ((graph imports) count))) append: " imports").
+  ret Ok { v: graph }.
+].
+
+;; These source files must be among the packed ones, each named from its
+;; package's src. One module can be many files, so a module's name being
+;; resolved doesn't show that every part of it was packed.
+export requireSources graph: Graph files: List[Text] -> Result[i32] [
+  sources := (graph sources) ifSome: [ :l | l ] ifNone: [ List empty: Source ].
+  packed := sources collect: [ :s | ((s display) splitOn: "/src/") at: (((s display) splitOn: "/src/") count) - 1 ].
+  missing := files reject: [ :f | packed includes: f ].
+  (missing isEmpty) ifFalse: [
+    ret Fail { err: (problem why: ("Gritpack did not pack " append: (missing join: ", "))) }.
+  ].
+  ret Ok { v: 0 }.
+].
+
+;; `provider` comes from the compiler (`external`) or from a source (`bound`),
+;; and never from both.
+export requireProvider graph: Graph provider: Text supplied: bool -> Result[i32] [
+  want := supplied ifTrue: [ "external" ] ifFalse: [ "bound" ].
+  edges := (graph imports) select: [ :i | (imported edge: i) = provider ].
+  outcomes := ((edges collect: [ :i | (i outcome) ]) distinct).
+  (((outcomes count) = 1) & (outcomes includes: want))
+    ifFalse: [ ret Fail { err: (problem why: (((("Unexpected resolution for " append: provider) append: ": ")
+      append: (outcomes join: ", "))) ) } ].
+  ret Ok { v: 0 }.
+].
+
+;; --- the compiler ----------------------------------------------------------------------
+
+compilerOf workspace: Workspace -> Result[Path] [
+  ret (workspace compiler) ifSome: [ :c | Ok { v: c } ]
+    ifNone: [ Fail { err: (problem why: "this step needs a compiler") } ].
+].
+
+;; `oberon build . <flags> -o <out>`, which must succeed. Gives the program.
+export build workspace: Workspace flags: List[Text] out: Text timeout: Duration -> Result[Path] [
+  compiler := try compilerOf workspace: workspace.
+  program := try path workspace: workspace relative: out.
+  args := #( "build", "." ).
+  flags forEach: [ :f | args := args push: f ].
+  args := (args push: "-o") push: (Text from: program).
+  try succeed workspace: workspace program: compiler args: args timeout: timeout.
+  ret Ok { v: program }.
+].
+
+;; Build the Rust fixture `source` as a static archive, <root>/fixture.a, with the
+;; declared rustc (never found on PATH), and give the link flags that supply it:
+;; the archive, the native libraries rustc reports the archive needs (its
+;; native-static-libs note, in rustc's order), then C startup with libm and libc.
+;; The compiler refuses shared objects given with --object in its static link;
+;; with --crt it leaves Oberon's own startup and fixed math (floor, frexp,
+;; ldexp) out, so the client takes those from libm and libc.
+export rustFixture workspace: Workspace rustc: Option[Path] source: Path -> Result[List[Text]] [
+  lib := try path workspace: workspace relative: "fixture.a".
+  args := #( "--edition=2021", "--crate-type=staticlib", "-C", "panic=abort", "-O",
+    "--print", "native-static-libs", (Text from: source), "-o", (Text from: lib) ).
+  rustc ifSome: [ :t |
+    o := try succeed workspace: workspace program: t args: args timeout: 10min.
+    noted := ((o stderr) utf8Lossy) splitOn: "native-static-libs:".
+    try require that: ((noted count) = 2) else: "rustc did not report the fixture's native libraries".
+    libraries := (((((noted at: 1) lines) at: 0) trimmed) splitOn: " ") reject: [ :w | (w isEmpty) ].
+    flags := libraries inject: #( "--object", (Text from: lib) ) into: [ :all :l | all push: l ].
+    ret Ok { v: (#( "--crt", "-lm", "-lc" ) inject: flags into: [ :all :l | all push: l ]) }.
+  ] ifNone: [ ].
+  ret Fail { err: (problem why: "rustc= was not given: this entry builds its fixture with it, from the declared link directory") }.
+].
+
+;; Compile the C fixture `source` to an object, <root>/fixture.o, with the declared
+;; cc (never found on PATH), and give the link flags that supply it: the object,
+;; then C startup with libm and libc (libc is the only library host.c uses).
+;; The compiler refuses shared objects given with --object in its static link;
+;; with --crt it leaves Oberon's own startup and fixed math (floor, frexp,
+;; ldexp) out, so the client takes those from libm and libc.
+export cFixture workspace: Workspace cc: Option[Path] source: Path -> Result[List[Text]] [
+  object := try path workspace: workspace relative: "fixture.o".
+  cc ifSome: [ :t |
+    try succeed workspace: workspace program: t
+      args: #( "-Wall", "-Werror", "-c", (Text from: source), "-o", (Text from: object) ) timeout: 10min.
+    ret Ok { v: #( "--object", (Text from: object), "--crt", "-lm", "-lc" ) }.
+  ] ifNone: [ ].
+  ret Fail { err: (problem why: "cc= was not given: this entry builds its fixture with it, from the declared link directory") }.
+].
+
+;; Build and run a client that must exit 0.
+export buildAndRun workspace: Workspace flags: List[Text] out: Text building: Duration running: Duration
+    -> Result[ProcessObservation] [
+  program := try build workspace: workspace flags: flags out: out timeout: building.
+  ret succeed workspace: workspace program: program args: (List empty: Text) timeout: running.
+].
+
+;; Build and run with --heap-stats; the client must also leave no live records.
+;; A run left no live record: its standard error has at least one
+;; `live_records=` field and every one is `live_records=0` (native.py's runner
+;; rule, stricter than any one check.py's membership test). When the heap line
+;; format changes this is where its parser goes, in one place.
+export clean stderr: Text -> bool [
+  live := ("\s+"#regex split: stderr) select: [ :f | f startsWith: "live_records=" ].
+  ret ((live isEmpty) not) & ((live reject: [ :f | f = "live_records=0" ]) isEmpty).
+].
+
+export buildAndRunClean workspace: Workspace flags: List[Text] out: Text building: Duration running: Duration
+    -> Result[ProcessObservation] [
+  o := try buildAndRun workspace: workspace flags: (flags push: "--heap-stats") out: out
+    building: building running: running.
+  (clean stderr: ((o stderr) utf8Lossy))
+    ifFalse: [ ret Fail { err: (problem why: ((out append: " leaked records: ") append: ((o stderr) utf8Lossy))) } ].
+  ret Ok { v: o }.
+].
+
+;; A source the compiler must refuse: exit 1 with one of these diagnostics.
+export refuse workspace: Workspace diagnostics: List[Text] -> Result[Text] [
+  o := try refused workspace: workspace flags: (List empty: Text) out: "refused" timeout: 5min
+    diagnostics: diagnostics.
+  stderr := ((o stderr) utf8Lossy).
+  found := diagnostics detect: [ :d | stderr contains: d ].
+  ret found ifSome: [ :d | Ok { v: d } ]
+    ifNone: [ Fail { err: (problem why: ("refused for another reason: " append: stderr)) } ].
+].
+
+;; `oberon build . <flags> -o <out>`, which must exit 1 with one of these
+;; diagnostics and leave no `out`. Gives what the compiler did.
+export refusal workspace: Workspace flags: List[Text] out: Text timeout: Duration diagnostics: List[Text]
+    -> Result[ProcessObservation] [
+  o := try refused workspace: workspace flags: flags out: out timeout: timeout diagnostics: diagnostics.
+  left := try observePath root: (workspace root) relativePath: out.
+  ((left kind) = #Missing)
+    ifFalse: [ ret Fail { err: (problem why: (out append: " was written by a refused build")) } ].
+  ret Ok { v: o }.
+].
+
+refused workspace: Workspace flags: List[Text] out: Text timeout: Duration diagnostics: List[Text]
+    -> Result[ProcessObservation] [
+  compiler := try compilerOf workspace: workspace.
+  args := #( "build", "." ).
+  flags forEach: [ :f | args := args push: f ].
+  args := (args push: "-o") push: out.
+  o := observe workspace: workspace program: compiler args: args timeout: timeout.
+  stderr := ((o stderr) utf8Lossy).
+  ((exitOf o: o) = 1)
+    ifFalse: [ ret Fail { err: (problem why: ("expected a compile error, but: " append: (said o: o))) } ].
+  ((diagnostics select: [ :d | stderr contains: d ]) isEmpty)
+    ifTrue: [ ret Fail { err: (problem why: ("refused for another reason: " append: stderr)) } ].
+  ret Ok { v: o }.
+].

@@ -1,0 +1,12 @@
+MODULE Main;
+IMPORT Text, SYSTEM;
+
+(* Control for Trap.ob: the same call shape with a valid base completes and
+   exits with LEN("101") + 100 = 103. *)
+PROCEDURE main(): INTEGER;
+VAR s: STRING;
+BEGIN
+  s := Text.FromUIntBase(SYSTEM.VAL(UINT64, 5), 2);
+  RETURN LEN(s) + 100
+END main;
+END Main.

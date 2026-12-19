@@ -1,0 +1,91 @@
+;; Check the Text.Fmt F-table against an independent layout model (with the
+;; Text.Real fixed-places oracle), generate Cases.ob from that table, bind the
+;; client's imports and, given a compiler, run the client and the F35 guard.
+;;
+;; As tests/fmt/check.py does: the expectations are written literally (F17
+;; comes from the model alone), checked against the model, written into
+;; Cases.ob in the workspace and replayed natively, unoptimized and with -O.
+;; The table, the model and the Cases.ob generator are Oberon::FmtCases
+;; (tests/fmt/cases), which the host-free suite uses too.
+;; F35 lowers Text.Fmt's private MaxInt to 9 in the private workspace only.
+;;
+;;   models stdlib: P     the F-table against the model; reads only
+;;   native stdlib: P scratch: S gritpack: G [compiler: C]
+;;                        the models, Cases.ob generated, every import bound,
+;;                        and, given C, the clients built and run
+module Oberon::FmtCheck.
+
+use Oberon::FmtCases.
+use Oberon::Suite.
+
+;; --- the native client ---------------------------------------------------------------------
+
+modeName flags: List[Text] -> Text [
+  ret (flags isEmpty) ifTrue: [ "unoptimized" ] ifFalse: [ ("['" append: (flags join: "', '")) append: "']" ].
+].
+
+;; F35: Text.Fmt's private MaxInt reduced to 9 in the workspace only, so the
+;; byte-size guard can be reached.
+reducedLimit workspace: Suite::Workspace -> Result[i32] [
+  try Suite::edit workspace: workspace
+    relative: ((Suite::stdlibName workspace: workspace) append: "/src/Text/Fmt.ob")
+    from: "MaxInt = 9223372036854775807;" with: "MaxInt = 9;".
+  try Suite::onlyMain workspace: workspace file: "limits/F35.ob".
+  modes := (List empty: List[Text]) push: (List empty: Text).
+  modes := modes push: #( "-O" ).
+  modes forEach: [ :mode |
+    try Suite::buildAndRun workspace: workspace flags: mode out: "f35" building: 10min running: 60s.
+    report text: ("F35 reduced MaxInt guard passed " append: (modeName flags: mode)).
+  ].
+  ret Ok { v: 0 }.
+].
+
+inside workspace: Suite::Workspace cases: List[FmtCases::Case] -> Result[Text] [
+  try Suite::addBoth workspace: workspace.
+  generated := try FmtCases::casesModule cases: cases.
+  try Suite::write workspace: workspace relative: ((Suite::suiteName workspace: workspace) append: "/src/Cases.ob")
+    content: generated.
+  try Suite::initialise workspace: workspace.
+  graph := try Suite::capture workspace: workspace.
+  names := Suite::resolvedNames graph: graph.
+  missing := #( "Text.Fmt", "Text.Real", "Text.Builder", "Main" ) reject: [ :n | names includes: n ].
+  try Suite::require that: (missing isEmpty) else: ("Gritpack did not resolve " append: (missing join: ", ")).
+  try Suite::require that: (((graph modules) select: [ :m | (m name) = "SYSTEM" ]) isEmpty)
+    else: "a source defines SYSTEM".
+  hosted := names select: [ :n | ((n splitOn: ".") at: 0) = "Host" ].
+  try Suite::require that: (hosted isEmpty) else: ("platform modules resolved: " append: (hosted join: ", ")).
+  report text: (("Checked " append: (Text from: ((graph imports) count))) append: " imports without platform modules").
+  (workspace compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: "passed, without a compiler" } ].
+
+  modes := (List empty: List[Text]) push: (List empty: Text).
+  modes := modes push: #( "-O" ).
+  modes forEach: [ :mode |
+    try Suite::buildAndRun workspace: workspace flags: mode out: "fmt-client" building: 10min running: 10min.
+    report text: ("Text.Fmt client passed " append: (modeName flags: mode)).
+  ].
+  report text: "Native Text.Fmt assertions passed".
+  try reducedLimit workspace: workspace.
+  ret Ok { v: "passed" }.
+].
+
+;; --- entries ------------------------------------------------------------------------------
+
+export models stdlib: Path -> Result[Text] [
+  cases := try FmtCases::table of: 0.
+  line := try FmtCases::checkCases cases: cases.
+  report text: line.
+  ret Ok { v: "passed" }.
+].
+
+;; The generated Cases.ob, for comparison with check.py's cases_module().
+export cases stdlib: Path -> Result[Text] [
+  all := try FmtCases::table of: 0.
+  ret FmtCases::casesModule cases: all.
+].
+
+export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
+  try models stdlib: stdlib.
+  all := try FmtCases::table of: 0.
+  w := try Suite::open stdlib: stdlib suite: "fmt" scratch: scratch gritpack: gritpack compiler: compiler.
+  ret Suite::close workspace: w outcome: (inside workspace: w cases: all).
+].

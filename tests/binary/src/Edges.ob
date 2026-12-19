@@ -1,0 +1,61 @@
+MODULE Main;
+IMPORT B := Binary, Bytes, SYSTEM;
+
+(* Every canonical one- or two-byte wire value and both interpretations. *)
+PROCEDURE SmallVarints;
+VAR src: Packet; raw, n, signed: INTEGER;
+BEGIN
+  Guard(src);
+  FOR raw := 0 TO 16383 DO
+    IF raw < 128 THEN src[1] := raw; n := 1
+    ELSE src[1] := 128 + raw MOD 128; src[2] := raw DIV 128; n := 2 END;
+    IF ODD(raw) THEN signed := -(raw DIV 2) - 1 ELSE signed := raw DIV 2 END;
+    CheckVarU64(src, n, SYSTEM.VAL(UINT64, raw));
+    CheckVarI64(src, n, signed)
+  END
+END SmallVarints;
+
+(* End of input is a framing decision. A short header or a complete
+   header with a short payload must leave that entire frame pending. *)
+PROCEDURE EveryEOF;
+VAR data: Packet; live, payload: Bytes.Range; limit, frames: INTEGER;
+BEGIN
+  data[1] := 3; data[2] := 65; data[3] := 66; data[4] := 67;
+  FOR limit := 0 TO 7 DO
+    live.start := 0; live.count := limit; frames := 0;
+    WHILE Trial(data, live, payload) = B.Ready DO INC(frames) END;
+    ASSERT((live.count = 0) = ((limit = 0) OR (limit = 5) OR (limit = 7)));
+    IF limit < 5 THEN ASSERT((frames = 0) & (live.start = 0))
+    ELSIF limit < 7 THEN ASSERT((frames = 1) & (live.start = 5))
+    ELSE ASSERT((frames = 2) & (live.start = 7)) END
+  END
+END EveryEOF;
+
+PROCEDURE Exact(src: ARRAY OF BYTE);
+VAR pos, value: INTEGER;
+BEGIN
+  ASSERT(B.ReadU32BE(src, pos, value));
+  ASSERT((pos = 4) & (value = 305419896));
+  pos := 1;
+  ASSERT(~B.ReadU32BE(src, pos, value));
+  ASSERT((pos = 1) & (value = 305419896))
+END Exact;
+
+PROCEDURE Generation(VAR dst: ARRAY OF BYTE; value: UINT64);
+VAR pos: INTEGER;
+BEGIN
+  ASSERT(B.WriteU64LE(dst, pos, value));
+  ASSERT(pos = 8)
+END Generation;
+
+PROCEDURE Forwarding;
+VAR field: ARRAY 4 OF BYTE; data: ARRAY 8 OF BYTE; i: INTEGER;
+BEGIN
+  field[0] := 18; field[1] := 52; field[2] := 86; field[3] := 120;
+  Exact(field);
+  Generation(data, SYSTEM.VAL(UINT64, 81985529216486895));
+  FOR i := 0 TO 7 DO ASSERT(data[i] = 239 - i * 34) END;
+  Generation(data, SYSTEM.VAL(UINT64, -1));
+  FOR i := 0 TO 7 DO ASSERT(data[i] = 255) END
+END Forwarding;
+END Main.

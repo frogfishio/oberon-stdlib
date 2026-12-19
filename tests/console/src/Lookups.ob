@@ -1,0 +1,50 @@
+MODULE Main;
+IMPORT P := Process, A := Host.Process, C := IO.Console, T := Host.Console, IO, Text;
+
+PROCEDURE Arguments;
+VAR value, saved: STRING;
+BEGIN
+  A.Reset; value := "keep";
+  ASSERT((P.ArgumentCount() = 0) & (P.ProgramName(value) = P.Missing));
+  ASSERT((P.Argument(0,value) = P.InvalidIndex) & (value = "keep") & (A.Reads() = 0));
+  A.Add("alias",P.Ok); ASSERT(P.ArgumentCount() = 0);
+  A.Add("",P.Ok); A.Add("café 🙂",P.Ok); A.Add("--",P.Ok); A.Add("-x",P.Ok);
+  ASSERT(P.ArgumentCount() = 4);
+  ASSERT(P.Argument(-1,value) = P.InvalidIndex);
+  ASSERT(P.Argument(4,value) = P.InvalidIndex);
+  ASSERT(P.Argument(9223372036854775807,value) = P.InvalidIndex);
+  ASSERT((value = "keep") & (A.Reads() = 0));
+  ASSERT((P.ProgramName(value) = P.Ok) & (value = "alias"));
+  ASSERT((P.Argument(0,value) = P.Ok) & (value = ""));
+  ASSERT((P.Argument(1,value) = P.Ok) & (value = "café 🙂")); saved := value;
+  ASSERT((P.Argument(2,value) = P.Ok) & (value = "--"));
+  ASSERT((P.Argument(3,value) = P.Ok) & (value = "-x"));
+  A.Reset; A.Add("",P.Ok); A.Add("a b",P.Ok);
+  ASSERT((P.ProgramName(value) = P.Ok) & (value = ""));
+  ASSERT((P.Argument(0,value) = P.Ok) & (value = "a b"));
+  A.Reset; A.Add("discard",P.Missing); A.Add("discard",P.Unrepresentable); A.Add("valid",P.Ok);
+  ASSERT((P.ProgramName(value) = P.Missing) & (value = "a b"));
+  ASSERT((P.Argument(0,value) = P.Unrepresentable) & (value = "a b"));
+  ASSERT((P.Argument(1,value) = P.Ok) & (value = "valid") & (saved = "café 🙂"))
+END Arguments;
+
+PROCEDURE Environment;
+VAR value, saved: STRING; i: INTEGER;
+BEGIN
+  A.Reset; value := "keep";
+  ASSERT(P.Environment("",value) = P.InvalidName);
+  ASSERT(P.Environment("MODE\0x",value) = P.InvalidName);
+  ASSERT(P.Environment("FOO=BAR",value) = P.InvalidName);
+  ASSERT((value = "keep") & (A.Lookups() = 0));
+  ASSERT((P.Environment("absent",value) = P.Missing) & (value = "keep"));
+  A.SetEnv("",P.Ok); ASSERT((P.Environment("GREET_NAME",value) = P.Ok) & (value = ""));
+  ASSERT((P.Environment("Δ",value) = P.Ok) & (value = "a=b\nc")); saved := value;
+  ASSERT((P.Environment("Mode",value) = P.Ok) & (value = "Mixed"));
+  ASSERT((P.Environment("MODE",value) = P.Ok) & (value = "upper"));
+  FOR i := P.Unrepresentable TO P.Failed DO
+    A.SetEnv("private",i);
+    ASSERT((P.Environment("GREET_NAME",value) = i) & (value = "upper"))
+  END;
+  ASSERT(saved = "a=b\nc")
+END Environment;
+END Main.

@@ -1,0 +1,85 @@
+(* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
+(* SPDX-License-Identifier: MIT *)
+
+MODULE Text.Format;
+IMPORT Fmt := IO.Fmt;
+
+(* Payload bounds without a terminator. The base-2 minimum is a minus sign,
+   a one and 63 zeros. Decimal needs at most 20. *)
+CONST IntegerMaxBytes* = 20; IntegerBaseMaxBytes* = 65;
+
+(* Writes value in decimal followed by 0X and returns the digit count, or -1 with dst unchanged if
+   dst cannot hold the digits and the terminator. *)
+PROCEDURE Integer*(VAR dst: ARRAY OF CHAR; value: INTEGER): INTEGER;
+VAR digits: ARRAY IntegerMaxBytes OF BYTE; count, i, used: INTEGER;
+BEGIN
+  count := Fmt.Decimal(digits, value);
+  used := -1;
+  IF (count >= 0) & (count < LEN(dst)) THEN
+    FOR i := 0 TO count - 1 DO dst[i] := CHR(digits[i]) END;
+    dst[count] := 0X;
+    used := count
+  END;
+  RETURN used
+END Integer;
+
+(* n / base rounded toward zero, for n <= 0. *)
+PROCEDURE Quotient(n, base: INTEGER): INTEGER;
+VAR q: INTEGER;
+BEGIN
+  q := n DIV base;
+  IF n MOD base # 0 THEN q := q + 1 END;
+  RETURN q
+END Quotient;
+
+(* The lowercase digit for the last place of n, for n <= 0. *)
+PROCEDURE Last(n, base: INTEGER): INTEGER;
+VAR r: INTEGER;
+BEGIN
+  r := n MOD base;
+  IF r # 0 THEN r := base - r END;
+  IF r < 10 THEN r := r + 48 ELSE r := r + 87 END;
+  RETURN r
+END Last;
+
+(* Writes the canonical spelling of value in base 2 .. 36 at the start of dst:
+   lowercase digits, a minus sign only for negatives, no prefix and no
+   terminator. Returns the byte count, or -1 with dst unchanged when the base
+   is invalid or dst is too small. Digits come from the non-positive
+   magnitude because negating the minimum INTEGER traps. *)
+PROCEDURE IntegerBaseBytes*(VAR dst: ARRAY OF BYTE; value, base: INTEGER): INTEGER;
+VAR rest, size, at, used: INTEGER; negative: BOOLEAN;
+BEGIN
+  used := -1;
+  IF (base >= 2) & (base <= 36) THEN
+    negative := value < 0;
+    IF negative THEN rest := value; size := 2 ELSE rest := -value; size := 1 END;
+    WHILE rest <= -base DO INC(size); rest := Quotient(rest, base) END;
+    IF size <= LEN(dst) THEN
+      IF negative THEN rest := value ELSE rest := -value END;
+      at := size - 1;
+      REPEAT
+        dst[at] := Last(rest, base); DEC(at);
+        rest := Quotient(rest, base)
+      UNTIL rest = 0;
+      IF negative THEN dst[0] := 45 END;
+      used := size
+    END
+  END;
+  RETURN used
+END IntegerBaseBytes;
+
+(* The same spelling followed by 0X. Needs count + 1 elements. *)
+PROCEDURE IntegerBase*(VAR dst: ARRAY OF CHAR; value, base: INTEGER): INTEGER;
+VAR digits: ARRAY IntegerBaseMaxBytes OF BYTE; count, i, used: INTEGER;
+BEGIN
+  count := IntegerBaseBytes(digits, value, base);
+  used := -1;
+  IF (count >= 0) & (count < LEN(dst)) THEN
+    FOR i := 0 TO count - 1 DO dst[i] := CHR(digits[i]) END;
+    dst[count] := 0X;
+    used := count
+  END;
+  RETURN used
+END IntegerBase;
+END Text.Format.

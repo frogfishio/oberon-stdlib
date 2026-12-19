@@ -1,0 +1,119 @@
+MODULE Main;
+IMPORT Text, U := Text.UTF8, P := Text.Parse, Legacy := Text.Strings;
+
+PROCEDURE RejectPart(start, count: INTEGER);
+VAR part: STRING;
+BEGIN
+  part := "keep";
+  ASSERT(~Text.Substr("abc", start, count, part));
+  ASSERT(part = "keep")
+END RejectPart;
+
+PROCEDURE InspectText;
+VAR data: ARRAY 5 OF BYTE; s, part, tagged: STRING; ch: CHAR;
+    at, status, i: INTEGER; octets: BYTES;
+BEGIN
+  data[0] := 99; data[1] := 97; data[2] := 102; data[3] := 195; data[4] := 169;
+  s := "keep"; at := 77;
+  status := Text.Decode(BYTES(data), s, at);
+  ASSERT((status = U.Ok) & (at = -1));
+  tagged := "café"::utf8;
+  ASSERT(Text.Equal(s, tagged) & Text.Equal(tagged, "café") & Text.Equal("café", s));
+  ASSERT(Text.Compare(s, tagged) = 0);
+  s := "Aé🙂Z";
+  ASSERT((Text.Length(s) = 4) & (Text.UTF8Length(s) = 8));
+  FOR i := 0 TO 3 DO
+    ASSERT(Text.CharAt(s, i, ch)); ASSERT(ch = s[i])
+  END;
+  ch := 58X;
+  ASSERT(~Text.CharAt(s, -1, ch)); ASSERT(ch = 58X);
+  ASSERT(~Text.CharAt(s, 4, ch)); ASSERT(ch = 58X);
+  ASSERT(Text.Substr(s, 1, 2, part)); ASSERT(part = "é🙂");
+  ASSERT(Text.Substr(s, 4, 0, part)); ASSERT(part = "");
+  ASSERT(Text.Substr(s, 0, 4, part)); ASSERT(part = s);
+  RejectPart(-1, 0); RejectPart(0, -1); RejectPart(4, 0); RejectPart(2, 2);
+  RejectPart(1, 9223372036854775807); RejectPart(-9223372036854775807 - 1, 0);
+  ASSERT(Text.IsEmpty("") & Text.IsBlank(""));
+  ASSERT((Text.Length("") = 0) & (Text.UTF8Length("") = 0));
+  ASSERT(~Text.CharAt("", 0, ch)); ASSERT(ch = 58X);
+  ASSERT(Text.Substr("", 0, 0, part)); ASSERT(part = "");
+  s := "a\0b"; octets := Text.Encode(s);
+  ASSERT((Text.Length(s) = 3) & Text.CharAt(s, 1, ch)); ASSERT(ch = 0X);
+  ASSERT((Text.Find(s, "b") = 2) & (LEN(octets) = 3));
+  ASSERT((octets[0] = 97) & (octets[1] = 0) & (octets[2] = 98));
+  s := "e" + STR(CHR(769));
+  ASSERT(~Text.Equal("é", s) & (Text.Length("é") = 1) & (Text.Length(s) = 2));
+  ASSERT(Text.Substr(s, 1, 1, part)); ASSERT(part = STR(CHR(769)));
+  ASSERT((Text.Compare("a", "aa") = -1) & (Text.Compare("aa", "a") = 1));
+  ASSERT(Text.Compare(STR(CHR(65536)), STR(CHR(57344))) = 1)
+END InspectText;
+
+PROCEDURE SearchText;
+VAR s, a, b: STRING;
+BEGIN
+  s := "é🙂é🙂";
+  ASSERT((Text.Find(s, "🙂") = 1) & (Text.FindFrom(s, "🙂", 2) = 3));
+  ASSERT((Text.LastIndex(s, "🙂") = 3) & (Text.Count(s, "🙂") = 2));
+  ASSERT(Text.StartsWith(s, "é") & Text.EndsWith(s, "🙂"));
+  ASSERT(~Text.StartsWith(s, "🙂") & ~Text.EndsWith(s, "é"));
+  ASSERT((Text.LastIndex("aaa", "aa") = 1) & (Text.Count("aaa", "aa") = 1));
+  ASSERT((Text.Find("aaa", "z") = -1) & (Text.FindFrom("aaa", "z", 1) = -1));
+  ASSERT((Text.LastIndex("aaa", "z") = -1) & ~Text.Contains("aaa", "z"));
+  ASSERT((Text.Count("aaa", "z") = 0) & (Text.LastIndex("", "longer") = -1));
+  ASSERT(~Text.StartsWith("", "ab") & ~Text.EndsWith("", "ab"));
+  s := "abc";
+  ASSERT((Text.Find(s, "") = 0) & (Text.LastIndex(s, "") = 3));
+  ASSERT((Text.FindFrom(s, "", 3) = 3) & (Text.FindFrom(s, "", -1) = -1));
+  ASSERT((Text.FindFrom(s, "", 4) = -1) & (Text.Count(s, "") = 0));
+  ASSERT(Text.Contains(s, "") & Text.StartsWith(s, "") & Text.EndsWith(s, ""));
+  ASSERT(Text.Cut("token=a=b", "=", a, b)); ASSERT((a = "token") & (b = "a=b"));
+  ASSERT(Text.Cut("=b", "=", a, b)); ASSERT((a = "") & (b = "b"));
+  ASSERT(Text.Cut("a=", "=", a, b)); ASSERT((a = "a") & (b = ""));
+  ASSERT(Text.Cut("=", "=", a, b)); ASSERT((a = "") & (b = ""));
+  ASSERT(Text.Cut("é🙂::a\0b", "::", a, b));
+  ASSERT((a = "é🙂") & (b = "a\0b"));
+  ASSERT(~Text.Cut(s, "=", a, b)); ASSERT((a = "é🙂") & (b = "a\0b"));
+  ASSERT(~Text.Cut(s, "", a, b)); ASSERT((a = "é🙂") & (b = "a\0b"))
+END SearchText;
+
+PROCEDURE TransformText;
+VAR s, part: STRING; i: INTEGER;
+BEGIN
+  s := "  a b  ";
+  ASSERT((Text.Trim(s) = "a b") & (Text.TrimLeft(s) = "a b  "));
+  ASSERT((Text.TrimRight(s) = "  a b") & (s = "  a b  "));
+  FOR i := 0 TO 255 DO
+    s := STR(CHR(i));
+    IF ((i >= 9) & (i <= 13)) OR (i = 32) THEN
+      ASSERT(Text.IsBlank(s) & (Text.Trim(s) = ""))
+    ELSE ASSERT(~Text.IsBlank(s) & (Text.Trim(s) = s))
+    END
+  END;
+  ASSERT(Text.Trim(" \0 ") = "\0");
+  ASSERT(Text.LowerASCII("AzÉß9") = "azÉß9");
+  ASSERT(Text.UpperASCII("AzÉß9") = "AZÉß9");
+  ASSERT(Text.EqualFoldASCII("Help", "help") & ~Text.EqualFoldASCII("É", "é"));
+  ASSERT(~Text.EqualFoldASCII("a", "aa"));
+  s := Text.Concat("é\0", "🙂");
+  ASSERT((Text.Length(s) = 3) & (s = "é\0🙂"));
+  ASSERT((Text.Concat("", s) = s) & (Text.Concat(s, "") = s));
+  FOR i := 1 TO 8 DO s := s + s END;
+  ASSERT(Text.Substr(s, 1, LEN(s) - 2, part)); s := "";
+  ASSERT((LEN(part) = 766) & (Text.Count(part, "\0🙂é") = 255))
+END TransformText;
+
+PROCEDURE TextModules;
+VAR digits: ARRAY 3 OF CHAR; value, at, status: INTEGER;
+BEGIN
+  digits[0] := 34X; digits[1] := 32X; digits[2] := 0X;
+  ASSERT(Legacy.Length(digits) = 2);
+  ASSERT(Text.Length("42\0") = 3);
+  status := P.Integer(digits, value, at);
+  ASSERT((status = P.Ok) & (value = 42) & (at = -1))
+END TextModules;
+
+PROCEDURE CoreText;
+BEGIN
+  InspectText; SearchText; TransformText; TextModules
+END CoreText;
+END Main.

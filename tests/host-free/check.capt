@@ -1,0 +1,695 @@
+;; Host-free consumer replay (owner ruling S1 / D1), as tests/host-free/check.py
+;; does it.
+;;
+;; Eight public clients of the portable modules are staged, each in a fresh
+;; Gritpack workspace that holds only the stdlib and the client: no platform
+;; package, no other dependency. Each client replays vectors from the
+;; independent oracle of its own suite, written by that suite's generator
+;; module, never copied:
+;;
+;;   binary         Binary incl. Fields64 and Varint  Oberon::BinaryVectors
+;;   text-unsigned  Text.Unsigned                     Oberon::UnsignedVectors
+;;   bits-u64       Bits.U64                          Oberon::BitsVectors (sample seed 64)
+;;   text-parse     Text.Parse, Text.Format           Oberon::ParseVectors
+;;   text-real      Text.Real                         tests/real/src as it is
+;;   text           Text (managed conversions)        Oberon::ParseVectors digests
+;;   text-uint      Text.ParseUInt, FromUInt, ...Base Oberon::UnsignedVectors digests
+;;   text-fmt       Text.Fmt (managed)                Oberon::FmtCases
+;;
+;; Every workspace is checked to name no platform, made a Gritpack workspace
+;; and packed from Main with the compiler's provided names; then the graph is
+;; judged on its own: only SYSTEM edges (any alias) that no captured source
+;; declares are left to the toolchain (DEFINITION §9.2.5 and §9.2.6), and a
+;; local SYSTEM, any Host use, any other edge that is not bound, an incomplete
+;; capture or a library module the client does not reach fail the client.
+;; Given a compiler, each client is built without and with -O (heap-free ones
+;; with --heap none) and must run to completion.
+;;
+;; A compiler without the portable subset refuses with exit 1, nothing on
+;; standard output, and a standard error that is exactly the capture refusal
+;; whose every further line is an unbound SYSTEM import (any alias). That
+;; refusal is defined once, in oberon-ecosystem/reproductions/system-without-host/
+;; expect.py, and shared there with native.py's capability probe; its HEAD,
+;; EDGE and CASES are ported here as data. check.py calls a build so refused
+;; BLOCKED (exit 3, pending); Captain has no pending verdict yet (D2), so a
+;; blocked build ends the run #Pending on that toolchain request. Any other
+;; exit, signal, output, crash, wrong answer or timeout FAILs the build.
+;;
+;; bits-u64's client is tests/bits/vectors/vectors.capt's unsigned client:
+;; check.py drew its 160 sampled pairs from random.Random(64); here they are
+;; Std::Samples of seed 64, the same kind and number (DR-0046 decision 2),
+;; with Std::Words expectations (DR-0046 §2).
+;;
+;; assert_host_free checks every manifest's text for "oberon-host", as
+;; check.py does (a text search, not a TOML reading).
+;;
+;;   models stdlib: P     the graph and refusal classifier self-test; reads only
+;;   native stdlib: P scratch: S gritpack: G [compiler: C]
+;;                        the self-test, then every client staged, checked,
+;;                        packed and judged, and, given C, built and run
+module Oberon::HostFreeCheck.
+
+use Oberon::BinaryVectors.
+use Oberon::BitsVectors.
+use Oberon::FmtCases.
+use Oberon::ParseVectors.
+use Oberon::Suite.
+use Oberon::UnsignedVectors.
+use Std::FileTree.
+use Std::JsonEncoding.
+use Std::TextUtilities.
+
+;; --- Python's spelling of values in messages ---------------------------------------------
+
+;; repr() of a str: single quotes unless the text holds one and no double quote.
+repr text: Text -> Text [
+  quote := ((text contains: "'") & ((text contains: "\"") not)) ifTrue: [ "\"" ] ifFalse: [ "'" ].
+  out := "".
+  (text characters) forEach: [ :c |
+    code := ((c codePoints) at: 0).
+    (c = "\\") ifTrue: [ out := out append: "\\\\" ] ifFalse: [
+      (c = quote) ifTrue: [ out := (out append: "\\") append: c ] ifFalse: [
+        (c = "\n") ifTrue: [ out := out append: "\\n" ] ifFalse: [
+          (c = "\r") ifTrue: [ out := out append: "\\r" ] ifFalse: [
+            (c = "\t") ifTrue: [ out := out append: "\\t" ] ifFalse: [
+              ((code < 32) | (code = 127))
+                ifTrue: [ out := (out append: "\\x") append: ((Octets fromUtf8: c) hex) ]
+                ifFalse: [ out := out append: c ] ] ] ] ] ].
+  ].
+  ret (quote append: out) append: quote.
+].
+
+;; A list of texts as Python prints it: ['a', 'b'].
+listRepr items: List[Text] -> Text [
+  ret ("[" append: ((items collect: [ :t | repr text: t ]) join: ", ")) append: "]".
+].
+
+;; str.splitlines(): every line break Python knows, and no empty last line.
+splitLines text: Text -> List[Text] [
+  out := List empty: Text.
+  (text isEmpty) ifTrue: [ ret out ].
+  parts := "\r\n|[\n\r\x0b\x0c\x1c\x1d\x1e\x{85}\x{2028}\x{2029}]"#regex split: text.
+  i := 0.
+  [ i < (parts count) ] whileTrue: [
+    (((i = ((parts count) - 1)) & ((parts at: i) isEmpty)) not) ifTrue: [ out := out push: (parts at: i) ].
+    i := i + 1.
+  ].
+  ret out.
+].
+
+;; The last `n` of a list, as Python's [-n:].
+lastOf items: List[Text] n: i32 -> List[Text] [
+  out := List empty: Text.
+  i := ((items count) > n) ifTrue: [ (items count) - n ] ifFalse: [ 0 ].
+  [ i < (items count) ] whileTrue: [
+    out := out push: (items at: i).
+    i := i + 1.
+  ].
+  ret out.
+].
+
+;; --- the graph a capture gives -------------------------------------------------------------
+
+isHost path: Text -> bool [ ret (path = "Host") | (path startsWith: "Host."). ].
+
+;; Where an import is written, as display:line. A capture always gives both;
+;; one that does not is an error, as Python's KeyError is.
+where edge: Suite::Edge -> Result[Text] [
+  at := try (edge at) ifSome: [ :a | Ok { v: a } ]
+    ifNone: [ Fail { err: (Suite::problem why: ("capture edge without a place: " append: (edge written))) } ].
+  line := try (at line) ifSome: [ :l | Ok { v: l } ]
+    ifNone: [ Fail { err: (Suite::problem why: ("capture edge without a line: " append: (edge written))) } ].
+  ret Ok { v: (((at display) append: ":") append: (Text from: line)) }.
+].
+
+packageOf member: Suite::Module -> Result[Text] [
+  ret (member package) ifSome: [ :p | Ok { v: p } ]
+    ifNone: [ Fail { err: (Suite::problem why: ("capture module without a package: " append: (member name))) } ].
+].
+
+;; edge.get('reason') as Python prints it.
+reasonText edge: Suite::Edge -> Text [ ret (edge reason) ifSome: [ :r | r ] ifNone: [ "None" ]. ].
+
+struct Judgement { problems: List[Text], eligible: List[Suite::Edge] }.
+
+;; What is wrong with a capture for a client that must reach `wanted`, and the
+;; SYSTEM edges the toolchain may supply (check.py's judge).
+judge graph: Suite::Graph wanted: List[Text] -> Result[Judgement] [
+  problems := List empty: Text.
+  eligible := List empty: Suite::Edge.
+  names := (graph modules) collect: [ :m | (m name) ].
+  missing := (((wanted reject: [ :w | names includes: w ]) distinct) sorted).
+  (missing isEmpty) ifFalse: [ problems := problems push: ("client does not reach " append: (listRepr items: missing)) ].
+  (graph modules) forEach: [ :m |
+    ((m name) = "SYSTEM") ifTrue: [
+      package := try packageOf member: m.
+      problems := problems push: (("SYSTEM declared by a source in " append: package) append: " (local substitute)").
+    ].
+    (isHost path: (m name)) ifTrue: [
+      package := try packageOf member: m.
+      problems := problems push: ((("portable client reaches " append: (m name)) append: " in ") append: package).
+    ].
+  ].
+  (graph imports) forEach: [ :edge |
+    path := Suite::imported edge: edge.
+    outcome := (edge outcome).
+    (isHost path: path)
+      ifTrue: [
+        at := try where edge: edge.
+        problems := problems push: ((((at append: ": Host use ") append: (repr text: (edge written)))
+          append: " (") append: (outcome append: ")")).
+      ]
+      ifFalse: [
+        (path = "SYSTEM")
+          ifTrue: [
+            supplied := (edge reason) ifSome: [ :r | r = "external" ] ifNone: [ true ].
+            ((outcome = "external") & supplied)
+              ifTrue: [ eligible := eligible push: edge ]
+              ifFalse: [
+                at := try where edge: edge.
+                problems := problems push: (((at append: ": SYSTEM edge ") append: outcome)
+                  append: (("/" append: (reasonText edge: edge)) append: " is not eligible for the toolchain")).
+              ].
+          ]
+          ifFalse: [
+            (outcome = "bound") ifFalse: [
+              at := try where edge: edge.
+              problems := problems push: (((at append: ": import ") append: (repr text: (edge written)))
+                append: (((" " append: outcome) append: "/") append: (reasonText edge: edge))).
+            ].
+          ].
+      ].
+  ].
+  (Suite::whole graph: graph) ifFalse: [ problems := problems push: "incomplete capture" ].
+  ret Ok { v: Judgement { problems: problems, eligible: eligible } }.
+].
+
+;; --- the recognized refusal (expect.py) -----------------------------------------------------
+
+;; oberon's ExitCode::FAILURE.
+refusalExit base: i32 -> i32 [ ret base + 1. ].
+
+head prefix: Text -> Text [ ret prefix append: "incomplete gritpack capture: [\"rejected-request\"]". ].
+
+;; True only for the complete, recognized refusal.
+missingSystem returncode: i32 stdout: Option[Text] stderr: Option[Text] -> bool [
+  out := stdout ifSome: [ :t | t ] ifNone: [ "" ].
+  ((returncode != (refusalExit base: 0)) | ((out isEmpty) not)) ifTrue: [ ret false ].
+  lines := (stderr ifSome: [ :t | t ] ifNone: [ "" ]) splitOn: "\n".
+  ;; The refusal ends with a newline.
+  ((lines at: (lines count) - 1) isEmpty) ifFalse: [ ret false ].
+  ((lines count) >= 3) ifFalse: [ ret false ].
+  ((lines at: 0) = (head prefix: "oberon: ")) ifFalse: [ ret false ].
+  i := 1.
+  [ i < ((lines count) - 1) ] whileTrue: [
+    ("  [^\s:]+\.ob:[1-9][0-9]*: import (?:[A-Za-z][A-Za-z0-9]* := )?SYSTEM \((?:unresolved|external)\)"#regex
+        matches: (lines at: i))
+      ifFalse: [ ret false ].
+    i := i + 1.
+  ].
+  ret true.
+].
+
+struct Case { returncode: i32, stdout: Option[Text], stderr: Text, recognized: bool }.
+
+;; Every trailing newline removed: str.rstrip("\n").
+rstrip text: Text -> Text [
+  out := text.
+  [ out endsWith: "\n" ] whileTrue: [ out := TextUtilities::slice text: out from: 0 to: (out size) - 1 ].
+  ret out.
+].
+
+;; expect.py's CASES, shared there by both controls.
+cases prefix: Text -> List[Case] [
+  h := head prefix: prefix.
+  refusal := h append: "\n  app@0.1.0/src/Main.ob:4: import SYSTEM (unresolved)\n".
+  e := Some { v: "" }.
+  out := List empty: Case.
+  out := out push: Case { returncode: 1, stdout: e, stderr: refusal, recognized: true }.
+  out := out push: Case { returncode: 1, stdout: e, stderr: (refusal replace: "import SYSTEM" with: "import S := SYSTEM"), recognized: true }.
+  out := out push: Case { returncode: 1, stdout: e, stderr: (refusal replace: "(unresolved)" with: "(external)"), recognized: true }.
+  out := out push: Case { returncode: 1, stdout: e,
+    stderr: (refusal append: "  @oberon/stdlib@0.1.0/src/Binary/Varint.ob:2: import SYSTEM (unresolved)\n"), recognized: true }.
+  out := out push: Case { returncode: 1, stdout: None, stderr: refusal, recognized: true }.
+  ;; killed after the recognized line
+  out := out push: Case { returncode: 0 - 9, stdout: e, stderr: refusal, recognized: false }.
+  ;; not the ordinary failure exit
+  out := out push: Case { returncode: 2, stdout: e, stderr: refusal, recognized: false }.
+  out := out push: Case { returncode: 0, stdout: e, stderr: refusal, recognized: false }.
+  out := out push: Case { returncode: 1, stdout: e, stderr: (refusal append: "oberon: another compiler error\n"), recognized: false }.
+  out := out push: Case { returncode: 1, stdout: e,
+    stderr: (refusal append: "  app/src/Main.ob:3: import Host.Net (undeclared-dependency)\n"), recognized: false }.
+  out := out push: Case { returncode: 1, stdout: e,
+    stderr: (refusal append: "  app@0.1.0/src/Main.ob:5: import Bytes (unresolved)\n"), recognized: false }.
+  out := out push: Case { returncode: 1, stdout: e,
+    stderr: (refusal replace: "[\"rejected-request\"]" with: "[\"rejected-request\", \"unsupported-package\"]"), recognized: false }.
+  out := out push: Case { returncode: 1, stdout: e, stderr: (refusal replace: "(unresolved)" with: "(ambiguous)"), recognized: false }.
+  ;; malformed import line
+  out := out push: Case { returncode: 1, stdout: e, stderr: (refusal replace: "(unresolved)" with: ""), recognized: false }.
+  out := out push: Case { returncode: 1, stdout: e, stderr: (refusal replace: "import SYSTEM" with: "import := SYSTEM"), recognized: false }.
+  out := out push: Case { returncode: 1, stdout: e, stderr: (refusal replace: "import SYSTEM" with: "import SYSTEMX"), recognized: false }.
+  out := out push: Case { returncode: 1, stdout: e, stderr: (refusal append: "  E0001 · oberon explain E0001\n"), recognized: false }.
+  ;; truncated
+  out := out push: Case { returncode: 1, stdout: e, stderr: (rstrip text: refusal), recognized: false }.
+  ;; no import line
+  out := out push: Case { returncode: 1, stdout: e, stderr: (h append: "\n"), recognized: false }.
+  out := out push: Case { returncode: 1, stdout: Some { v: "Built Main\n" }, stderr: refusal, recognized: false }.
+  out := out push: Case { returncode: 1, stdout: e,
+    stderr: "oberon: src/Main.ob:7:9: SYSTEM.ADR needs a provided module\n", recognized: false }.
+  out := out push: Case { returncode: 1, stdout: e, stderr: "", recognized: false }.
+  ret out.
+].
+
+;; --- the self-test ----------------------------------------------------------------------------
+
+;; A synthetic edge, as check.py's self_test writes one.
+struct Synthetic { written: Text, outcome: Text, reason: Option[Text], request: Text }.
+
+edge written: Text outcome: Text reason: Option[Text] request: Text -> Synthetic [
+  ret Synthetic { written: written, outcome: outcome, reason: reason, request: request }.
+].
+
+plain written: Text outcome: Text reason: Option[Text] -> Synthetic [
+  ret edge written: written outcome: outcome reason: reason request: "r".
+].
+
+jsonBool value: bool -> Text [ ret value ifTrue: [ "true" ] ifFalse: [ "false" ]. ].
+
+edgeJson e: Synthetic -> Text [
+  reason := (e reason) ifSome: [ :r | JsonEncoding::quote text: r ] ifNone: [ "null" ].
+  ret (((((((("{\"written\": " append: (JsonEncoding::quote text: (e written))) append: ", \"outcome\": ")
+    append: (JsonEncoding::quote text: (e outcome))) append: ", \"reason\": ") append: reason)
+    append: ", \"request\": ") append: (JsonEncoding::quote text: (e request)))
+    append: ", \"at\": {\"display\": \"p@0.1.0/src/M.ob\", \"line\": 2}}").
+].
+
+moduleJson name: Text -> Text [
+  ret ((("{\"module\": " append: (JsonEncoding::quote text: name)) append: ", \"name\": ")
+    append: (JsonEncoding::quote text: name)) append: ", \"package\": \"p\"}".
+].
+
+;; A synthetic pack, written as a capture is and read by the reader that reads
+;; Gritpack's captures. It is complete, with no limitation, exactly when every
+;; edge is bound or external, unless `complete` says otherwise.
+pack edges: List[Synthetic] modules: List[Text] complete: Option[bool] -> Result[Suite::Graph] [
+  unbound := edges reject: [ :e | ((e outcome) = "bound") | ((e outcome) = "external") ].
+  whole := complete ifSome: [ :c | c ] ifNone: [ (unbound isEmpty) ].
+  limits := (unbound isEmpty) ifTrue: [ "[]" ] ifFalse: [ "[\"rejected-request\"]" ].
+  requests := ("[" append: ((unbound collect: [ :e | JsonEncoding::quote text: (e request) ]) join: ", ")) append: "]".
+  members := modules collect: [ :n | moduleJson name: n ].
+  imports := edges collect: [ :e | edgeJson e: e ].
+  text := (((((((("{\"complete\": " append: (jsonBool value: whole)) append: ", \"limitations\": ") append: limits)
+    append: ", \"limiting_requests\": ") append: requests) append: ", \"modules\": [")
+    append: (members join: ", ")) append: "], \"imports\": [") append: ((imports join: ", ") append: "]}").
+  ret Suite::readCapture text: text.
+].
+
+ok edges: List[Synthetic] modules: List[Text] complete: Option[bool] -> Result[bool] [
+  graph := try pack edges: edges modules: modules complete: complete.
+  judged := try judge graph: graph wanted: #( "Main" ).
+  ret Ok { v: ((judged problems) isEmpty) }.
+].
+
+expect that: bool case: Text -> Result[i32] [
+  ret Suite::require that: that else: ("host-free self-test: " append: case).
+].
+
+selfTest stdlib: Path -> Result[Text] [
+  main := #( "Main" ).
+  none := List empty: Synthetic.
+  a := try ok edges: (none push: (plain written: "SYSTEM" outcome: "unresolved" reason: Some { v: "unresolved" }))
+    modules: main complete: None.
+  try expect that: (a not) case: "unresolved SYSTEM".
+  b := try ok edges: (none push: (plain written: "S := SYSTEM" outcome: "external" reason: None)) modules: main complete: None.
+  try expect that: b case: "aliased external SYSTEM".
+  c := try ok edges: (none push: (plain written: "SYSTEM" outcome: "external" reason: None)) modules: main complete: None.
+  try expect that: c case: "external SYSTEM".
+  d := try ok edges: (none push: (plain written: "Bytes" outcome: "bound" reason: None)) modules: main complete: None.
+  try expect that: d case: "bound Bytes".
+  ;; local substitute
+  f := try ok edges: (none push: (plain written: "SYSTEM" outcome: "bound" reason: None))
+    modules: #( "Main", "SYSTEM" ) complete: None.
+  try expect that: (f not) case: "local SYSTEM".
+  ;; ambiguous
+  g := try ok edges: (none push: (plain written: "SYSTEM" outcome: "unresolved" reason: Some { v: "ambiguous" }))
+    modules: main complete: None.
+  try expect that: (g not) case: "ambiguous SYSTEM".
+  ;; Host use
+  h := try ok edges: (none push: (plain written: "H := Host.Files" outcome: "bound" reason: None))
+    modules: #( "Main", "Host.Files" ) complete: None.
+  try expect that: (h not) case: "Host.Files".
+  i := try ok edges: (none push: (plain written: "Host" outcome: "unresolved" reason: Some { v: "unresolved" }))
+    modules: main complete: None.
+  try expect that: (i not) case: "unresolved Host".
+  ;; undeclared
+  j := try ok edges: (none push: (plain written: "Nowhere" outcome: "unresolved" reason: Some { v: "unresolved" }))
+    modules: main complete: None.
+  try expect that: (j not) case: "undeclared module".
+  two := (none push: (plain written: "SYSTEM" outcome: "unresolved" reason: Some { v: "unresolved" }))
+    push: (edge written: "X := Text.Gone" outcome: "unresolved" reason: Some { v: "unresolved" } request: "q").
+  k := try ok edges: two modules: main complete: None.
+  try expect that: (k not) case: "two unresolved".
+  l := try ok edges: (none push: (plain written: "SYSTEM" outcome: "unresolved" reason: Some { v: "unresolved" }))
+    modules: main complete: Some { v: true }.
+  try expect that: (l not) case: "unresolved SYSTEM in a complete pack".
+  ;; module not reached
+  empty := try pack edges: none modules: main complete: None.
+  unreached := try judge graph: empty wanted: #( "Binary" ).
+  try expect that: (((unreached problems) isEmpty) not) case: "Binary not reached".
+  (cases prefix: "oberon: ") forEach: [ :x |
+    seen := missingSystem returncode: (x returncode) stdout: (x stdout) stderr: Some { v: (x stderr) }.
+    try expect that: (seen = (x recognized))
+      case: ((("refusal " append: (Text from: (x returncode))) append: " ") append: (x stderr)).
+  ].
+  ret Ok { v: "Graph and refusal classifier self-test passed" }.
+].
+
+;; --- the consumers ----------------------------------------------------------------------------
+
+;; `modules` are the library modules the client must reach.
+struct Consumer { name: Text, modules: List[Text], heapFree: bool }.
+
+consumers of: i32 -> List[Consumer] [
+  c := List empty: Consumer.
+  c := c push: Consumer { name: "binary", modules: #( "Binary" ), heapFree: true }.
+  c := c push: Consumer { name: "text-unsigned", modules: #( "Text.Unsigned" ), heapFree: true }.
+  c := c push: Consumer { name: "bits-u64", modules: #( "Bits.U64" ), heapFree: true }.
+  c := c push: Consumer { name: "text-parse", modules: #( "Text.Parse", "Text.Format" ), heapFree: true }.
+  c := c push: Consumer { name: "text-real", modules: #( "Text.Real" ), heapFree: true }.
+  c := c push: Consumer { name: "text", modules: #( "Text" ), heapFree: false }.
+  c := c push: Consumer { name: "text-uint", modules: #( "Text", "Text.Unsigned" ), heapFree: false }.
+  c := c push: Consumer { name: "text-fmt", modules: #( "Text.Fmt", "Text" ), heapFree: false }.
+  ret c.
+].
+
+;; check.py's MANIFEST. The client requires exactly the version of the stdlib
+;; staged beside it, so the pin follows the stdlib and never names another.
+manifest name: Text stdlib: Text -> Text [
+  ret ((("[package]\nname = \"@oberon/test-host-free-" append: name)
+    append: "\"\nversion = \"0.1.0\"\ndialect = \"oberon/07z\"\nencoding = \"source/utf8\"\n")
+    append: "description = \"Host-free replay client: no platform package in the workspace.\"\nfiles = [\"src/**\"]\n\n")
+    append: (("[dependencies]\n\"@oberon/stdlib\" = \"=" append: stdlib) append: "\"\n").
+].
+
+;; The version the staged stdlib's manifest declares: its one `version = "..."`
+;; line (a text reading, as assert_host_free's). None, or more than one, fails.
+stdlibVersion workspace: Suite::Workspace -> Result[Text] [
+  relative := (Suite::stdlibName workspace: workspace) append: "/gritpack.toml".
+  text := try Suite::readText root: (workspace root) relative: relative.
+  found := "(?m)^version\s*=\s*\"([^\"]+)\"\s*$"#regex findAll: text.
+  try Suite::require that: ((found count) = 1)
+    else: (relative append: " does not declare exactly one version").
+  ret Ok { v: (((found at: 0) groups) at: 1) }.
+].
+
+;; Every `*.ob` directly in tests/<origin>, into the client's src.
+copySources workspace: Suite::Workspace origin: Text -> Result[i32] [
+  from := try FileTree::join root: (workspace stdlib) relative: ("tests/" append: origin).
+  copied := 0.
+  (listDirectory path: from maxEntries: 4096) forEach: [ :entry |
+    (((entry kind) = #file) & ((entry name) endsWith: ".ob")) ifTrue: [
+      try Suite::copy workspace: workspace root: from relative: (entry name) to: ("client/src/" append: (entry name)).
+      copied := copied + 1.
+    ].
+  ].
+  ret Ok { v: copied }.
+].
+
+src name: Text -> Text [ ret "client/src/" append: name. ].
+
+;; bits-u64's samples: check.py's random.Random(64).
+bitsSeed x: i32 -> i64 [ ret 64 as: i64. ].
+
+;; Write the client's sources, as check.py's stage_* do.
+stage consumer: Consumer workspace: Suite::Workspace -> Result[i32] [
+  name := (consumer name).
+  (name = "binary") ifTrue: [
+    try copySources workspace: workspace origin: "binary/src".
+    generated := try BinaryVectors::generate stdlib: (workspace stdlib).
+    (generated said) forEach: [ :line | report text: line ].
+    ret Suite::write workspace: workspace relative: (src name: "Vectors.ob") content: (generated source).
+  ].
+  (name = "text-unsigned") ifTrue: [
+    try copySources workspace: workspace origin: "parse-unsigned/src".
+    count := try UnsignedVectors::generate workspace: workspace package: "client".
+    report text: (("  " append: (Text from: count)) append: " named unsigned inputs").
+    ret Ok { v: 0 }.
+  ].
+  (name = "bits-u64") ifTrue: [
+    generated := try BitsVectors::unsignedClient seed: (bitsSeed x: 0).
+    report text: (((("  " append: (Text from: (generated pairs))) append: " unsigned pairs (sample seed ")
+      append: (Text from: (bitsSeed x: 0))) append: ")").
+    ret Suite::write workspace: workspace relative: (src name: "Main.ob") content: (generated source).
+  ].
+  (name = "text-parse") ifTrue: [
+    try copySources workspace: workspace origin: "parse/src".
+    count := try ParseVectors::generate workspace: workspace package: "client".
+    report text: (("  " append: (Text from: count)) append: " named signed inputs").
+    ret Ok { v: 0 }.
+  ].
+  (name = "text-real") ifTrue: [ ret copySources workspace: workspace origin: "real/src" ].
+  (name = "text") ifTrue: [
+    try copySources workspace: workspace origin: "parse/managed/src".
+    digests := try ParseVectors::digestsModule of: 0.
+    ret Suite::write workspace: workspace relative: (src name: "Digests.ob") content: digests.
+  ].
+  (name = "text-uint") ifTrue: [
+    try copySources workspace: workspace origin: "parse-unsigned-text/src".
+    expect := try UnsignedVectors::expectProc of: 0.
+    ret Suite::write workspace: workspace relative: (src name: "Digests.ob")
+      content: (("MODULE Digests;\n\n" append: expect) append: "END Digests.\n").
+  ].
+  (name = "text-fmt") ifTrue: [
+    try copySources workspace: workspace origin: "fmt/src".
+    table := try FmtCases::table of: 0.
+    generated := try FmtCases::casesModule cases: table.
+    ret Suite::write workspace: workspace relative: (src name: "Cases.ob") content: generated.
+  ].
+  ret Fail { err: (Suite::problem why: ("no staging for " append: name)) }.
+].
+
+;; The stdlib as check.py copies it: src, the manifest, README.md and LICENSE,
+;; each required.
+addStdlib workspace: Suite::Workspace -> Result[i32] [
+  as := Suite::stdlibName workspace: workspace.
+  try Suite::addPackage workspace: workspace from: (workspace stdlib) as: as.
+  #( "README.md", "LICENSE" ) forEach: [ :file |
+    state := try observePath root: (workspace root) relativePath: ((as append: "/") append: file).
+    try Suite::require that: ((state kind) = #File) else: ("the stdlib has no " append: file).
+  ].
+  ret Ok { v: 0 }.
+].
+
+;; --- assert_host_free ---------------------------------------------------------------------
+
+leafOf path: Text -> Text [
+  parts := path splitOn: "/".
+  ret parts at: (parts count) - 1.
+].
+
+;; The workspace holds the stdlib and one client, and nothing names the
+;; platform: no manifest's text holds "oberon-host", and no source declares
+;; SYSTEM or a Host module.
+assertHostFree workspace: Suite::Workspace -> Result[i32] [
+  members := List empty: Text.
+  (listDirectory path: (workspace root) maxEntries: 4096) forEach: [ :entry |
+    state := try observePath root: (workspace root) relativePath: ((entry name) append: "/gritpack.toml").
+    ((state kind) = #Missing) ifFalse: [ members := members push: (entry name) ].
+  ].
+  try Suite::require that: ((members sorted) = #( "client", "oberon-stdlib" ))
+    else: ("assert_host_free: the workspace members are " append: (listRepr items: (members sorted))).
+  all := try FileTree::entries root: (workspace root) prefix: "" excludedRoot: (List empty: Text).
+  manifests := (all select: [ :e | (leafOf path: (e path)) = "gritpack.toml" ]) collect: [ :e | (e path) ].
+  manifests forEach: [ :m |
+    text := try Suite::readText root: (workspace root) relative: m.
+    try Suite::require that: ((text contains: "oberon-host") not)
+      else: (("assert_host_free: " append: m) append: " names oberon-host").
+  ].
+  (all select: [ :e | (e path) endsWith: ".ob" ]) forEach: [ :e |
+    text := try Suite::readText root: (workspace root) relative: (e path).
+    found := "\bMODULE\s+([\w.]+)"#regex findAll: text.
+    try Suite::require that: ((found isEmpty) not) else: ("assert_host_free: no MODULE in " append: (e path)).
+    name := ((found at: 0) groups) at: 1.
+    ;; A local SYSTEM would bind instead of the toolchain's; Host is never portable.
+    try Suite::require that: (((name = "SYSTEM") | (isHost path: name)) not)
+      else: ((("assert_host_free: " append: (e path)) append: " declares ") append: name).
+  ].
+  ret Ok { v: 0 }.
+].
+
+;; --- building -------------------------------------------------------------------------------
+
+struct Outcome { name: Text, status: Text, label: Text, detail: List[Text] }.
+
+;; Python's returncode: the exit status, or minus the signal. A program that
+;; did not start or said too much is an error, as Python's exception is.
+returncode o: ProcessObservation what: Text -> Result[i32] [
+  ((o state) = #Exited) ifTrue: [ ret Ok { v: (Suite::exitOf o: o) } ].
+  ((o state) = #Signalled) ifTrue: [
+    ret (o signal) ifSome: [ :s | Ok { v: 0 - s } ]
+      ifNone: [ Fail { err: (Suite::problem why: (what append: ": signalled without a signal")) } ].
+  ].
+  ret Fail { err: (Suite::problem why: ((what append: ": ") append: (Suite::said o: o))) }.
+].
+
+;; One build of the client and, if it builds, one run (check.py's build).
+build workspace: Suite::Workspace compiler: Path consumer: Consumer mode: List[Text] -> Result[Outcome] [
+  flags := (consumer heapFree) ifTrue: [ #( "--heap", "none" ) ] ifFalse: [ List empty: Text ].
+  label := (consumer heapFree) ifTrue: [ "--heap none" ] ifFalse: [ "managed" ].
+  mode forEach: [ :m |
+    flags := flags push: m.
+    label := (label append: " ") append: m.
+  ].
+  name := (consumer name).
+  try Suite::dropIfPresent workspace: workspace relative: "client-program".
+  out := try Suite::path workspace: workspace relative: "client-program".
+  args := #( "build", "." ).
+  flags forEach: [ :f | args := args push: f ].
+  args := (args push: "-o") push: (Text from: out).
+  built := Suite::observe workspace: workspace program: compiler args: args timeout: 600s.
+  ((built state) = #TimedOut) ifTrue: [
+    ret Ok { v: Outcome { name: name, status: "FAIL", label: label, detail: #( "build timed out after 600 s" ) } }.
+  ].
+  code := try returncode o: built what: "the build".
+  stdout := ((built stdout) utf8Lossy).
+  stderr := ((built stderr) utf8Lossy).
+  text := stdout append: stderr.
+  (code != 0) ifTrue: [
+    (missingSystem returncode: code stdout: Some { v: stdout } stderr: Some { v: stderr }) ifTrue: [
+      edges := (((((splitLines text: text) select: [ :l | l contains: " import " ]) collect: [ :l | (l trimmed) ]) distinct) sorted).
+      ret Ok { v: Outcome { name: name, status: "BLOCKED", label: label, detail: edges } }.
+    ].
+    said := (lastOf items: (splitLines text: (text trimmed)) n: 12)
+      inject: ((List empty: Text) push: ("build exit " append: (Text from: code))) into: [ :d :x | d push: x ].
+    ret Ok { v: Outcome { name: name, status: "FAIL", label: label, detail: said } }.
+  ].
+  ran := Suite::observe workspace: workspace program: out args: (List empty: Text) timeout: 600s.
+  ((ran state) = #TimedOut) ifTrue: [
+    ret Ok { v: Outcome { name: name, status: "FAIL", label: label, detail: #( "run timed out after 600 s" ) } }.
+  ].
+  status := try returncode o: ran what: "the client".
+  (status != 0) ifTrue: [
+    whole := ((((ran stdout) utf8Lossy) append: ((ran stderr) utf8Lossy)) trimmed).
+    said := (lastOf items: (splitLines text: whole) n: 8)
+      inject: ((List empty: Text) push: ("exit status " append: (Text from: status))) into: [ :d :x | d push: x ].
+    ret Ok { v: Outcome { name: name, status: "FAIL", label: label, detail: said } }.
+  ].
+  ret Ok { v: Outcome { name: name, status: "pass", label: label, detail: (List empty: Text) } }.
+].
+
+;; `{status:8}`: the status left-justified in eight columns.
+padded status: Text -> Text [
+  out := status.
+  [ (out size) < 8 ] whileTrue: [ out := out append: " " ].
+  ret out.
+].
+
+said outcome: Outcome -> void [
+  report text: ((("  " append: (padded status: (outcome status))) append: " ") append: (outcome label)).
+  (outcome detail) forEach: [ :line | report text: ("           " append: line) ].
+].
+
+;; --- the replay --------------------------------------------------------------------------------
+
+;; One client, as the body of check.py's loop: its own workspace beneath the
+;; run's, the stdlib and the client, staging, assert_host_free, Gritpack,
+;; the judgement, and, given a compiler, both builds.
+replay consumer: Consumer outer: Suite::Workspace -> Result[List[Outcome]] [
+  outcomes := List empty: Outcome.
+  w := try Suite::nest workspace: outer relative: (consumer name).
+  try addStdlib workspace: w.
+  try createDirectories root: (w root) relativePath: "client/src" mode: 493.
+  version := try stdlibVersion workspace: w.
+  try Suite::write workspace: w relative: "client/gritpack.toml" content: (manifest name: (consumer name) stdlib: version).
+  report text: ((consumer name) append: ": staging").
+  try stage consumer: consumer workspace: w.
+  main := try observePath root: (w root) relativePath: (src name: "Main.ob").
+  try Suite::require that: ((main kind) = #File) else: ((consumer name) append: ": the client has no src/Main.ob").
+  try assertHostFree workspace: w.
+  try Suite::initialise workspace: w.
+  graph := try Suite::capture workspace: w.
+  judged := try judge graph: graph wanted: (consumer modules).
+  ((judged eligible) isEmpty) ifFalse: [
+    places := List empty: Text.
+    (judged eligible) forEach: [ :e |
+      at := try where edge: e.
+      places := places push: at.
+    ].
+    report text: ("  toolchain SYSTEM edges: " append: (((places distinct) sorted) join: ", ")).
+  ].
+  ((judged problems) isEmpty) ifFalse: [
+    failed := Outcome { name: (consumer name), status: "FAIL", label: "graph", detail: (judged problems) }.
+    said outcome: failed.
+    ret Ok { v: (outcomes push: failed) }.
+  ].
+  (w compiler) ifSome: [ :compiler |
+    modes := ((List empty: List[Text]) push: (List empty: Text)) push: #( "-O" ).
+    modes forEach: [ :mode |
+      o := try build workspace: w compiler: compiler consumer: consumer mode: mode.
+      (((o status) = "BLOCKED") & ((judged eligible) isEmpty)) ifTrue: [
+        o := Outcome { name: (o name), status: "FAIL", label: (o label),
+          detail: ((o detail) inject: ((List empty: Text) push: "SYSTEM refusal without any SYSTEM edge") into: [ :d :x | d push: x ]) }.
+      ].
+      said outcome: o.
+      outcomes := outcomes push: o.
+    ].
+  ] ifNone: [ ].
+  ret Ok { v: outcomes }.
+].
+
+;; check.py's toolchain request, which a blocked build waits for.
+request of: i32 -> Text [
+  ret "toolchain request: resolve SYSTEM's word subset without a platform package (DEFINITION §9.2.5, ruling S1/D1, DEFECTS.md request 3)".
+].
+
+names outcomes: List[Outcome] status: Text -> List[Text] [
+  ret ((((outcomes select: [ :o | (o status) = status ]) collect: [ :o | (o name) ]) distinct) sorted).
+].
+
+check workspace: Suite::Workspace -> Result[Text] [
+  outcomes := List empty: Outcome.
+  (consumers of: 0) forEach: [ :consumer |
+    r := try replay consumer: consumer outer: workspace.
+    r forEach: [ :o | outcomes := outcomes push: o ].
+  ].
+  failed := names outcomes: outcomes status: "FAIL".
+  (workspace compiler) ifSome: [ :c | ] ifNone: [
+    report text: "Staged and packed every client without a platform package (no --compiler: nothing built)".
+    (failed isEmpty) ifFalse: [
+      ret Fail { err: (Suite::problem why: ("host-free graph failed: " append: (failed join: ", "))) }.
+    ].
+    ret Ok { v: "passed, without a compiler" }.
+  ].
+  blocked := names outcomes: outcomes status: "BLOCKED".
+  passed := ((outcomes select: [ :o | (o status) = "pass" ]) count).
+  report text: ((((Text from: passed) append: "/") append: (Text from: (outcomes count))) append: " host-free builds passed").
+  (failed isEmpty) ifFalse: [
+    report text: ("FAILED " append: (failed join: ", ")).
+    report text: "Host-free consumer replay failed".
+    ret Fail { err: (Suite::problem why: ("Host-free consumer replay failed: " append: (failed join: ", "))) }.
+  ].
+  (blocked isEmpty) ifFalse: [
+    line := ((("BLOCKED " append: (blocked join: ", ")) append: ": import SYSTEM (unresolved). Pending ")
+      append: (request of: 0)) append: ".".
+    report text: line.
+    report text: "Host-free consumer replay pending".
+    ret Fail { err: (Suite::waiting on: (request of: 0) item: (("BLOCKED " append: (blocked join: ", "))
+      append: ": import SYSTEM (unresolved)")) }.
+  ].
+  report text: "Host-free consumer replay passed".
+  ret Ok { v: "passed" }.
+].
+
+;; --- entries ------------------------------------------------------------------------------
+
+export models stdlib: Path -> Result[Text] [
+  line := try selfTest stdlib: stdlib.
+  report text: line.
+  ret Ok { v: "passed" }.
+].
+
+export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
+  try models stdlib: stdlib.
+  w := try Suite::open stdlib: stdlib suite: "host-free" scratch: scratch gritpack: gritpack compiler: compiler.
+  ret Suite::close workspace: w outcome: (check workspace: w).
+].
