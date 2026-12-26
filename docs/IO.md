@@ -171,13 +171,18 @@ Import `D := IO.Directories`. Use existing parents. Inspect the final entry with
 | `IO.Directories.Remove` | `D.Remove(path, why)` | Remove one empty directory with one host call. Never recursive: entries give D.NotEmpty. A final link gives D.LinkRefused and is not followed; a non-directory gives D.NotDirectory. Trailing separators and dot entries give D.InvalidPath. |
 | `IO.Directories.Inspect` | `D.Inspect(path, info, why)` | On IO.Ok read kind and use size in bytes only when hasSize is true. Failure preserves info. |
 | `IO.Directories.CheckExists` | `D.CheckExists(path, present, why)` | Missing gives IO.Ok and FALSE. Other failures preserve present. |
-| `IO.Directories.Open` | `D.Open(c, path)` | List direct children only. Reopening an active cursor fails with D.Busy. |
-| `IO.Directories.Walk` | `D.Walk(c, path, limits)` | Traverse depth first. Direct children have depth 1. Set maxDepth ≥ 1 and nonnegative maxEntries and maxPathBytes. Excess entries or relative UTF-8 path bytes stop traversal. |
+| `IO.Directories.Open` | `D.Open(c, path)` | List direct children only. A path that is itself a link fails with D.LinkRefused or D.NotDirectory: see below. Reopening an active cursor fails with D.Busy. |
+| `IO.Directories.Walk` | `D.Walk(c, path, limits)` | Traverse depth first. A link as the root is refused, as by Open. Direct children have depth 1. Set maxDepth ≥ 1 and nonnegative maxEntries and maxPathBytes. Excess entries or relative UTF-8 path bytes stop traversal. |
 | `IO.Directories.Next` | `D.Next(c, entry)` | TRUE publishes name, relative path, kind and depth. FALSE preserves entry. Check Status before closing. |
 | `IO.Directories.SkipChildren` | `D.SkipChildren(c)` | Suppress descent just after Next yields a directory. Otherwise harmless. |
 | `IO.Directories.Status` | `D.Status(c)` | Distinguish IO.End from IO.Failed or IO.Closed. |
 | `IO.Directories.Reason` | `D.Reason(c)` | Get the detailed cause such as EntryLimit or PathLimit. |
 | `IO.Directories.Close` | `D.Close(c)` | Release all remaining frames and report the first close error. Closing a stale copy returns IO.Closed. |
+
+Open and Walk never follow a link in the last part of the path. The reason is `D.LinkRefused`, or `D.NotDirectory`
+where the host cannot tell the two apart, as on a Mac. Links earlier in the path are followed. So pass the path of the
+directory itself: `/proc/self/fd` and not `/dev/fd` on Linux, `/private/tmp` and not `/tmp` on a Mac. If you trust the
+link and only know its name, add `/.` to it, as in `/tmp/.`. Then the link is no longer the last part. A slash alone gives `D.InvalidPath`.
 
 ## IO.Lines
 

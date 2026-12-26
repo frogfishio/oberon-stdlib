@@ -72,6 +72,9 @@ BEGIN
   RETURN status
 END Acquire;
 
+(* A link as the last part of root is refused with LinkRefused, or with
+   NotDirectory where the host cannot tell. Pass the directory itself, or add
+   "/." to a link that you trust. The same holds for Walk. *)
 PROCEDURE Open*(VAR c: Cursor; root: STRING): INTEGER;
 VAR limits: Limits;
 BEGIN

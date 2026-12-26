@@ -309,6 +309,11 @@ reports the final entry itself and the byte length of a regular file.
 Use `D.Open(c, root)` for one level. For a bounded walk, declare
 `c: D.Cursor`, `entry: D.Entry` and `limits: D.Limits`.
 
+`root` must be the directory itself. A link there is refused, with
+`D.LinkRefused` or `D.NotDirectory` as the reason. `/dev/fd` on Linux and
+`/tmp` on a Mac are such links: open `/proc/self/fd` and `/private/tmp`
+instead. If you trust the link, `/tmp/.` opens what it points to.
+
 ```oberon
 limits.maxDepth := 8;
 limits.maxEntries := 10000;
