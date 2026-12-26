@@ -1,4 +1,6 @@
 MODULE Path;
+IMPORT Text;
+
 CONST POSIX* = 1; Windows* = 2;
       Plain* = 0; PosixRoot* = 1; PosixDoubleRoot* = 2; DriveRelative* = 3;
       CurrentRoot* = 4; DriveRoot* = 5; ShareRoot* = 6;
@@ -24,10 +26,11 @@ PROCEDURE Take(VAR s: STRING): STRING;
 VAR old: STRING;
 BEGIN old := s; s := ""; RETURN old END Take;
 
+(* The scanners guarantee first <= end <= LEN(s). *)
 PROCEDURE Part(s: STRING; first, end: INTEGER): STRING;
-VAR i: INTEGER; text: STRING;
+VAR text: STRING; ok: BOOLEAN;
 BEGIN
-  FOR i := first TO end - 1 DO text := Take(text) + STR(s[i]) END;
+  ok := Text.Substr(s, first, end - first, text); ASSERT(ok);
   RETURN text
 END Part;
 

@@ -1,8 +1,8 @@
 MODULE Main;
 IMPORT Text, U := Text.UTF8, M := Bytes.Managed;
 
-(* Text.Encode and Text.Decode work in blocks. Build the scalars and the bytes
-   here without them, then place every width, NUL and fault across the edges. *)
+(* Text.Encode, Text.Decode and slices work in blocks. Build the scalars and the
+   bytes here without them, then place every width, NUL and fault across the edges. *)
 CONST MaxScalars = 1100;
 
 TYPE Model = RECORD
@@ -40,6 +40,35 @@ BEGIN
   ASSERT(LEN(encoded) = m.size);
   FOR i := 0 TO m.size - 1 DO ASSERT(encoded[i] = m.octets[i]) END
 END CheckModel;
+
+PROCEDURE Fold(scalar, first, shift: INTEGER): INTEGER;
+BEGIN
+  IF (scalar >= first) & (scalar <= first + 25) THEN scalar := scalar + shift END;
+  RETURN scalar
+END Fold;
+
+(* s holds the scalars of m. Ask for one slice, as it is and with ASCII folded. *)
+PROCEDURE CheckSlice(m: Model; s: STRING; start, count: INTEGER);
+VAR part, lower, upper: STRING; i, scalar: INTEGER;
+BEGIN
+  part := "previous";
+  ASSERT(Text.Substr(s, start, count, part) & (LEN(part) = count));
+  lower := Text.LowerASCII(part); upper := Text.UpperASCII(part);
+  ASSERT((LEN(lower) = count) & (LEN(upper) = count));
+  FOR i := 0 TO count - 1 DO
+    scalar := m.scalars[start + i];
+    ASSERT(ORD(part[i]) = scalar);
+    ASSERT(ORD(lower[i]) = Fold(scalar, 65, 32));
+    ASSERT(ORD(upper[i]) = Fold(scalar, 97, -32))
+  END
+END CheckSlice;
+
+PROCEDURE NoSlice(s: STRING; start, count: INTEGER);
+VAR part: STRING;
+BEGIN
+  part := "previous";
+  ASSERT(~Text.Substr(s, start, count, part) & (part = "previous"))
+END NoSlice;
 
 PROCEDURE Refused(data: BYTES; expected, offset: INTEGER);
 VAR s: STRING; at, status: INTEGER;
@@ -95,6 +124,33 @@ BEGIN
   END
 END Edges;
 
+(* Every slice from a few starts, then one NUL moved through a slice. *)
+PROCEDURE Slices;
+VAR m: Model; s: STRING; kind, start, count, at, i: INTEGER;
+BEGIN
+  FOR kind := 0 TO 5 DO
+    m.count := 0; m.size := 0;
+    FOR i := 0 TO 599 DO Add(m, Sample(kind, i)) END;
+    ASSERT(Text.Decode(Prefix(m, m.size), s, at) = U.Ok);
+    FOR start := 0 TO 2 DO
+      FOR count := 0 TO m.count - start DO CheckSlice(m, s, start, count) END
+    END;
+    FOR start := 120 TO 136 DO CheckSlice(m, s, start, 128); CheckSlice(m, s, start, 257) END;
+    CheckSlice(m, s, m.count, 0); CheckSlice(m, s, m.count - 1, 1);
+    NoSlice(s, 0, m.count + 1); NoSlice(s, m.count, 1); NoSlice(s, m.count + 1, 0);
+    NoSlice(s, -1, 300); NoSlice(s, 300, -1);
+    NoSlice(s, 300, 9223372036854775807); NoSlice(s, 9223372036854775807, 300)
+  END;
+  FOR at := 0 TO 299 DO
+    m.count := 0; m.size := 0;
+    FOR i := 0 TO 299 DO
+      IF i = at THEN Add(m, 0) ELSE Add(m, Sample(1 + i MOD 4, i)) END
+    END;
+    ASSERT(Text.Decode(Prefix(m, m.size), s, i) = U.Ok);
+    CheckSlice(m, s, 1, 298)
+  END
+END Slices;
+
 (* Cut four-byte text at every byte, then damage every byte of it. *)
 PROCEDURE Faults;
 VAR m: Model; i, shift, lead, keep: INTEGER;
@@ -120,6 +176,6 @@ END Faults;
 
 PROCEDURE Blocks;
 BEGIN
-  Lengths; Edges; Faults
+  Lengths; Edges; Slices; Faults
 END Blocks;
 END Main.

@@ -62,15 +62,27 @@ BEGIN
   RETURN same
 END EqualFoldASCII;
 
-(* Validated scalar interval. Join balanced halves without a terminator. *)
+(* STR(array) ends at NUL. Leave a block that holds one to Extract. *)
+PROCEDURE ExtractBlock(s: STRING; start, count, mode: INTEGER; VAR text: STRING): BOOLEAN;
+VAR block: ARRAY CodecBlock + 1 OF CHAR; i: INTEGER;
+BEGIN
+  i := 0;
+  WHILE (i < count) & (ORD(s[start + i]) # 0) DO
+    block[i] := MapChar(s[start + i], mode); INC(i)
+  END;
+  IF i = count THEN block[count] := 0X; text := STR(block) END;
+  RETURN i = count
+END ExtractBlock;
+
+(* Validated scalar interval. Join halves cut as in Decode, down to blocks. *)
 PROCEDURE Extract(s: STRING; start, count, mode: INTEGER): STRING;
 VAR half: INTEGER; result: STRING;
 BEGIN
   IF count = 0 THEN result := ""
   ELSIF (mode = KeepCase) & (count = LEN(s)) THEN result := s
   ELSIF count = 1 THEN result := STR(MapChar(s[start], mode))
-  ELSE
-    half := count DIV 2;
+  ELSIF (count > CodecBlock) OR ~ExtractBlock(s, start, count, mode, result) THEN
+    half := LeftPart(count);
     result := Extract(s, start, half, mode) + Extract(s, start + half, count - half, mode)
   END;
   RETURN result
