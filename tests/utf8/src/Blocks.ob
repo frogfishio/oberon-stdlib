@@ -1,0 +1,125 @@
+MODULE Main;
+IMPORT Text, U := Text.UTF8, M := Bytes.Managed;
+
+(* Text.Encode and Text.Decode work in blocks. Build the scalars and the bytes
+   here without them, then place every width, NUL and fault across the edges. *)
+CONST MaxScalars = 1100;
+
+TYPE Model = RECORD
+       count, size: INTEGER;
+       scalars: ARRAY MaxScalars OF INTEGER;
+       octets: ARRAY 4 * MaxScalars OF BYTE
+     END;
+
+PROCEDURE Add(VAR m: Model; scalar: INTEGER);
+VAR status: INTEGER;
+BEGIN
+  m.scalars[m.count] := scalar; INC(m.count);
+  status := U.Encode(m.octets, m.size, scalar);
+  ASSERT(status = U.Ok)
+END Add;
+
+PROCEDURE Prefix(m: Model; size: INTEGER): BYTES;
+VAR data: BYTES;
+BEGIN
+  ASSERT(M.Freeze(m.octets, size, data) = M.Ok);
+  RETURN data
+END Prefix;
+
+PROCEDURE CheckModel(m: Model);
+VAR data, encoded: BYTES; s, wanted: STRING; i, at, status: INTEGER;
+BEGIN
+  data := Prefix(m, m.size); s := "previous"; at := 77;
+  status := Text.Decode(data, s, at);
+  ASSERT((status = U.Ok) & (at = -1) & (LEN(s) = m.count));
+  FOR i := 0 TO m.count - 1 DO
+    ASSERT(ORD(s[i]) = m.scalars[i]);
+    wanted := wanted + STR(CHR(m.scalars[i]))
+  END;
+  encoded := Text.Encode(wanted);
+  ASSERT(LEN(encoded) = m.size);
+  FOR i := 0 TO m.size - 1 DO ASSERT(encoded[i] = m.octets[i]) END
+END CheckModel;
+
+PROCEDURE Refused(data: BYTES; expected, offset: INTEGER);
+VAR s: STRING; at, status: INTEGER;
+BEGIN
+  s := "previous"; at := 77;
+  status := Text.Decode(data, s, at);
+  ASSERT((status = expected) & (at = offset) & (s = "previous"))
+END Refused;
+
+(* Kinds 0 to 4 repeat one scalar, NUL first. Kind 5 runs through them all. *)
+PROCEDURE Sample(kind, i: INTEGER): INTEGER;
+VAR k, scalar: INTEGER;
+BEGIN
+  IF kind = 5 THEN k := i MOD 5 ELSE k := kind END;
+  IF k = 0 THEN scalar := 0
+  ELSIF k = 1 THEN scalar := 33 + i MOD 90
+  ELSIF k = 2 THEN scalar := 80H + i MOD 780H
+  ELSIF k = 3 THEN scalar := 0E000H + i
+  ELSE scalar := 10FFFFH - i
+  END;
+  RETURN scalar
+END Sample;
+
+PROCEDURE Lengths;
+VAR m: Model; kind, count, i: INTEGER;
+BEGIN
+  FOR kind := 0 TO 5 DO
+    FOR count := 0 TO MaxScalars DO
+      IF (count <= 270) OR (count MOD 64 <= 1) OR (count MOD 64 = 63) THEN
+        m.count := 0; m.size := 0;
+        FOR i := 0 TO count - 1 DO Add(m, Sample(kind, i)) END;
+        CheckModel(m)
+      END
+    END
+  END
+END Lengths;
+
+(* Move one NUL, then one wide scalar, through text of another width. *)
+PROCEDURE Edges;
+VAR m: Model; kind, at, i: INTEGER;
+BEGIN
+  FOR kind := 0 TO 5 DO
+    FOR at := 0 TO 299 DO
+      m.count := 0; m.size := 0;
+      FOR i := 0 TO 299 DO
+        IF i # at THEN Add(m, Sample(1 + kind MOD 3, i))
+        ELSIF kind < 3 THEN Add(m, 0)
+        ELSE Add(m, 1F642H)
+        END
+      END;
+      CheckModel(m)
+    END
+  END
+END Edges;
+
+(* Cut four-byte text at every byte, then damage every byte of it. *)
+PROCEDURE Faults;
+VAR m: Model; i, shift, lead, keep: INTEGER;
+BEGIN
+  FOR shift := 0 TO 3 DO
+    m.count := 0; m.size := 0;
+    FOR i := 1 TO shift DO Add(m, 65) END;
+    FOR i := 1 TO 200 DO Add(m, 1F642H) END;
+    FOR i := shift TO m.size - 1 DO
+      lead := i - (i - shift) MOD 4;
+      IF i # lead THEN Refused(Prefix(m, i), U.NeedMore, lead) END;
+      keep := m.octets[i];
+      m.octets[i] := 65;
+      IF i = lead THEN Refused(Prefix(m, m.size), U.Malformed, i + 1)
+      ELSE Refused(Prefix(m, m.size), U.Malformed, lead)
+      END;
+      m.octets[i] := 255;
+      Refused(Prefix(m, i + 1), U.Malformed, lead);
+      m.octets[i] := keep
+    END
+  END
+END Faults;
+
+PROCEDURE Blocks;
+BEGIN
+  Lengths; Edges; Faults
+END Blocks;
+END Main.

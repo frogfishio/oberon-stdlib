@@ -1,6 +1,9 @@
 MODULE Text;
 IMPORT U := Text.UTF8, Bytes;
 
+(* Long values are halved down to blocks of at most this many scalars. *)
+CONST CodecBlock = 128;
+
 (* BYTES snapshots the whole array. Select an exact extent for each scalar. *)
 PROCEDURE EncodeScalar(scalar: INTEGER): BYTES;
 VAR a: ARRAY 1 OF BYTE; b: ARRAY 2 OF BYTE;
@@ -17,14 +20,82 @@ BEGIN
   RETURN result
 END EncodeScalar;
 
+(* Append the next LEN(block) bytes of src if count has that power of two.
+   Going from the smallest to the largest, a buffer grows to its exact size. *)
+PROCEDURE AppendExact(src: ARRAY OF BYTE; count: INTEGER; VAR pos: INTEGER;
+                      VAR block: ARRAY OF BYTE; VAR result: BYTES);
+VAR i: INTEGER;
+BEGIN
+  IF ODD(count DIV LEN(block)) THEN
+    FOR i := 0 TO LEN(block) - 1 DO block[i] := src[pos + i] END;
+    pos := pos + LEN(block);
+    result := result + BYTES(block)
+  END
+END AppendExact;
+
+PROCEDURE AppendLong(src: ARRAY OF BYTE; count: INTEGER; VAR pos: INTEGER;
+                     VAR result: BYTES);
+VAR a: ARRAY 32 OF BYTE; b: ARRAY 64 OF BYTE; c: ARRAY 128 OF BYTE;
+    d: ARRAY 256 OF BYTE; e: ARRAY 512 OF BYTE;
+BEGIN
+  AppendExact(src, count, pos, a, result);
+  AppendExact(src, count, pos, b, result);
+  AppendExact(src, count, pos, c, result);
+  AppendExact(src, count, pos, d, result);
+  AppendExact(src, count, pos, e, result)
+END AppendLong;
+
+(* The first count bytes of src, at most 4 * CodecBlock. *)
+PROCEDURE Snapshot(src: ARRAY OF BYTE; count: INTEGER): BYTES;
+VAR a: ARRAY 1 OF BYTE; b: ARRAY 2 OF BYTE; c: ARRAY 4 OF BYTE;
+    d: ARRAY 8 OF BYTE; e: ARRAY 16 OF BYTE; pos: INTEGER; result: BYTES;
+BEGIN
+  pos := 0;
+  AppendExact(src, count, pos, a, result);
+  AppendExact(src, count, pos, b, result);
+  AppendExact(src, count, pos, c, result);
+  AppendExact(src, count, pos, d, result);
+  AppendExact(src, count, pos, e, result);
+  IF count >= 32 THEN AppendLong(src, count, pos, result) END;
+  ASSERT(pos = count);
+  RETURN result
+END Snapshot;
+
+PROCEDURE EncodeBlock(s: STRING; start, count: INTEGER): BYTES;
+VAR data: ARRAY 4 * CodecBlock OF BYTE; i, pos, scalar, status: INTEGER;
+BEGIN
+  pos := 0;
+  FOR i := start TO start + count - 1 DO
+    scalar := ORD(s[i]);
+    IF scalar < 128 THEN data[pos] := scalar; INC(pos)
+    ELSE status := U.Encode(data, pos, scalar); ASSERT(status = U.Ok)
+    END
+  END;
+  RETURN Snapshot(data, pos)
+END EncodeBlock;
+
+(* The size of the left part, never more than the right one. Concatenation
+   then grows its left operand to the exact size instead of doubling it. Only
+   the first block of a long value is partial. *)
+PROCEDURE LeftPart(count: INTEGER): INTEGER;
+VAR n: INTEGER;
+BEGIN
+  IF count > CodecBlock THEN
+    n := count - ((count - 1) DIV CodecBlock + 2) DIV 2 * CodecBlock
+  ELSE n := count DIV 2
+  END;
+  RETURN n
+END LeftPart;
+
 PROCEDURE EncodePart(s: STRING; start, count: INTEGER): BYTES;
 VAR half: INTEGER; result: BYTES;
 BEGIN
   (* The default BYTES value is empty. *)
-  IF count = 1 THEN result := EncodeScalar(ORD(s[start]))
-  ELSIF count > 1 THEN
-    half := count DIV 2;
+  IF count > CodecBlock THEN
+    half := LeftPart(count);
     result := EncodePart(s, start, half) + EncodePart(s, start + half, count - half)
+  ELSIF count > 1 THEN result := EncodeBlock(s, start, count)
+  ELSIF count = 1 THEN result := EncodeScalar(ORD(s[start]))
   END;
   RETURN result
 END EncodePart;
@@ -34,41 +105,88 @@ BEGIN
   RETURN EncodePart(s, 0, LEN(s))
 END Encode;
 
-(* BYTES does not require open-array binding. Give Next at most four live
-   bytes, so it can distinguish a bad continuation from a truncated tail. *)
-PROCEDURE NextValue(src: BYTES; VAR pos, scalar: INTEGER): INTEGER;
-VAR window: ARRAY 4 OF BYTE; rest: Bytes.Range; i, status: INTEGER;
+(* BYTES does not require open-array binding. Check the next bytes in a
+   window and step over the whole sequences in it. The end of the window is
+   not the end of src: a sequence cut there starts the next window. The first
+   sequence always fits. On failure pos stops on its lead byte. *)
+PROCEDURE CheckWindow(src: BYTES; VAR pos, count: INTEGER): INTEGER;
+VAR window: ARRAY 64 OF BYTE; part: Bytes.Range; i, b, at, status: INTEGER;
 BEGIN
-  rest.start := 0; rest.count := LEN(src) - pos;
-  IF rest.count > 4 THEN rest.count := 4 END;
-  FOR i := 0 TO rest.count - 1 DO window[i] := src[pos + i] END;
-  status := U.Next(window, rest, scalar);
-  IF status = U.Ok THEN pos := pos + rest.start END;
+  part.start := 0; part.count := LEN(src) - pos;
+  IF part.count > LEN(window) THEN part.count := LEN(window) END;
+  FOR i := 0 TO part.count - 1 DO
+    b := src[pos + i]; window[i] := b;
+    IF b DIV 64 # 2 THEN INC(count) END
+  END;
+  status := U.Validate(window, part, at);
+  IF status = U.Ok THEN pos := pos + part.count
+  ELSE
+    IF (status = U.NeedMore) & (part.count < LEN(src) - pos) THEN
+      status := U.Ok; DEC(count)
+    END;
+    pos := pos + at
+  END;
   RETURN status
-END NextValue;
+END CheckWindow;
+
+(* The caller has checked src, so only the payload bits remain to be read. *)
+PROCEDURE TakeScalar(src: BYTES; VAR pos: INTEGER): INTEGER;
+VAR scalar, more: INTEGER;
+BEGIN
+  scalar := src[pos]; INC(pos);
+  IF scalar >= 128 THEN
+    IF scalar < 224 THEN scalar := scalar MOD 32; more := 1
+    ELSIF scalar < 240 THEN scalar := scalar MOD 16; more := 2
+    ELSE scalar := scalar MOD 8; more := 3
+    END;
+    WHILE more > 0 DO
+      scalar := scalar * 64 + src[pos] MOD 64;
+      INC(pos); DEC(more)
+    END
+  END;
+  RETURN scalar
+END TakeScalar;
+
+(* STR(array) ends at NUL. Leave a block that holds one to BuildValue. *)
+PROCEDURE DecodeBlock(src: BYTES; VAR pos: INTEGER; count: INTEGER;
+                      VAR text: STRING): BOOLEAN;
+VAR block: ARRAY CodecBlock + 1 OF CHAR; i, next, scalar: INTEGER;
+BEGIN
+  next := pos; i := 0;
+  REPEAT
+    scalar := TakeScalar(src, next);
+    block[i] := CHR(scalar); INC(i)
+  UNTIL (i = count) OR (scalar = 0);
+  IF scalar # 0 THEN
+    block[count] := 0X;
+    text := STR(block); pos := next
+  END;
+  RETURN scalar # 0
+END DecodeBlock;
 
 PROCEDURE BuildValue(src: BYTES; VAR pos: INTEGER; count: INTEGER): STRING;
-VAR left, right: STRING; scalar, status: INTEGER;
+VAR left, right: STRING; half: INTEGER;
 BEGIN
-  IF count = 1 THEN
-    status := NextValue(src, pos, scalar);
-    ASSERT(status = U.Ok);
-    left := STR(CHR(scalar))
+  IF count = 1 THEN left := STR(CHR(TakeScalar(src, pos)))
   ELSIF count > 1 THEN
-    left := BuildValue(src, pos, count DIV 2);
-    right := BuildValue(src, pos, count - count DIV 2);
-    left := left + right
+    IF (count > CodecBlock) OR ~DecodeBlock(src, pos, count, left) THEN
+      half := LeftPart(count);
+      left := BuildValue(src, pos, half);
+      right := BuildValue(src, pos, count - half);
+      left := left + right
+    END
   END;
   RETURN left
 END BuildValue;
 
 PROCEDURE Decode*(src: BYTES; VAR text: STRING; VAR errorAt: INTEGER): INTEGER;
-VAR pos, count, scalar, status: INTEGER;
+VAR pos, count, status: INTEGER;
 BEGIN
   pos := 0; count := 0; status := U.Ok;
   WHILE (pos < LEN(src)) & (status = U.Ok) DO
-    status := NextValue(src, pos, scalar);
-    IF status = U.Ok THEN INC(count) END
+    IF src[pos] < 128 THEN INC(pos); INC(count)
+    ELSE status := CheckWindow(src, pos, count)
+    END
   END;
   IF status = U.Ok THEN
     pos := 0;
