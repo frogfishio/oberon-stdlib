@@ -1,6 +1,6 @@
 [package]
 name = "@oberon/stdlib"
-version = "1.0.0"
+version = "1.1.0"
 dialect = "oberon/07z"
 encoding = "source/utf8"
 description = "Oberon standard library"
@@ -8,4 +8,4 @@ keywords = ["oberon", "oberon-07z", "stdlib", "standard-library"]
 readme = "README.md"
 license = "MIT"
 license-files = ["LICENSE"]
-files = ["src/**", "docs/Core.md", "docs/Examples.md", "docs/IO.md", "docs/Migration.md", "docs/Platform.md", "docs/Signatures.md", "docs/Text.md", "README.md", "LICENSE"]
+files = ["src/**", "docs/Core.md", "docs/Examples.md", "docs/IO.md", "docs/Migration.md", "docs/Platform.md", "docs/Signatures.md", "docs/Text.md", "README.md", "CHANGELOG.md", "LICENSE"]

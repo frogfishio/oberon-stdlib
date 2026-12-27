@@ -1,4 +1,4 @@
-# Standard library · 1.0.0
+# Standard library · 1.1.0
 
 The [1.0 completion plan](STDLIB-1.0.md) records the proposed release scope, decisions and acceptance gates. This file tracks the next implementation tasks.
 
@@ -9,7 +9,7 @@ The [1.0 completion plan](STDLIB-1.0.md) records the proposed release scope, dec
 
 The [RC4 review](RC4.md) and [previous release checklist](STDLIB-1.0.md#10-release-evidence) preserve the original evidence. The owner deferred further qualification for this release.
 
-## 1.1 research
+## Later research
 
 - [ ] Evaluate [typed, generation-checked record tokens](../oberon-bench/ARENA-LOOKUP.md) after 1.0. Preserve recoverable stale-handle results and the current trapping rules for stale pointers. Keep the indexed owner tree for RC4. No new compiler dependency or syntax is approved.
 

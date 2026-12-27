@@ -1,6 +1,6 @@
 # Oberon standard library
 
-`@oberon/stdlib` 1.0.0 is an [MIT-licensed](LICENSE) source library for Oberon-07z. It ships 40 modules with no external package dependencies. The compiler supplies SYSTEM and Host modules.
+`@oberon/stdlib` 1.1.0 is an [MIT-licensed](LICENSE) source library for Oberon-07z. It ships 41 modules with no external package dependencies. The compiler supplies SYSTEM and Host modules.
 
 [Install and run](#install) · [Browse modules](#modules) · [Find a signature](docs/Signatures.md) · [Run examples](docs/Examples.md)
 
@@ -17,6 +17,18 @@ tell which bytes were filled by the last read. Pass the live range explicitly.
 Close owned resources and discard blocks after their arena resets.
 
 Checked OS examples target Linux x86-64. macOS and Windows have not been qualified. Path.Windows processes Windows syntax on any host.
+
+## Which version to ask for
+
+Version 1.x never removes a name and never changes what one does. A program
+written for 1.0.0 builds with every later 1.x and behaves the same.
+
+So ask for the first version that has what you use, and accept the later ones:
+`"@oberon/stdlib" = "^1.1.0"`. `gritpack add @oberon/stdlib 1.1.0` writes it that
+way. This matters most in a library. A project has one version of each package,
+and a library that asks for exactly `=1.0.0` keeps every program that uses it
+from taking a later one. The lock file still gives each project the same version
+on every build until you update it.
 
 ## Heap-free modules
 
@@ -94,7 +106,7 @@ END Main.
 ```
 
 ```sh
-gritpack add @oberon/stdlib =1.0.0
+gritpack add @oberon/stdlib 1.1.0
 gritpack verify
 oberon build . --heap none -o demo
 ./demo
