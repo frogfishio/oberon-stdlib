@@ -906,7 +906,35 @@ took 15 and 68 milliseconds.
 
 ## Running the tests
 
-The [source repository](https://github.com/frogfishio/oberon-stdlib) includes the tests and the Bosun runner. See `docs/Testing.md` in a checkout for setup and commands. Running the tests requires Captain and Bosun 1.0.1 or later. Applications only need the compiler and Gritpack.
+```sh
+git clone https://github.com/frogfishio/oberon-stdlib.git
+cd oberon-stdlib
+gritpack sync
+oberon run --member tests/text
+oberon run --member tests/utf8
+oberon run --member tests/math
+oberon run --member tests/bits
+oberon run --member tests/real
+oberon run --member tests/random
+oberon run --member tests/path
+oberon run --member tests/ranges
+oberon run --member tests/builder
+oberon run --member tests/arena-mark
+oberon run --member tests/buffered
+oberon run --member tests/lines
+oberon run --member tests/ip
+oberon run --member tests/tcp
+oberon run --member tests/udp
+oberon run --member tests/relay
+```
+
+Exit status 0 means that every test of that program passed. A failure names the
+line that failed. `tcp` and `udp` use the loopback address only.
+
+The other tests need files that Captain makes or a small C or Rust helper.
+Captain and Bosun, version 1.0.1 or later, run them on Linux:
+[docs/Testing.md](https://github.com/frogfishio/oberon-stdlib/blob/main/docs/Testing.md)
+says how.
 
 ## Licence
 
