@@ -31,14 +31,15 @@ CONST
   NoMemory* = 12;
   (* Compatibility budgets for OpenBounded only. *)
   (** `OpenBounded` opens no more when so many arenas are open. `Open` has no such limit. *)
-  MaxOpen* = 128;
+  MaxOpen* = 128; (* LIMITS.md#arenas-with-bounds *)
   (** How many marks an arena of `OpenBounded` can have at a time. *)
-  MaxMarks* = 16;
-  PageBytes = 4096; MaxPages = 256;
+  MaxMarks* = 16; (* LIMITS.md#arenas-with-bounds *)
+  PageBytes = 4096; MaxPages = 256; (* LIMITS.md#arenas-with-bounds *)
   (** The largest capacity for `OpenBounded`. *)
   MaxBytes* = PageBytes * MaxPages;
-  ChunkSize = 16; MaxInt = 9223372036854775807;
-  MaxIdentity = 9223372036854775807;
+  ChunkSize = 16; (* LIMITS.md#marks-in-one-step *)
+  MaxInt = 9223372036854775807; (* LIMITS.md#whole-number *)
+  MaxIdentity = 9223372036854775807; (* LIMITS.md#whole-number *)
 
 TYPE
   (** An arena. A copy means the same arena, and releasing one releases it for all. *)
@@ -62,7 +63,7 @@ TYPE
     even, odd: State
   END;
 
-VAR roots: ARRAY 32 OF State; last, active: INTEGER;
+VAR roots: ARRAY 32 OF State; last, active: INTEGER; (* LIMITS.md#table-of-handles *)
 
 (* Each root consumes five low identity bits. Each subsequent edge
    consumes one more, so distinct positive 63-bit ids can share at most

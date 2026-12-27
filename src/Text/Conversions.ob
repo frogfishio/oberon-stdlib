@@ -19,7 +19,7 @@ PROCEDURE ParseIntBase*(s: STRING; base: INTEGER; VAR value, errorAt: INTEGER): 
    zero and 65 significant digits. Any 65th significant digit overflows, so a
    longer suffix cannot affect the first error. The kept zero stops a later
    sign from being read as the first one. No STRING is built. *)
-VAR token: ARRAY 67 OF BYTE; part: Bytes.Range; i, skipped, status: INTEGER;
+VAR token: ARRAY 67 OF BYTE; part: Bytes.Range; i, skipped, status: INTEGER; (* LIMITS.md#digits-that-are-looked-at *)
 BEGIN
   i := 0; part.start := 0; part.count := 0;
   IF (LEN(s) > 0) & ((s[0] = 2BX) OR (s[0] = 2DX)) THEN
@@ -48,7 +48,7 @@ PROCEDURE FromIntBase*(value, base: INTEGER): STRING;
    no refusal value. Validate dynamic bases with Text.Format.IntegerBase. *)
 VAR digits: ARRAY F.IntegerBaseMaxBytes + 1 OF CHAR; count: INTEGER;
 BEGIN
-  ASSERT((base >= 2) & (base <= 36));
+  ASSERT((base >= 2) & (base <= 36)); (* LIMITS.md#bases *)
   count := F.IntegerBase(digits, value, base);
   ASSERT(count >= 0);
   RETURN STR(digits)
@@ -67,7 +67,7 @@ END FromInt;
     place where it goes wrong, or -1. `value` changes only on Ok. *)
 PROCEDURE ParseBool*(s: STRING; VAR value: BOOLEAN; VAR errorAt: INTEGER): INTEGER;
 (* Five letters plus the first possible extra scalar. *)
-VAR token: ARRAY 6 OF BYTE; part: Bytes.Range;
+VAR token: ARRAY 6 OF BYTE; part: Bytes.Range; (* LIMITS.md#digits-that-are-looked-at *)
 BEGIN
   part.start := 0; part.count := 0;
   WHILE (part.count < LEN(s)) & (part.count < LEN(token)) DO

@@ -42,7 +42,7 @@ END Prefix;
 PROCEDURE Take*(VAR remaining: Range; count: INTEGER; VAR taken: Range): INTEGER;
 VAR status: INTEGER;
 BEGIN
-  IF (count < 0) OR ~ValidRange(9223372036854775807, remaining.start, remaining.count) THEN
+  IF (count < 0) OR ~ValidRange(9223372036854775807, remaining.start, remaining.count) THEN (* LIMITS.md#whole-number *)
     status := InvalidRange
   ELSIF count > remaining.count THEN status := NeedMore
   ELSE

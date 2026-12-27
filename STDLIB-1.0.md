@@ -49,7 +49,7 @@ The memory model uses caller buffers for scratch, managed values for independent
   Open grows mark storage on demand. OpenBounded keeps 16 levels. Rewind retires the chosen mark and later blocks. Earlier writes persist. The arena-mark suite checks identity after reuse.
 - [x] Measure the original 4096-byte pages, eager reservation, 128 owner slots and 1 MiB per-arena ceiling against a real workload. A 16 MiB RPC limit need not imply a 16 MiB arena per session. Compare bounded streaming and explicit aggregate admission before changing limits.
   Historical fixed-table results only. In the retained ID workload on S1, a 4,096-byte arena incurred 7,344 peak charged bytes. A 4,097-byte request crossed a page and peaked at 11,712. Size the full batch or flush and retry. Open now reserves pages beyond 1 MiB. OpenBounded preserves the old budgets.
-- [x] Collect and verify [indexed Arena measurements](LIMITS.md#alien-comparison-review) on a reserved host. Performance acceptance is tracked separately below.
+- [x] Collect and verify [indexed Arena measurements](RC4.md#alien-comparison-review) on a reserved host. Performance acceptance is tracked separately below.
 - [x] Measure Bytes.Managed partial snapshots, retained small fields and Buf reuse. Preserve the allocation-free array API. Require a concrete client and copy/lifetime rules before adding an owning buffer. See [memory conventions](../oberon-ecosystem/MEMORY.md).
   The file-backed ID filter reused a 68-byte Buf, rewound batches and kept one managed field through release. Keep the caller-array API. Retention costs and partial snapshots were measured separately from scratch capacity.
 
@@ -123,7 +123,7 @@ Untested means there is no qualification claim. Processing Windows-style paths o
 See the [RC4 readiness review](RC4.md) for the rehearsal identity, external dependencies and the handoff for remaining work.
 
 - [x] Qualify both bounded line adapters and the [caller-sized scanner](docs/IO.md#iolines) through split CRLF and oversize recovery.
-- [x] Close the [joint 1.0 limit review](LIMITS.md). Line and field budgets have tested wider paths. The release owner accepted indexed Arena costs for RC4. Any new unjustified ceiling remains a P1 defect.
+- [x] Close the [joint 1.0 limit review](RC4.md#limit-review-for-10). Line and field budgets have tested wider paths. The release owner accepted indexed Arena costs for RC4. Any new unjustified ceiling remains a P1 defect.
 - [x] Rehearse the [archive transition](RC4.md#build-351-follow-up) with a retained Arena client. Build 351 rejected v5r5, preserved the existing executable and ran the rebuilt v5r6 client. Repeat with approved release inputs.
 - [ ] Pin the agreed compiler and governing documents after the joint decision. The afb7b28 and 439e403 drafts use v5r5. Linux compiler source is frozen at 529b8fe. All 965 v5r6 replay inputs from be8614f match. Coordinator approval of the tool and document pins and qualification of the stripped distribution remain open. Rebuild dependent archives for v5r6 and keep Gritpack 1.2.90+ consistent across shared stores.
 

@@ -21,7 +21,7 @@ PROCEDURE EncodedSize(word: INTEGER): INTEGER;
 VAR size: INTEGER;
 BEGIN
   size := 1;
-  WHILE (word < 0) OR (word >= 128) DO word := DropGroup(word); INC(size) END
+  WHILE (word < 0) OR (word >= 128) DO word := DropGroup(word); INC(size) END (* LIMITS.md#varint *)
 RETURN size
 END EncodedSize;
 

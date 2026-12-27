@@ -30,7 +30,7 @@ CONST
   CRLF* = 2;
   (** For `ending`: the input ended without a line end. *)
   Unterminated* = 3;
-  MaxNumber = 9223372036854775807;
+  MaxNumber = 9223372036854775807; (* LIMITS.md#whole-number *)
 
 TYPE
   (** Where `Next` is in the input. Call `Reset` first. *)

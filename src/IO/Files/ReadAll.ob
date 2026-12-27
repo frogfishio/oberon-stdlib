@@ -61,7 +61,7 @@ BEGIN
 END Flush;
 
 PROCEDURE Collect(VAR f: File; limit: INTEGER; VAR data: BYTES; VAR report: Report): INTEGER;
-VAR block: ARRAY 512 OF BYTE; probe: ARRAY 1 OF BYTE; room, used, n, status: INTEGER;
+VAR block: ARRAY 512 OF BYTE; probe: ARRAY 1 OF BYTE; room, used, n, status: INTEGER; (* LIMITS.md#blocks-for-copying *)
 BEGIN
   used := 0;
   REPEAT

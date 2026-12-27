@@ -11,7 +11,7 @@ CONST
   (** The number of the sequence. A later version of the library that gives other numbers for a seed would have another one
       here. *)
   Version* = 1;
-  Max = 9223372036854775807;
+  Max = 9223372036854775807; (* LIMITS.md#whole-number *)
 
 TYPE
   (** One generator. A copy goes on with the same numbers. A new one without `Seed` gives the numbers of the seed 0. *)
@@ -41,7 +41,7 @@ VAR i: INTEGER;
 BEGIN
   s.a := Low(seed); s.b := Low(ASR(seed, 32));
   s.c := 2654435769; s.d := 3144134277;
-  FOR i := 1 TO 16 DO Step(s) END
+  FOR i := 1 TO 16 DO Step(s) END (* LIMITS.md#start-of-random *)
 END Seed;
 
 PROCEDURE Word(VAR s: State): INTEGER;

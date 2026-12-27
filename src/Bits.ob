@@ -5,7 +5,7 @@ MODULE Bits;
 
 CONST
   (** The number of bits in an INTEGER. *)
-  Width* = 64;
+  Width* = 64; (* LIMITS.md#whole-number *)
 
 PROCEDURE Valid(index: INTEGER): BOOLEAN;
 BEGIN RETURN (index >= 0) & (index < Width) END Valid;

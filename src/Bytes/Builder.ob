@@ -6,7 +6,7 @@
 MODULE Bytes.Builder;
 IMPORT Bytes, Managed := Bytes.Managed, UTF8 := Text.UTF8;
 
-CONST BlockSize = 512;   (* LIMITS.md, Bytes.Builder *)
+CONST BlockSize = 512; (* LIMITS.md#blocks-for-copying *)
 
 TYPE
   (** A copy of a builder is a second builder with the same bytes. *)
@@ -126,7 +126,7 @@ END Width;
 
 (* Beyond ASCII. *)
 PROCEDURE AddWide(VAR b: Builder; scalar: INTEGER);
-VAR code: ARRAY 4 OF BYTE; n, i: INTEGER;
+VAR code: ARRAY 4 OF BYTE; n, i: INTEGER; (* LIMITS.md#utf-8 *)
 BEGIN n := 0; ASSERT(UTF8.Encode(code, n, scalar) = UTF8.Ok); FOR i := 0 TO n - 1 DO Add(b, code[i]) END
 END AddWide;
 
@@ -147,7 +147,7 @@ END PutChar;
 
 (** A whole number in decimal digits, with a minus sign if it is negative. *)
 PROCEDURE PutInt*(VAR b: Builder; value: INTEGER);
-VAR digits: ARRAY 20 OF BYTE; at, digit: INTEGER; negative: BOOLEAN;
+VAR digits: ARRAY 20 OF BYTE; at, digit: INTEGER; negative: BOOLEAN; (* LIMITS.md#digits-of-a-whole-number *)
 BEGIN
   (* Counting is done below zero, where the lowest number has room too. *)
   at := LEN(digits); negative := value < 0; IF ~negative THEN value := -value END;
@@ -158,9 +158,9 @@ END PutInt;
 
 (** The lowest count hexadecimal digits of value, in small letters. *)
 PROCEDURE PutHex*(VAR b: Builder; value, count: INTEGER);
-VAR digits: ARRAY 16 OF BYTE; i, digit: INTEGER;
+VAR digits: ARRAY 16 OF BYTE; i, digit: INTEGER; (* LIMITS.md#hexadecimal-digits *)
 BEGIN
-  ASSERT((count >= 1) & (count <= 16));
+  ASSERT((count >= 1) & (count <= 16)); (* LIMITS.md#hexadecimal-digits *)
   FOR i := LEN(digits) - 1 TO LEN(digits) - count BY -1 DO
     digit := value MOD 16; value := value DIV 16; IF digit < 10 THEN digits[i] := 48 + digit ELSE digits[i] := 87 + digit END
   END;

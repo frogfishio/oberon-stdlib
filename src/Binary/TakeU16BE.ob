@@ -18,7 +18,7 @@ VAR status, pos: INTEGER;
 BEGIN
   IF ~Bytes.ValidRange(LEN(src), remaining.start, remaining.count) THEN
     status := InvalidRange
-  ELSIF remaining.count < 2 THEN status := NeedMore
+  ELSIF remaining.count < 2 THEN status := NeedMore (* LIMITS.md#fields *)
   ELSE
     pos := remaining.start;
     IF ReadU16BE(src, pos, value) THEN

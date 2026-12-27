@@ -44,7 +44,7 @@ CONST
   (** The system gave no memory. *)
   NoMemory* = 8;
   (* Signed 64-bit byte extent divided by four bytes per scalar. *)
-  MaxLength = 2305843009213693951;
+  MaxLength = 2305843009213693951; (* LIMITS.md#largest-text *)
 
 TYPE Root = RECORD kind, start: INTEGER; anchor: STRING END;
 
@@ -110,14 +110,14 @@ PROCEDURE WindowsRoot(s: STRING; VAR r: Root): INTEGER;
 VAR i, status: INTEGER;
 BEGIN
   status := Ok; i := 0;
-  IF (LEN(s) >= 2) & Letter(s[0]) & (ORD(s[1]) = 58) THEN
+  IF (LEN(s) >= 2) & Letter(s[0]) & (ORD(s[1]) = 58) THEN (* LIMITS.md#beginning-of-a-path *)
     r.kind := DriveRelative; r.anchor := STR(s[0]) + ":"; r.start := 2; i := 2;
-    IF (LEN(s) > 2) & Separator(Windows, s[2]) THEN
+    IF (LEN(s) > 2) & Separator(Windows, s[2]) THEN (* LIMITS.md#beginning-of-a-path *)
       r.kind := DriveRoot; r.anchor := r.anchor + "\\"; r.start := 3
     END
   ELSIF (LEN(s) > 0) & Separator(Windows, s[0]) THEN
     IF (LEN(s) > 1) & Separator(Windows, s[1]) THEN
-      IF (LEN(s) >= 4) & ((ORD(s[2]) = 63) OR (ORD(s[2]) = 46)) & Separator(Windows, s[3]) THEN
+      IF (LEN(s) >= 4) & ((ORD(s[2]) = 63) OR (ORD(s[2]) = 46)) & Separator(Windows, s[3]) THEN (* LIMITS.md#beginning-of-a-path *)
         status := Unsupported
       ELSE status := Share(s, r)
       END

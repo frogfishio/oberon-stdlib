@@ -44,7 +44,7 @@ CONST
   CrossDevice* = 16;
   HostCrossDevice = 14; (* Host.Files reports EXDEV as 14, which is InvalidUTF8 here. *)
   Reading = 0; Exclusive = 1; Truncating = 2; Appending = 3;
-  MaxId = 9223372036854775807;
+  MaxId = 9223372036854775807; (* LIMITS.md#whole-number *)
 
 (* Only the live registries own pointers. File and Replacement copies hold
    non-recycled identities, so even a stale copy can be queried safely after
@@ -75,7 +75,7 @@ TYPE
     handle: H.Handle;
     even, odd: Entry
   END;
-VAR roots: ARRAY 32 OF Entry; pending: Pending; last: INTEGER;
+VAR roots: ARRAY 32 OF Entry; pending: Pending; last: INTEGER; (* LIMITS.md#table-of-handles *)
 
 (* Each root consumes five low identity bits. Each subsequent edge
    consumes one more, so distinct positive 63-bit ids can share at most

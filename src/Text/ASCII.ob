@@ -32,7 +32,7 @@ BEGIN
   IF count < LEN(dst) THEN
     FOR i := 0 TO count - 1 DO
       code := ORD(src[i]);
-      IF (code >= first) & (code <= first + 25) THEN code := code + shift END;
+      IF (code >= first) & (code <= first + 25) THEN code := code + shift END; (* LIMITS.md#letters-of-ascii *)
       dst[i] := CHR(code)
     END;
     dst[count] := 0X;
@@ -45,12 +45,12 @@ END Convert;
     short, and then `dst` is unchanged. `dst` may be `src`. *)
 PROCEDURE Lower*(src: ARRAY OF CHAR; VAR dst: ARRAY OF CHAR): INTEGER;
 BEGIN
-  RETURN Convert(src, dst, 65, 32)
+  RETURN Convert(src, dst, 65, 32) (* LIMITS.md#letters-of-ascii *)
 END Lower;
 
 (** The same as `Lower`, with a to z as A to Z. *)
 PROCEDURE Upper*(src: ARRAY OF CHAR; VAR dst: ARRAY OF CHAR): INTEGER;
 BEGIN
-  RETURN Convert(src, dst, 97, -32)
+  RETURN Convert(src, dst, 97, -32) (* LIMITS.md#letters-of-ascii *)
 END Upper;
 END Text.ASCII.

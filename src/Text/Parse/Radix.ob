@@ -8,7 +8,7 @@ IMPORT Bytes;
    is base 10 of the same code, so both report identical statuses. *)
 
 PROCEDURE ValidBase(base: INTEGER): BOOLEAN;
-BEGIN RETURN (base >= 2) & (base <= 36)
+BEGIN RETURN (base >= 2) & (base <= 36) (* LIMITS.md#bases *)
 END ValidBase;
 
 (* Value of an ASCII digit or letter in base, or -1. Any other code,
@@ -31,7 +31,7 @@ END DigitValue;
    may follow acc exactly when acc > cutoff, or acc = cutoff and d <= last.
    Neither the products nor the differences can leave the INTEGER range. *)
 PROCEDURE Limits(base: INTEGER; negative: BOOLEAN; VAR cutoff, last: INTEGER);
-CONST Max = 9223372036854775807;
+CONST Max = 9223372036854775807; (* LIMITS.md#whole-number *)
 VAR bound: INTEGER;
 BEGIN
   IF negative THEN bound := -Max - 1 ELSE bound := -Max END;

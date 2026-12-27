@@ -11,7 +11,7 @@ PROCEDURE ParseUIntBase*(s: STRING; base: INTEGER; VAR value: UINT64; VAR errorA
    zero and at most 65 significant digits. Any 65th significant digit
    overflows in every base, so a longer suffix cannot affect the first error.
    No STRING is built. value is written only on Ok. *)
-VAR token: ARRAY 66 OF BYTE; part: Bytes.Range; i, skipped, status: INTEGER;
+VAR token: ARRAY 66 OF BYTE; part: Bytes.Range; i, skipped, status: INTEGER; (* LIMITS.md#digits-that-are-looked-at *)
 BEGIN
   i := 0; part.start := 0; part.count := 0;
   WHILE (i < LEN(s) - 1) & (s[i] = 30X) & (s[i + 1] = 30X) DO INC(i) END;
@@ -35,7 +35,7 @@ PROCEDURE FromUIntBase*(value: UINT64; base: INTEGER): STRING;
    no refusal value. Validate dynamic bases with Text.Unsigned.FormatBytes. *)
 VAR digits: ARRAY U.MaxBytes OF BYTE; chars: ARRAY U.MaxBytes + 1 OF CHAR; count, i: INTEGER;
 BEGIN
-  ASSERT((base >= 2) & (base <= 36));
+  ASSERT((base >= 2) & (base <= 36)); (* LIMITS.md#bases *)
   count := U.FormatBytes(digits, value, base);
   ASSERT(count > 0);
   FOR i := 0 TO count - 1 DO chars[i] := CHR(digits[i]) END;

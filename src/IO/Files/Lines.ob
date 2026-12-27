@@ -7,8 +7,8 @@ IMPORT IO, F := IO.Files, L := IO.Lines, LT := IO.Lines.Text, Bytes;
 
 CONST
   (** The longest line in bytes. A longer one gives TooLong. *)
-  MaxLineBytes* = 4096;
-  ReadSize = 512;
+  MaxLineBytes* = 4096; (* LIMITS.md#longest-line *)
+  ReadSize = 512; (* LIMITS.md#blocks-for-copying *)
   (** The reader is not open. *)
   Inactive* = 0;
   (** It is open, and `NextText` was not called yet. *)
@@ -44,7 +44,7 @@ TYPE
     scratch: ARRAY MaxLineBytes OF BYTE;
     even, odd: Entry
   END;
-VAR roots: ARRAY 32 OF Entry; last: INTEGER;
+VAR roots: ARRAY 32 OF Entry; last: INTEGER; (* LIMITS.md#table-of-handles *)
 
 (* Each root consumes five low identity bits. Each subsequent edge
    consumes one more, so distinct positive 63-bit ids can share at most

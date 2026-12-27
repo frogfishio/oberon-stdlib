@@ -20,11 +20,11 @@ IMPORT Bytes, P := Text.Parse;
 
 CONST
   (** The most bytes that `FormatBytes` writes. *)
-  MaxBytes* = 24;         (* longest shortest spelling: -2.2250738585072014e-308 *)
+  MaxBytes* = 24;         (* longest shortest spelling: -2.2250738585072014e-308 *) (* LIMITS.md#digits-of-a-real *)
   (** The most bytes that `FixedBytes` writes. *)
-  FixedMaxBytes* = 329;   (* -max finite at MaxPlaces: sign, 309 digits, point, 18 *)
+  FixedMaxBytes* = 329;   (* -max finite at MaxPlaces: sign, 309 digits, point, 18 *) (* LIMITS.md#digits-of-a-real *)
   (** The most places that `FixedBytes` takes. *)
-  MaxPlaces* = 18;
+  MaxPlaces* = 18; (* LIMITS.md#places-behind-the-point *)
   (* A Scanner consumes at most MaxUnits units, and only units whose index
      origin + fed is representable; the unit that would cross either bound
      latches InvalidRange. A position Finish must report (the MissingDigits
@@ -33,22 +33,22 @@ CONST
      exponent (>= ExpCap) decides Overflow or zero exactly, because
      |point| <= MaxUnits = ExpCap DIV 10 (CONVERSIONS-REAL.md). *)
   (** The most characters of one number. More give InvalidRange. *)
-  MaxUnits* = 10000000000000000;   (* 10^16 *)
-  MaxInt = 9223372036854775807;    (* MAX(INTEGER) *)
+  MaxUnits* = 10000000000000000;   (* 10^16 *) (* LIMITS.md#characters-of-a-real *)
+  MaxInt = 9223372036854775807;    (* MAX(INTEGER) *) (* LIMITS.md#whole-number *)
 
   (* Every midpoint between adjacent binary64 values has at most 768
      significant digits, so 768 kept digits plus one sticky digit decide the
      rounding exactly (proof in CONVERSIONS-REAL.md, Bounds). *)
-  Kept = 768;
+  Kept = 768; (* LIMITS.md#arithmetic-for-reals *)
   (* Largest parse operand: 769 digits scaled by 2^1074 (3,629 bits) or
      10^1092 (3,628 bits). 118 limbs hold 3,776 bits. *)
-  Limbs = 118;
+  Limbs = 118; (* LIMITS.md#arithmetic-for-reals *)
   Radix = 100000000H;              (* 2^32 *)
   Billion = 1000000000;
-  ExpCap = 100000000000000000;     (* exponent digits saturate at 10^17 *)
+  ExpCap = 100000000000000000;     (* exponent digits saturate at 10^17 *) (* LIMITS.md#characters-of-a-real *)
   Two52 = 4503599627370496;
   Scale52 = 4503599627370496.0;
-  MaxFinite = 1.7976931348623157E+308;
+  MaxFinite = 1.7976931348623157E+308; (* LIMITS.md#largest-real *)
 
   (* Scanner phases *)
   Begin = 0; Signed = 1; Whole = 2; Point = 3; Fraction = 4;
@@ -118,7 +118,7 @@ END AddSmall;
 
 PROCEDURE MulPow10(VAR a: Big; k: INTEGER);
 BEGIN
-  WHILE k >= 9 DO MulSmall(a, Billion); DEC(k, 9) END;
+  WHILE k >= 9 DO MulSmall(a, Billion); DEC(k, 9) END; (* LIMITS.md#arithmetic-for-reals *)
   IF k > 0 THEN MulSmall(a, Pow10(k)) END
 END MulPow10;
 
@@ -220,7 +220,7 @@ BEGIN
 END BitLength;
 
 PROCEDURE Bit(VAR a: Big; i: INTEGER): BOOLEAN;
-BEGIN RETURN (i DIV 32 < a.len) & ODD(a.w[i DIV 32] DIV Pow2(i MOD 32))
+BEGIN RETURN (i DIV 32 < a.len) & ODD(a.w[i DIV 32] DIV Pow2(i MOD 32)) (* LIMITS.md#arithmetic-for-reals *)
 END Bit;
 
 (* Any bit below position n is set. *)
@@ -228,7 +228,7 @@ PROCEDURE LowBits(VAR a: Big; n: INTEGER): BOOLEAN;
 VAR i: INTEGER; found: BOOLEAN;
 BEGIN
   found := FALSE; i := 0;
-  WHILE ~found & (i < n DIV 32) & (i < a.len) DO found := a.w[i] # 0; INC(i) END;
+  WHILE ~found & (i < n DIV 32) & (i < a.len) DO found := a.w[i] # 0; INC(i) END; (* LIMITS.md#arithmetic-for-reals *)
   IF ~found & (n DIV 32 < a.len) & (n MOD 32 > 0) THEN
     found := a.w[n DIV 32] MOD Pow2(n MOD 32) # 0
   END;
@@ -254,7 +254,7 @@ VAR t: Big; s, i, q: INTEGER;
 BEGIN
   q := 0; s := BitLength(a) - BitLength(b);
   IF s >= 0 THEN
-    ASSERT(s <= 60);
+    ASSERT(s <= 60); (* LIMITS.md#arithmetic-for-reals *)
     t := b; ShiftLeft(t, s);
     FOR i := s TO 0 BY -1 DO
       q := q * 2;
@@ -282,7 +282,7 @@ PROCEDURE Decompose(x: REAL; VAR m, e: INTEGER);
 VAR n: INTEGER;
 BEGIN
   UNPK(x, n); m := FLOOR(x * Scale52); e := n - 52;
-  IF e < -1074 THEN m := ASR(m, -1074 - e); e := -1074 END
+  IF e < -1074 THEN m := ASR(m, -1074 - e); e := -1074 END (* LIMITS.md#real-number *)
 END Decompose;
 
 (* ---- Parsing ---- *)
@@ -361,7 +361,7 @@ BEGIN
   num.len := 0; i := 0;
   WHILE i < s.count DO
     chunk := 0; k := 0;
-    WHILE (k < 9) & (i < s.count) DO chunk := chunk * 10 + s.digits[i]; INC(i); INC(k) END;
+    WHILE (k < 9) & (i < s.count) DO chunk := chunk * 10 + s.digits[i]; INC(i); INC(k) END; (* LIMITS.md#arithmetic-for-reals *)
     MulSmall(num, Pow10(k)); AddSmall(num, chunk)
   END;
   e10 := x - s.count;
@@ -376,13 +376,13 @@ BEGIN
   IF c < 0 THEN DEC(l) END;
   (* The unit in the last place, never below the subnormal spacing. *)
   shift := l - 52;
-  IF shift < -1074 THEN shift := -1074 END;
+  IF shift < -1074 THEN shift := -1074 END; (* LIMITS.md#real-number *)
   IF shift >= 0 THEN ShiftLeft(den, shift) ELSE ShiftLeft(num, -shift) END;
   q := Divide(num, den);                         (* q < 2^53, num := remainder *)
   ShiftLeft(num, 1); c := Compare(num, den);
   IF (c > 0) OR (c = 0) & ODD(q) THEN INC(q) END;
   IF q = 2 * Two52 THEN q := Two52; INC(shift) END;
-  IF shift > 971 THEN status := P.Overflow
+  IF shift > 971 THEN status := P.Overflow (* LIMITS.md#real-number *)
   ELSE
     r := FLT(q); PACK(r, shift);                 (* exact: q * 2^shift is representable *)
     value := r; status := P.Ok
@@ -411,8 +411,8 @@ BEGIN
     IF s.count > 0 THEN
       IF s.expNegative THEN x := s.point - s.exponent ELSE x := s.point + s.exponent END;
       (* value = 0.d1 d2 ... * 10^x *)
-      IF x > 309 THEN status := P.Overflow
-      ELSIF x >= -323 THEN status := Convert(s, x, r)
+      IF x > 309 THEN status := P.Overflow (* LIMITS.md#real-number *)
+      ELSIF x >= -323 THEN status := Convert(s, x, r) (* LIMITS.md#real-number *)
       END                                        (* below: under 2^-1075, so zero *)
     END;
     IF status = P.Ok THEN
@@ -479,7 +479,7 @@ BEGIN
     d := 0;
     WHILE Compare(r, s) >= 0 DO Sub(r, s); INC(d) END;
     q := q * 10 + d; INC(n);
-    ASSERT(n <= 17);
+    ASSERT(n <= 17); (* LIMITS.md#digits-of-a-real *)
     c := Compare(r, mm); low := (c < 0) OR even & (c = 0);
     t := r; Add(t, mp); c := Compare(t, s); high := (c > 0) OR even & (c = 0);
     IF low & high THEN
@@ -504,7 +504,7 @@ END Shortest;
     small numbers, one with an exponent. Gives how many bytes it wrote, or -1 if the value is infinite or NaN or `dst` is too
     short, and then `dst` is unchanged. *)
 PROCEDURE FormatBytes*(VAR dst: ARRAY OF BYTE; value: REAL): INTEGER;
-VAR digits: ARRAY 17 OF BYTE; out: ARRAY MaxBytes OF BYTE;
+VAR digits: ARRAY 17 OF BYTE; out: ARRAY MaxBytes OF BYTE; (* LIMITS.md#digits-of-a-real *)
     q, n, k, x, i, size, used: INTEGER;
 BEGIN
   used := -1;
@@ -537,8 +537,8 @@ BEGIN
         END;
         out[size] := 101; INC(size);
         IF x < 0 THEN out[size] := 45; INC(size); x := -x END;
-        IF x >= 100 THEN out[size] := 48 + x DIV 100; INC(size) END;
-        IF x >= 10 THEN out[size] := 48 + x DIV 10 MOD 10; INC(size) END;
+        IF x >= 100 THEN out[size] := 48 + x DIV 100; INC(size) END; (* LIMITS.md#digits-of-a-real *)
+        IF x >= 10 THEN out[size] := 48 + x DIV 10 MOD 10; INC(size) END; (* LIMITS.md#digits-of-a-real *)
         out[size] := 48 + x MOD 10; INC(size)
       END
     END;
@@ -581,7 +581,7 @@ BEGIN
     nd := 0;
     REPEAT
       r := DivSmall(a, Billion);
-      FOR j := 1 TO 9 DO rev[nd] := 48 + r MOD 10; r := r DIV 10; INC(nd) END
+      FOR j := 1 TO 9 DO rev[nd] := 48 + r MOD 10; r := r DIV 10; INC(nd) END (* LIMITS.md#arithmetic-for-reals *)
     UNTIL a.len = 0;
     WHILE nd < places + 1 DO rev[nd] := 48; INC(nd) END;
     WHILE (nd > places + 1) & (rev[nd - 1] = 48) DO DEC(nd) END;

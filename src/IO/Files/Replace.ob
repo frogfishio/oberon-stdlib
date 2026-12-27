@@ -168,7 +168,7 @@ BEGIN
 END CancelReplace;
 
 PROCEDURE WritePayload(VAR f: File; value: BYTES): INTEGER;
-VAR chunk: ARRAY 512 OF BYTE; part, source: Bytes.Range; pos, sent, status: INTEGER;
+VAR chunk: ARRAY 512 OF BYTE; part, source: Bytes.Range; pos, sent, status: INTEGER; (* LIMITS.md#blocks-for-copying *)
 BEGIN
   part.start := 0; pos := 0; status := IO.Ok;
   WHILE (pos < LEN(value)) & (status = IO.Ok) DO

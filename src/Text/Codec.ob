@@ -2,12 +2,12 @@ MODULE Text;
 IMPORT U := Text.UTF8, Bytes;
 
 (* Long values are halved down to blocks of at most this many scalars. *)
-CONST CodecBlock = 128;
+CONST CodecBlock = 128; (* LIMITS.md#blocks-for-copying *)
 
 (* BYTES snapshots the whole array. Select an exact extent for each scalar. *)
 PROCEDURE EncodeScalar(scalar: INTEGER): BYTES;
-VAR a: ARRAY 1 OF BYTE; b: ARRAY 2 OF BYTE;
-    c: ARRAY 3 OF BYTE; d: ARRAY 4 OF BYTE;
+VAR a: ARRAY 1 OF BYTE; b: ARRAY 2 OF BYTE; (* LIMITS.md#utf-8 *)
+    c: ARRAY 3 OF BYTE; d: ARRAY 4 OF BYTE; (* LIMITS.md#utf-8 *)
     n, pos, status: INTEGER; result: BYTES;
 BEGIN
   n := U.Width(scalar); pos := 0;
@@ -35,8 +35,8 @@ END AppendExact;
 
 PROCEDURE AppendLong(src: ARRAY OF BYTE; count: INTEGER; VAR pos: INTEGER;
                      VAR result: BYTES);
-VAR a: ARRAY 32 OF BYTE; b: ARRAY 64 OF BYTE; c: ARRAY 128 OF BYTE;
-    d: ARRAY 256 OF BYTE; e: ARRAY 512 OF BYTE;
+VAR a: ARRAY 32 OF BYTE; b: ARRAY 64 OF BYTE; c: ARRAY 128 OF BYTE; (* LIMITS.md#blocks-for-copying *)
+    d: ARRAY 256 OF BYTE; e: ARRAY 512 OF BYTE; (* LIMITS.md#blocks-for-copying *)
 BEGIN
   AppendExact(src, count, pos, a, result);
   AppendExact(src, count, pos, b, result);
@@ -47,8 +47,8 @@ END AppendLong;
 
 (* The first count bytes of src, at most 4 * CodecBlock. *)
 PROCEDURE Snapshot(src: ARRAY OF BYTE; count: INTEGER): BYTES;
-VAR a: ARRAY 1 OF BYTE; b: ARRAY 2 OF BYTE; c: ARRAY 4 OF BYTE;
-    d: ARRAY 8 OF BYTE; e: ARRAY 16 OF BYTE; pos: INTEGER; result: BYTES;
+VAR a: ARRAY 1 OF BYTE; b: ARRAY 2 OF BYTE; c: ARRAY 4 OF BYTE; (* LIMITS.md#blocks-for-copying *)
+    d: ARRAY 8 OF BYTE; e: ARRAY 16 OF BYTE; pos: INTEGER; result: BYTES; (* LIMITS.md#blocks-for-copying *)
 BEGIN
   pos := 0;
   AppendExact(src, count, pos, a, result);
@@ -56,13 +56,13 @@ BEGIN
   AppendExact(src, count, pos, c, result);
   AppendExact(src, count, pos, d, result);
   AppendExact(src, count, pos, e, result);
-  IF count >= 32 THEN AppendLong(src, count, pos, result) END;
+  IF count >= 32 THEN AppendLong(src, count, pos, result) END; (* LIMITS.md#blocks-for-copying *)
   ASSERT(pos = count);
   RETURN result
 END Snapshot;
 
 PROCEDURE EncodeBlock(s: STRING; start, count: INTEGER): BYTES;
-VAR data: ARRAY 4 * CodecBlock OF BYTE; i, pos, scalar, status: INTEGER;
+VAR data: ARRAY 4 * CodecBlock OF BYTE; i, pos, scalar, status: INTEGER; (* LIMITS.md#blocks-for-copying *)
 BEGIN
   pos := 0;
   FOR i := start TO start + count - 1 DO
@@ -111,7 +111,7 @@ END Encode;
    not the end of src: a sequence cut there starts the next window. The first
    sequence always fits. On failure pos stops on its lead byte. *)
 PROCEDURE CheckWindow(src: BYTES; VAR pos, count: INTEGER): INTEGER;
-VAR window: ARRAY 64 OF BYTE; part: Bytes.Range; i, b, at, status: INTEGER;
+VAR window: ARRAY 64 OF BYTE; part: Bytes.Range; i, b, at, status: INTEGER; (* LIMITS.md#blocks-for-copying *)
 BEGIN
   part.start := 0; part.count := LEN(src) - pos;
   IF part.count > LEN(window) THEN part.count := LEN(window) END;

@@ -7,10 +7,10 @@ MODULE Time;
 IMPORT Host;
 
 CONST
-  Max = 9223372036854775807;
+  Max = 9223372036854775807; (* LIMITS.md#spans-of-time *)
   (* Largest timeout accepted by the bounded host waits. *)
   (** The longest wait that calls with a time in milliseconds take, about 24 days. *)
-  MaxWaitMillis* = 2147483647;
+  MaxWaitMillis* = 2147483647; (* LIMITS.md#longest-wait *)
 TYPE
   (** A span of time, never negative, in nanoseconds. A new one is 0. *)
   Duration* = RECORD ns: INTEGER END;
@@ -39,11 +39,11 @@ BEGIN RETURN Scale(n, 1, d) END Nanoseconds;
 
 (** Sets `d` to so many milliseconds. FALSE if `n` is negative or it is more than about 292 years. *)
 PROCEDURE Milliseconds*(n: INTEGER; VAR d: Duration): BOOLEAN;
-BEGIN RETURN Scale(n, 1000000, d) END Milliseconds;
+BEGIN RETURN Scale(n, 1000000, d) END Milliseconds; (* LIMITS.md#spans-of-time *)
 
 (** Sets `d` to so many seconds. FALSE if `n` is negative or it is more than about 292 years. *)
 PROCEDURE Seconds*(n: INTEGER; VAR d: Duration): BOOLEAN;
-BEGIN RETURN Scale(n, 1000000000, d) END Seconds;
+BEGIN RETURN Scale(n, 1000000000, d) END Seconds; (* LIMITS.md#spans-of-time *)
 
 (** The span in nanoseconds. *)
 PROCEDURE InNanoseconds*(d: Duration): INTEGER;

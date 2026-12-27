@@ -40,14 +40,14 @@ CONST
   (** For `align`: the content stands in the middle, one place to the left if it cannot be even. *)
   Center* = 2;
   (** The largest width of a field that becomes a STRING. *)
-  MaxWidth* = 4096;
+  MaxWidth* = 4096; (* LIMITS.md#width-of-a-field *)
   (** The most places behind the point. *)
   MaxPlaces* = R.MaxPlaces;
   (* Direct results have no caller budget. Builders supply available bytes. *)
   Direct = -1;
-  MaxScalars = 2305843009213693951;  (* same expansion bound as Text.Repeat *)
-  MaxInt = 9223372036854775807;
-  MaxFinite = 1.7976931348623157E+308;
+  MaxScalars = 2305843009213693951;  (* same expansion bound as Text.Repeat *) (* LIMITS.md#largest-text *)
+  MaxInt = 9223372036854775807; (* LIMITS.md#whole-number *)
+  MaxFinite = 1.7976931348623157E+308; (* LIMITS.md#largest-real *)
 
 TYPE
   (** How a field looks. A new one is the same as after `Default`: no width, on the right, filled with spaces.
@@ -122,7 +122,7 @@ PROCEDURE IntContent(value, base: INTEGER; style: Style; room: INTEGER; VAR fiel
 VAR status: INTEGER;
 BEGIN
   status := CheckStyle(style, room);
-  IF (status = Ok) & ((base < 2) OR (base > 36)) THEN status := InvalidBase END;
+  IF (status = Ok) & ((base < 2) OR (base > 36)) THEN status := InvalidBase END; (* LIMITS.md#bases *)
   IF status = Ok THEN status := Layout(Text.FromIntBase(value, base), TRUE, style, room, field) END;
   RETURN status
 END IntContent;

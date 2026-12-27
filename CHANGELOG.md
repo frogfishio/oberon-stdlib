@@ -19,6 +19,8 @@ Version 1.x never removes a name and never changes what one does. See
   does, what each status means, and what is unchanged after a failure.
 - `Text.Builder` and `Text.Join` say how to join in a loop without copying the
   text each time.
+- LIMITS.md gives a reason for every fixed number in the code, and says what
+  happens there. The review for 1.0 that stood in it is in RC4.md.
 
 ## 1.0.0
 

@@ -24,7 +24,7 @@ END TakeU64BE;
 (** Writes a number without a sign as 8 bytes at `pos`, the highest first, and moves `pos` behind it. FALSE if there is no room,
     and then nothing changes. *)
 PROCEDURE WriteU64BE*(VAR dst: ARRAY OF BYTE; VAR pos: INTEGER; value: UINT64): BOOLEAN;
-BEGIN RETURN Store(dst, pos, SYSTEM.VAL(INTEGER, value), 8, FALSE)
+BEGIN RETURN Store(dst, pos, SYSTEM.VAL(INTEGER, value), 8, FALSE) (* LIMITS.md#fields *)
 END WriteU64BE;
 
 (** Reads a number without a sign from 8 bytes at `pos`, the lowest first, and moves `pos` behind it. FALSE if they are not all
@@ -50,7 +50,7 @@ END TakeU64LE;
 (** Writes a number without a sign as 8 bytes at `pos`, the lowest first, and moves `pos` behind it. FALSE if there is no room,
     and then nothing changes. *)
 PROCEDURE WriteU64LE*(VAR dst: ARRAY OF BYTE; VAR pos: INTEGER; value: UINT64): BOOLEAN;
-BEGIN RETURN Store(dst, pos, SYSTEM.VAL(INTEGER, value), 8, TRUE)
+BEGIN RETURN Store(dst, pos, SYSTEM.VAL(INTEGER, value), 8, TRUE) (* LIMITS.md#fields *)
 END WriteU64LE;
 
 (** Reads a number with a sign from 8 bytes at `pos`, the highest first, and moves `pos` behind it. FALSE if they are not all
@@ -68,7 +68,7 @@ END TakeI64BE;
 (** Writes a number with a sign as 8 bytes at `pos`, the highest first, and moves `pos` behind it. FALSE if there is no room,
     and then nothing changes. *)
 PROCEDURE WriteI64BE*(VAR dst: ARRAY OF BYTE; VAR pos: INTEGER; value: INTEGER): BOOLEAN;
-BEGIN RETURN Store(dst, pos, value, 8, FALSE)
+BEGIN RETURN Store(dst, pos, value, 8, FALSE) (* LIMITS.md#fields *)
 END WriteI64BE;
 
 (** Reads a number with a sign from 8 bytes at `pos`, the lowest first, and moves `pos` behind it. FALSE if they are not all
@@ -86,6 +86,6 @@ END TakeI64LE;
 (** Writes a number with a sign as 8 bytes at `pos`, the lowest first, and moves `pos` behind it. FALSE if there is no room, and
     then nothing changes. *)
 PROCEDURE WriteI64LE*(VAR dst: ARRAY OF BYTE; VAR pos: INTEGER; value: INTEGER): BOOLEAN;
-BEGIN RETURN Store(dst, pos, value, 8, TRUE)
+BEGIN RETURN Store(dst, pos, value, 8, TRUE) (* LIMITS.md#fields *)
 END WriteI64LE;
 END Binary.

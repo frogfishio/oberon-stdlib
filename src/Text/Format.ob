@@ -10,9 +10,9 @@ IMPORT Fmt := IO.Fmt;
    a one and 63 zeros. Decimal needs at most 20. *)
 CONST
   (** The most characters of a decimal INTEGER. An array of CHAR needs one more, for the 0X. *)
-  IntegerMaxBytes* = 20;
+  IntegerMaxBytes* = 20; (* LIMITS.md#digits-of-a-whole-number *)
   (** The most characters of an INTEGER in any base. An array of CHAR needs one more, for the 0X. *)
-  IntegerBaseMaxBytes* = 65;
+  IntegerBaseMaxBytes* = 65; (* LIMITS.md#digits-of-a-whole-number *)
 
 (** Writes the number in decimal and a 0X. Gives the number of characters before the 0X, or -1 if `dst` is too short, and then
     `dst` is unchanged. *)
@@ -59,7 +59,7 @@ PROCEDURE IntegerBaseBytes*(VAR dst: ARRAY OF BYTE; value, base: INTEGER): INTEG
 VAR rest, size, at, used: INTEGER; negative: BOOLEAN;
 BEGIN
   used := -1;
-  IF (base >= 2) & (base <= 36) THEN
+  IF (base >= 2) & (base <= 36) THEN (* LIMITS.md#bases *)
     negative := value < 0;
     IF negative THEN rest := value; size := 2 ELSE rest := -value; size := 1 END;
     WHILE rest <= -base DO INC(size); rest := Quotient(rest, base) END;

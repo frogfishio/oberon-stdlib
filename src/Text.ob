@@ -9,7 +9,7 @@
 MODULE Text;
 IMPORT Bytes, U := Text.UTF8;
 
-CONST FieldBlock = 1024;
+CONST FieldBlock = 1024; (* LIMITS.md#blocks-for-copying *)
 
 (* Transfer the sole reference so the runtime can grow the left operand. *)
 PROCEDURE TakeField(VAR value: STRING): STRING;

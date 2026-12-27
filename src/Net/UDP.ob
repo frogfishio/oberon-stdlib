@@ -37,7 +37,7 @@ VAR code, value: INTEGER;
 BEGIN
   code := S.FromHost(H.Port(socket.handle, value));
   IF code = IO.Ok THEN
-    IF (value > 0) & (value <= 65535) THEN port := value ELSE code := IO.ProviderError END
+    IF (value > 0) & (value <= 65535) THEN port := value ELSE code := IO.ProviderError END (* LIMITS.md#ports *)
   END;
   RETURN code
 END Port;
@@ -52,7 +52,7 @@ BEGIN
   IF ~Bytes.ValidRange(LEN(src), start, count) OR (IP.Port(peer) = 0) THEN code := IO.InvalidRange
   ELSIF socket.family = 0 THEN code := IO.Closed
   ELSIF socket.family # IP.Family(addr) THEN code := WrongFamily
-  ELSIF (count > 65527) OR ((socket.family = IP.IPv4) & (count > 65507)) THEN code := TooLarge
+  ELSIF (count > 65527) OR ((socket.family = IP.IPv4) & (count > 65507)) THEN code := TooLarge (* LIMITS.md#udp-message *)
   ELSE
     IP.ToOctets(addr, data);
     code := H.SendTo(socket.handle, data, IP.Port(peer), src, start, count);

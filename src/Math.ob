@@ -6,10 +6,10 @@ MODULE Math;
 
 CONST
   (** The largest INTEGER, 2^63 - 1. *)
-  MaxInt* = 9223372036854775807;
+  MaxInt* = 9223372036854775807; (* LIMITS.md#whole-number *)
   (** The smallest INTEGER, -2^63. *)
-  MinInt* = -MaxInt - 1;
-  Limit = 9223372036854775808.0;
+  MinInt* = -MaxInt - 1; (* LIMITS.md#whole-number *)
+  Limit = 9223372036854775808.0; (* LIMITS.md#whole-number *)
 
 (** The smaller of the two. *)
 PROCEDURE Min*(a, b: INTEGER): INTEGER;
@@ -94,7 +94,7 @@ END Modulo;
 
 (** Whether it is a number that is neither infinite nor NaN. *)
 PROCEDURE IsFinite*(x: REAL): BOOLEAN;
-BEGIN RETURN ABS(x) <= 1.7976931348623157E+308 END IsFinite;
+BEGIN RETURN ABS(x) <= 1.7976931348623157E+308 END IsFinite; (* LIMITS.md#largest-real *)
 
 (** Sets `result` to `x`, or to the limit that it goes beyond. FALSE if `low` is above `high`, or if one of the three is
     infinite or NaN. *)
@@ -151,7 +151,7 @@ BEGIN
   (* Compare the fraction directly. Adding 0.5 first could round twice. *)
   ok := Trunc(x, result);
   IF ok THEN
-    IF ABS(x - FLT(result)) >= 0.5 THEN
+    IF ABS(x - FLT(result)) >= 0.5 THEN (* LIMITS.md#real-number *)
       IF x < 0.0 THEN DEC(result) ELSE INC(result) END
     END
   END;

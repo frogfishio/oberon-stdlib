@@ -7,8 +7,8 @@ IMPORT L := IO.Lines, LT := IO.Lines.Text, Bytes, M := Bytes.Managed;
 
 CONST
   (** The longest line in bytes. A longer one gives TooLong. *)
-  MaxLineBytes* = 4096;
-  ReadSize = 512;
+  MaxLineBytes* = 4096; (* LIMITS.md#longest-line *)
+  ReadSize = 512; (* LIMITS.md#blocks-for-copying *)
   (** There is nothing to read: `Init` was not called, or `Clear` was. *)
   Inactive* = 0;
   (** `NextText` was not called yet. *)

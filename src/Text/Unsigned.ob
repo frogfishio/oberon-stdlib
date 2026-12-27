@@ -13,10 +13,10 @@ IMPORT Bytes, P := Text.Parse, SYSTEM;
 (* Payload bound. The base-2 maximum is 64 ones. *)
 CONST
   (** The most digits of a number in any base. *)
-  MaxBytes* = 64;
+  MaxBytes* = 64; (* LIMITS.md#digits-of-a-whole-number *)
 
 PROCEDURE ValidBase(base: INTEGER): BOOLEAN;
-BEGIN RETURN (base >= 2) & (base <= 36)
+BEGIN RETURN (base >= 2) & (base <= 36) (* LIMITS.md#bases *)
 END ValidBase;
 
 (* The Text.Parse digit rule: ASCII 0-9, a-z and A-Z valued below base. *)

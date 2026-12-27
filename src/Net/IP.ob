@@ -9,7 +9,7 @@ CONST
   IPv6* = 6;
 TYPE
   (** An address of either family. A new one is 0.0.0.0. *)
-  Address* = RECORD v6: BOOLEAN; octets: ARRAY 16 OF BYTE END;
+  Address* = RECORD v6: BOOLEAN; octets: ARRAY 16 OF BYTE END; (* LIMITS.md#addresses *)
   (** An address with a port. A new one is 0.0.0.0:0. *)
   Endpoint* = RECORD addr: Address; port: INTEGER END;
   (** A network: an address and how many of its first bits count. A new one is 0.0.0.0/0, which has every IPv4 address in it. *)
@@ -29,7 +29,7 @@ PROCEDURE Equal*(a, b: Address): BOOLEAN;
 VAR i: INTEGER;
 BEGIN
   i := 0;
-  WHILE (i < 16) & (a.octets[i] = b.octets[i]) DO INC(i) END;
+  WHILE (i < 16) & (a.octets[i] = b.octets[i]) DO INC(i) END; (* LIMITS.md#addresses *)
   RETURN (a.v6 = b.v6) & (i = 16)
 END Equal;
 
@@ -37,7 +37,7 @@ END Equal;
 PROCEDURE MakeEndpoint*(a: Address; port: INTEGER; VAR result: Endpoint): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN
-  ok := (port >= 0) & (port <= 65535);
+  ok := (port >= 0) & (port <= 65535); (* LIMITS.md#ports *)
   IF ok THEN result.addr := a; result.port := port END;
   RETURN ok
 END MakeEndpoint;
@@ -64,7 +64,7 @@ BEGIN RETURN p.length END PrefixLength;
 PROCEDURE PrefixOf*(a: Address; length: INTEGER; VAR result: Prefix): BOOLEAN;
 VAR ok: BOOLEAN; i, n: INTEGER;
 BEGIN
-  ok := (length >= 0) & (length <= 128) & (a.v6 OR (length <= 32));
+  ok := (length >= 0) & (length <= 128) & (a.v6 OR (length <= 32)); (* LIMITS.md#addresses *)
   IF ok THEN
     result.network := a; result.length := length;
     i := length DIV 8; n := length MOD 8;
@@ -72,7 +72,7 @@ BEGIN
       result.network.octets[i] := LSL(ASR(a.octets[i], 8 - n), 8 - n);
       INC(i)
     END;
-    WHILE i < 16 DO result.network.octets[i] := 0; INC(i) END
+    WHILE i < 16 DO result.network.octets[i] := 0; INC(i) END (* LIMITS.md#addresses *)
   END;
   RETURN ok
 END PrefixOf;

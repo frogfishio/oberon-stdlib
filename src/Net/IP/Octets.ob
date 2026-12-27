@@ -3,13 +3,13 @@ MODULE Net.IP;
 (* A network-order address, padded with zeroes after the four IPv4 bytes. *)
 TYPE
   (** The bytes of an address in the order in which they are sent. IPv4 has the first four, and the rest are 0. *)
-  Octets* = ARRAY 16 OF BYTE;
+  Octets* = ARRAY 16 OF BYTE; (* LIMITS.md#addresses *)
 
 (** Sets `data` to the bytes of the address. *)
 PROCEDURE ToOctets*(a: Address; VAR data: Octets);
 VAR i: INTEGER;
 BEGIN
-  FOR i := 0 TO 15 DO data[i] := a.octets[i] END
+  FOR i := 0 TO 15 DO data[i] := a.octets[i] END (* LIMITS.md#addresses *)
 END ToOctets;
 
 (** Makes an address from its first 4 or 16 bytes. FALSE if `family` is neither IPv4 nor IPv6, and then `a` is unchanged. *)
@@ -19,7 +19,7 @@ BEGIN
   ok := (family = IPv4) OR (family = IPv6);
   IF ok THEN
     temp.v6 := family = IPv6;
-    IF temp.v6 THEN size := 16 ELSE size := 4 END;
+    IF temp.v6 THEN size := 16 ELSE size := 4 END; (* LIMITS.md#addresses *)
     FOR i := 0 TO size - 1 DO temp.octets[i] := data[i] END;
     a := temp
   END;

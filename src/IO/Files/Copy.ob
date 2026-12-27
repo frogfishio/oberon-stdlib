@@ -12,7 +12,7 @@ TYPE
 (* Probe at the limit without computing maxBytes + 1. A read or write
    failure is captured before closing either handle can change Reason. *)
 PROCEDURE Pump(VAR input, output: File; maxBytes: INTEGER; VAR r: CopyReport): INTEGER;
-VAR buf: ARRAY 4096 OF BYTE; part: Bytes.Range; room, n, sent, status: INTEGER;
+VAR buf: ARRAY 4096 OF BYTE; part: Bytes.Range; room, n, sent, status: INTEGER; (* LIMITS.md#blocks-for-copying *)
 BEGIN
   part.start := 0;
   REPEAT

@@ -8,7 +8,7 @@ PROCEDURE WriteU32BE*(VAR dst: ARRAY OF BYTE; VAR pos: INTEGER; value: INTEGER):
 VAR start: INTEGER; ok: BOOLEAN;
 BEGIN
   start := pos;
-  ok := (start >= 0) & (start <= LEN(dst) - 4) & (value >= 0) & (value <= 4294967295);
+  ok := (start >= 0) & (start <= LEN(dst) - 4) & (value >= 0) & (value <= 4294967295); (* LIMITS.md#fields *)
   IF ok THEN
     dst[start] := value DIV 16777216;
     dst[start + 1] := value DIV 65536 MOD 256;

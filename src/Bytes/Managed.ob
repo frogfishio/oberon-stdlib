@@ -10,7 +10,7 @@ CONST
   InvalidRange* = Bytes.InvalidRange;
   (** The bytes cannot be kept in one value. No array of today's machines is long enough for that. *)
   TooLarge* = 5;
-  MaxSnapshot = 9223372036854775807;
+  MaxSnapshot = 9223372036854775807; (* LIMITS.md#whole-number *)
 
 (** Copies a part of a BYTES value into an array, from `dstStart`. FALSE if either part does not fit, and then nothing is
     copied. *)
@@ -48,7 +48,7 @@ END AppendBlock;
 (* Keep large scratch off the small-snapshot path. Whole-block conversion
    reads only selected bytes. The remainder is smaller than one 4 KiB page. *)
 PROCEDURE Bulk(src: ARRAY OF BYTE; VAR part: Bytes.Range; VAR result: BYTES);
-VAR large: ARRAY 16384 OF BYTE; page: ARRAY 4096 OF BYTE;
+VAR large: ARRAY 16384 OF BYTE; page: ARRAY 4096 OF BYTE; (* LIMITS.md#blocks-for-copying *)
 BEGIN
   WHILE part.count >= LEN(large) DO AppendBlock(src, part, large, result) END;
   WHILE part.count >= LEN(page) DO AppendBlock(src, part, page, result) END
@@ -56,14 +56,14 @@ END Bulk;
 
 PROCEDURE Selected(src: ARRAY OF BYTE; part: Bytes.Range): BYTES;
 VAR result: BYTES; rest: Bytes.Range;
-    page: ARRAY 512 OF BYTE; a: ARRAY 256 OF BYTE; b: ARRAY 128 OF BYTE;
-    c: ARRAY 64 OF BYTE; d: ARRAY 32 OF BYTE; e: ARRAY 16 OF BYTE;
-    f: ARRAY 8 OF BYTE; g: ARRAY 4 OF BYTE; h: ARRAY 2 OF BYTE; i: ARRAY 1 OF BYTE;
+    page: ARRAY 512 OF BYTE; a: ARRAY 256 OF BYTE; b: ARRAY 128 OF BYTE; (* LIMITS.md#blocks-for-copying *)
+    c: ARRAY 64 OF BYTE; d: ARRAY 32 OF BYTE; e: ARRAY 16 OF BYTE; (* LIMITS.md#blocks-for-copying *)
+    f: ARRAY 8 OF BYTE; g: ARRAY 4 OF BYTE; h: ARRAY 2 OF BYTE; i: ARRAY 1 OF BYTE; (* LIMITS.md#blocks-for-copying *)
 BEGIN
   IF part.count = LEN(src) THEN result := BYTES(src)
   ELSE
     rest := part;
-    IF rest.count >= 4096 THEN Bulk(src, rest, result) END;
+    IF rest.count >= 4096 THEN Bulk(src, rest, result) END; (* LIMITS.md#blocks-for-copying *)
     WHILE rest.count >= LEN(page) DO AppendBlock(src, rest, page, result) END;
     (* At most one block per set bit of the remaining byte count. *)
     AppendBlock(src, rest, a, result);

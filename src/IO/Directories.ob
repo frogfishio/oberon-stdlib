@@ -52,7 +52,7 @@ CONST
   Link* = 3;
   (** For `kind`: something else, such as a device or a socket. *)
   Other* = 4;
-  Maximum = 9223372036854775807;
+  Maximum = 9223372036854775807; (* LIMITS.md#whole-number *)
 
 TYPE
   (** What `Inspect` finds. `kind`: Regular, Directory, Link or Other. `size`: the bytes of a file. `hasSize`: whether `size`
@@ -81,7 +81,7 @@ BEGIN
   IF ok & named THEN
     ok := first < LEN(path);
     IF ok & (path[first] = ".") THEN
-      ok := (LEN(path) - first > 2) OR ((LEN(path) - first = 2) & (path[first+1] # "."))
+      ok := (LEN(path) - first > 2) OR ((LEN(path) - first = 2) & (path[first+1] # ".")) (* LIMITS.md#beginning-of-a-path *)
     END
   END;
   RETURN ok

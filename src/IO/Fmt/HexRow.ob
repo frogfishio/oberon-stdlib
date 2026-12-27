@@ -10,7 +10,8 @@ PROCEDURE HexPrefix*(offset: INTEGER; count: INTEGER; src: ARRAY OF BYTE; VAR ds
 VAR i, at, shift, size, used: INTEGER; high, low: BYTE;
 BEGIN
   used := -1;
-  IF (offset >= 0) & (offset <= 4294967295) & (count >= 0) & (count <= LEN(src)) & (count <= 16) THEN
+  IF (offset >= 0) & (offset <= 4294967295) (* LIMITS.md#row-of-a-hex-dump *)
+      & (count >= 0) & (count <= LEN(src)) & (count <= 16) THEN (* LIMITS.md#row-of-a-hex-dump *)
     IF count = 0 THEN used := 0
     ELSE
       size := 10 + 3 * count;

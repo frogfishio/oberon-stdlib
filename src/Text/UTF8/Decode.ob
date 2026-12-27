@@ -31,12 +31,12 @@ BEGIN
     lead := src[start]; low := 128; high := 191;
     status := Ok;
     IF lead < 128 THEN n := 1; value := lead
-    ELSIF (lead >= 194) & (lead <= 223) THEN n := 2; value := lead MOD 32
+    ELSIF (lead >= 194) & (lead <= 223) THEN n := 2; value := lead MOD 32 (* LIMITS.md#utf-8 *)
     ELSIF (lead >= 224) & (lead <= 239) THEN
-      n := 3; value := lead MOD 16;
+      n := 3; value := lead MOD 16; (* LIMITS.md#utf-8 *)
       IF lead = 224 THEN low := 160 ELSIF lead = 237 THEN high := 159 END
     ELSIF (lead >= 240) & (lead <= 244) THEN
-      n := 4; value := lead MOD 8;
+      n := 4; value := lead MOD 8; (* LIMITS.md#utf-8 *)
       IF lead = 240 THEN low := 144 ELSIF lead = 244 THEN high := 143 END
     ELSE status := Malformed
     END;

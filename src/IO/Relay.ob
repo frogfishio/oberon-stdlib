@@ -18,7 +18,7 @@ IMPORT IO, T := IO.Transfer, Bytes;
 (* Caller owns both endpoints and the scratch array. While output is
    pending, [start, start + pending) in that array is the only live range.
    done counts bytes accepted by the sink, or consumed by Discard. *)
-CONST Stream = 1; Exact = 2; Skip = 3; Maximum = 9223372036854775807;
+CONST Stream = 1; Exact = 2; Skip = 3; Maximum = 9223372036854775807; (* LIMITS.md#whole-number *)
 TYPE
   (** How far a copy is. `Copy`, `CopyN` or `Discard` starts one. *)
   State* = RECORD

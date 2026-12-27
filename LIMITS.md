@@ -1,73 +1,231 @@
-# Joint 1.0 limit review
+# Limits
 
-Development baseline c744242, Linux x86-64. Development changes retain all exported budget constants and status values. See the [release checklist](STDLIB-1.0.md#10-release-evidence).
+What a caller can run into comes first, then the other numbers of our own, which nobody meets, and last what a format, a system or
+a standard fixes, in groups. The numbers under "Value" are those in the code. Where a number was chosen and not measured, its
+reason says so.
 
-## Arena · indexed tree accepted for RC4
+What you set yourself is not here: the capacity of `Arena.Open`, the limit of a `Bytes.Builder` or `Text.Builder`, `maxBytes` of
+`IO.Files.ReadAll` and `Copy`, and the limits of `IO.Directories.Walk`. These have no hidden upper end but the memory.
 
-[Open](src/Arena.ob) uses caller-sized storage. [Mark](src/Arena/Mark.ob) grows on demand. OpenBounded retains all three original checks. Every live owner counts at bounded admission, and the choice follows copied handles. Ordinary Open may still succeed after bounded admission refuses. Use a separate application budget for aggregate memory. No status, type, signature or constant was removed or renumbered.
+# What a caller can meet
 
-| Compatibility budget | Disposition | Existing consumer or assumption |
-|---|---|---|
-| MaxBytes = 1,048,576 | Keep caller capacity exact. Page records also index the payload. Reject negative sizes or an unrepresentable rounded byte extent. Check page count without overflowing on rounding. Keep InvalidCapacity for invalid requests, Full for exceeding the owner's budget and NoMemory for refused allocation. | [Capacity and last byte](tests/arena/src/Main.ob). Check upper-bound assumptions as well as named constants. |
-| MaxOpen = 128 | Index live owners by identity. Preserve NoSlots for a deliberately bounded profile and IdentityExhausted for exhausted identities. Distinguish allocation refusal. | [Owner array](tests/arena/src/Main.ob), [one-slot fixture](tests/arena/exhaustion/Main.ob) and [source edits](tests/arena/check.capt). |
-| MaxMarks = 16 | Each scope stamp also serves as the next level generation. Preserve TooDeep for an explicit nesting budget and InvalidMark for stale marks. Refusal must preserve current depth and the output marker. | [Marker array](tests/arena-mark/src/Main.ob), [two-level fixture](tests/arena-mark/exhaustion/Main.ob) and [model and edits](tests/arena-mark/check.capt). |
+## longest-line
+- Value: 4096
+- Why: `IO.Files.Lines` and `IO.Memory.Lines` keep the line in a reader of a fixed size, so that input without a line end cannot
+  fill the memory. The number itself was chosen, not measured. It is enough for a settings file, but not for a line of data such
+  as JSON, which can be much longer.
+- At the limit: `TooLong`, once, and the text stays as it was. The next `NextText` goes on with the line after it. `IO.Lines.Text`
+  and `IO.Lines` take an array of yours in place of these 4096 bytes, and `Text.Lines` cuts a text in memory without a limit.
 
-The named-limit scan covered the unified library and its tests plus sibling Oberon sources and Captain clients in this checkout. The CBOR depth status and Text.Real and Text.Unsigned representation sizes are unrelated. The [benchmark clients](../oberon-bench/README.md) use their own 4096-owner fixtures. The historical 128-owner ceiling applies only to the RC3 comparison and explicit bounded admission. External consumers still require review. Existing callers that size arrays from a constant must check their own array bounds even when a library operation succeeds.
+## width-of-a-field
+- Value: 4096
+- Why: `TextField`, `Int` and `Fixed` of `Text.Fmt` give a STRING and have no room that you set. A width that was computed
+  wrongly, or that a stranger chose, must not fill the memory with spaces. The number was chosen, not measured. It is at most
+  16384 bytes.
+- At the limit: `InvalidWidth`. The content itself may be longer and is never cut. `AppendText`, `AppendInt` and `AppendFixed`
+  take any width that fits in their builder.
 
-- [x] Test 1,048,575/1,048,576/1,048,577 bytes, 127/128/129 owners and 15/16/17 nested marks. Include a larger workload, zero capacity, page boundaries, negative and maximum integer sizes.
-- [x] Verify usage, zeroing on reuse, stale copies after release and slot reuse, rewind of nested marks and preservation of earlier blocks. Keep handle and block identity checks across every growth step.
-- [x] Inject refusal at every new allocation site. Verify atomic rollback, unaffected existing owners, no leaked records, retry and unchanged identities. Update the [refusal suite](tests/new-refusal/check.capt) with each new site.
-- [x] Measure memory per owner, open and lookup cost, mark depth and rewind cost on a reserved machine.
-- [x] The release owner accepted the measured lookup and lifecycle costs on 19 December 2026. Keep the indexed owner tree without the lookup cache.
+## places-behind-the-point
+- Value: 18
+- Why: nobody wrote down a reason. A REAL is exact to 15 to 17 digits, so 18 places are enough for numbers around 1, and an array
+  of 329 bytes holds every result. For a very small number they are too few: 1.0E-20 becomes 0 with 18 zeros behind the point.
+- At the limit: `FixedBytes` gives -1, and `Text.Fmt` gives `InvalidPrecision`. `FormatBytes` writes any REAL in full, with an
+  exponent where that is shorter.
 
-### Alien comparison review
+## arenas-with-bounds
+- Value: 128, 16, 4096, 256
+- Why: before version 1.0 every arena had these bounds: 128 open ones, 16 marks at a time, and 256 pages of 4096 bytes, which are
+  1 MiB. They came from tables of a fixed size. `Open` has none of them today. `OpenBounded` keeps them for programs that relied
+  on them. The page is still 4096 bytes: larger ones would waste more in small arenas, and crossing from one to the next was not
+  measurable.
+- At the limit: `OpenBounded` gives `InvalidCapacity` for more bytes and `NoSlots` for more arenas, and `Mark` gives `TooDeep`.
+  Take `Open`.
 
-The reserved Alien replay used the private RC4 rehearsal and RC3 with both v5r6 comparison builds, -O, a 32 MiB arena heap and heap statistics. The evidence lives under the sibling compiler checkout at target/arena-bench-alien. The SHA-256 of SHA256SUMS is 78af67c642967e0badda7d5d1023afb047d62624b23b2d2e40c71f13833f45f8. All 714 listed files verified. Only the six runs pinned to CPUs 14 and 15 entered the comparison. The kit and preflight pins matched. Independent recomputation checked 690 rows, 4,830 positive readings and all 76 shared median ratios. WSL2 obscures Windows scheduling and frequency policy. The short rewind and reset batches support directional conclusions only.
+## row-of-a-hex-dump
+- Value: 4294967295, 16
+- Why: a row has 16 bytes, as with other dump programs, and its offset has eight digits, which end there.
+- At the limit: `HexPrefix` gives -1 and writes nothing. So a dump of a file cannot go beyond 4 GiB in this form.
 
-| Repeated Used lookup | Debug compiler | Release compiler |
-|---|---:|---:|
-| RC3 newest of 128 | 38.6 ns | 46.4 ns |
-| RC4 newest of 128 | 86.2 ns | 73.5 ns |
-| RC4 oldest of 4096 | 41.2 ns | 34.5 ns |
-| RC4 newest of 4096 | 198.7 ns | 167.8 ns |
+## characters-of-a-real
+- Value: 10000000000000000, 100000000000000000
+- Why: the reader of a REAL counts characters and digits of the exponent in an INTEGER. If it stops at 10^16 characters and lets
+  the exponent stand still at 10^17, no sum of the two can overflow, and the result is still exact.
+- At the limit: `InvalidRange` for more characters. That many take months to read. A larger exponent gives `Overflow` or 0, which
+  is right for every number that short.
 
-Open and release together cost 15–41% more across shared sizes. Churn improved at 127 owners. Mark pushes generally improved. The estimated incremental lookup-process peak fell from about 2551 to 408 bytes per owner. The jump at 129 is consistent with runtime bookkeeping growth. At 128 owners the reported peak is 128 × 368 + 5136 bytes. At 129 it is 129 × 368 + 5136 + 10256 bytes. The compiler runtime grows its record vector on demand. Exact attribution would require allocation tracing. Arena itself has 32 fixed roots and embeds links in the owner.
+## longest-wait
+- Value: 2147483647
+- Why: the calls of the system that wait take milliseconds in 32 bits with a sign. It is about 24 days.
+- At the limit: `Time.WaitMillis` gives this number for any longer time, and `Process.Children.Wait` gives `Invalid` for one. Look
+  at the clock and wait again.
 
-In sequential admission, the first owner occupies a root and recent owners can require multiple dependent loads. Deletion can change these positions. The fixture repeatedly queries one handle, so the extremes do not establish average application cost. The same lookup is used in allocation and data access. No numeric threshold was agreed.
+## spans-of-time
+- Value: 9223372036854775807, 1000000, 1000000000
+- Why: `Time` counts nanoseconds in an INTEGER, a million in a millisecond and a thousand million in a second. That reaches 292
+  years, and from 1970 to the year 2262.
+- At the limit: the call gives FALSE and the result stays as it was.
 
-**RC4 decision.** The indexed tree removes the fixed owner ceiling and substantially reduces estimated per-owner memory. Those benefits justify slower newest-owner lookup and open/release cycles for this release. The [64-entry cache](../oberon-bench/ARENA-LOOKUP.md) makes performance sensitive to which owner identities collide. Nine Alien runs pinned to CPUs 14 and 15 yielded 1,800 cells and 12,600 durations. All 555 evidence checksums and 486 ratio series were verified. The SHA256SUMS digest is 42ce79c7b1194b6cf1b0cf8ea8ddf1d550444378097ff93fcd72f6addfab3a05.
+## largest-text
+- Value: 2305843009213693951
+- Why: a character takes up to four bytes of UTF-8, and this is a quarter of the largest INTEGER. So the size in bytes of any text
+  can be counted.
+- At the limit: `TooLarge` or FALSE. No computer has the memory to get there.
 
-| Release compiler, ns per lookup | RC4 | Cache |
-|---|---:|---:|
-| Newest of 4,096 | 160.3 | 39.8 |
-| Mixed across 4,096 | 202.6 | 120.5 |
-| Random across 4,096 | 308.0 | 344.4 |
-| Alternating at 65 | 40.4 | 82.9 |
+## bases
+- Value: 2, 36
+- Why: ten digits and twenty-six letters.
+- At the limit: `InvalidBase`, or -1 where a call gives a length. `Text.FromIntBase` and `FromUIntBase` have no way to refuse, so
+  another base stops the program there.
 
-These synthetic traces leave application latency open. Require a real multi-owner client, release and reuse, failed lookups, stale-handle rejection, refusal atomicity and a repeat of the original matrix for any replacement. Generation-checked tokens are reserved for 1.1 research.
+## hexadecimal-digits
+- Value: 16
+- Why: an INTEGER has 64 bits, which are sixteen digits of four bits.
+- At the limit: `Bytes.Builder.PutHex` stops the program for a count that is not from 1 to 16.
 
-For capacity C and peak nesting D, each owner retains one state, ceil(C / 4096) pages, and max(0, ceil(D / 16) − 1) extra mark chunks until Release. There is no per-block allocation. Each owner index path consumes at most 58 identity bits after root selection. Each page or mark lookup halves its one-based key at each edge. Rewind skips the retired suffix, Reset changes counters, and Release visits the allocated records. Tests cover refusal of the last page of a 257-page request and four successive mark chunk boundaries, then reuse after Reset without allocating. Native heap statistics are functional evidence only.
+# Our own, which nobody meets
 
-## Lines · bounded convenience readers and caller-sized scans
+## blocks-for-copying
+- Value: 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 4096, 16384
+- Why: bytes and characters go through an array on the stack or in the record of a reader, block by block. A BYTES value takes a
+  whole array, so the end of a part goes through arrays of 512, 256, 128 and so on down to 1 byte, each at most once. 128
+  characters of a text are at most 512 bytes. None of these sizes was measured against others. The 512 bytes of the console, of
+  reading and replacing a whole file and of the line readers, and the 4096 of `IO.Files.Copy`, mean one call of the system for
+  each block, so they matter most for large files.
+- At the limit: nothing happens. The next block begins.
 
-[File](src/IO/Files/Lines.ob) and [memory](src/IO/Memory/Lines.ob) readers each reserve 4,096 bytes of payload scratch and a 512-byte read buffer. This keeps scratch predictable per reader. The memory adapter also retains its input. Managed output has a separate cost. MaxLineBytes and TooLong still apply to these convenience readers. The caller-sized scanner has no 4096-byte ceiling.
+## table-of-handles
+- Value: 32
+- Why: open arenas, files and line readers are kept in 32 trees, by the number in the handle. It takes up to 58 more steps to find
+  one, since a number has 63 bits and the table uses 5 of them. More trees would save a step each time their number is doubled.
+- At the limit: there is none. As many can be open as the memory and the system allow.
 
-The first excess payload byte reports TooLong once with offset 4096 and leaves retained text unchanged. Continue calling NextText to drain through the terminator or EOF and reach the next line. Handle WouldBlock on files. For a larger budget use [IO.Lines.Next](docs/IO.md#iolines) or IO.Lines.Text.NextText with caller scratch. Keep the scanner and unread suffix across reads. CRLF is one terminator, including across buffers. A bare CR counts as payload.
+## marks-in-one-step
+- Value: 16
+- Why: an arena has room for its first 16 marks and gets more room 16 at a time. Most programs never need the second step.
+- At the limit: nothing happens. `Mark` gives `NoMemory` if the system has none.
 
-- [x] The [same replay](tests/files/src/Replay.ob) checks 4095, 4096 and 4097 bytes on file and memory readers. The third line reports TooLong, the fourth fits at EOF and the first snapshot survives. [Caller scratch](tests/lines/src/Bounded.ob) admits 8192 bytes, splits CRLF, preserves the unread suffix, rejects the next line once and recovers a shorter unterminated line.
+## digits-that-are-looked-at
+- Value: 6, 66, 67
+- Why: these are the characters that `Text` looks at in a number or in true and false. A number in base 2 has up to 64 digits. One
+  more is always too many, so what follows cannot change the answer. A sign and a zero in front make 67, and 66 without the sign.
+  `false` has five letters, and a sixth is already wrong.
+- At the limit: nothing a caller can meet. The status and the place of the first error are those of the whole text.
 
-## Text.Fmt · checked builder sizing and bounded direct results
+## arithmetic-for-reals
+- Value: 768, 118, 60, 32, 9
+- Why: `Text.Real` reads and writes with whole numbers of up to 118 parts of 32 bits. A number that lies in the middle between two
+  REALs has at most 768 digits, so more digits only have to say whether anything comes after them. The largest number that this
+  needs has 3,629 bits, and 118 parts hold 3,776. A quotient has fewer than 61 bits. Nine digits at a time still fit in one part.
+- At the limit: nothing a caller can meet. The result is exact for a text of any length up to the bound above.
 
-[MaxWidth](src/Text/Fmt.ob) remains 4096 Unicode scalars for TextField, Int and Fixed. These direct calls have no caller-selected byte budget, so one call can add at most 16,384 encoded bytes of padding. Wider content passes through intact. For larger requested widths, use AppendText, AppendInt or AppendFixed with an explicitly sized builder and take a snapshot for a managed result. Clients that relied on InvalidWidth above MaxWidth for append operations should test the width explicitly. There are no other uses of this constant in the sibling Oberon source scan.
+## start-of-random
+- Value: 16
+- Why: seeds that are close to each other, such as 1 and 2, differ in few bits. So many steps are thrown away after `Seed`, so
+  that the first numbers do not look alike. Nobody wrote down why it is 16. It can no longer change, because each seed must go on
+  to give the same numbers.
+- At the limit: nothing a caller can meet.
 
-All paths check negative width and alignment before numeric arguments. Layout checks padding multiplication by division, then the encoded sum by subtraction and the Text.Repeat scalar bound. TooLarge precedes NoSpace. Builder capacity is checked before creating padding. The budget covers final encoded bytes. It does not reserve the managed heap or cover intermediate strings. Implicit allocation exhaustion can trap.
+# Fixed by the numbers of the machine
 
-- [x] [Width cases](tests/fmt/cases/cases.capt) and [builder checks](tests/fmt/src/Main.ob) exercise 4095/4096/4097, negative and near-maximum widths, four-byte fill, exact and one-byte-short destinations, retained snapshots and all three append calls. [Reduced arithmetic](tests/fmt/limits/F35.ob) checks padding and sum overflow separately. Numeric precision limits remain unchanged.
+## whole-number
+- Value: 9223372036854775807, 9223372036854775806, 9223372036854775808.0, 64
+- Why: an INTEGER has 64 bits with a sign. Lines, bytes, entries and the numbers inside handles are counted in it. 2^63 is the
+  first REAL that does not fit.
+- At the limit: `NumberOverflow`, `IdentityExhausted`, `TooLarge` or FALSE, as the text of the call says. A counter that goes up
+  by one a thousand million times a second takes 292 years to get there.
 
-## Bytes.Builder · block and digits
+## digits-of-a-whole-number
+- Value: 10, 20, 64, 65
+- Why: the lowest INTEGER is a minus sign and 19 digits in base 10, and a minus sign and 64 digits in base 2. A UINT64 has 64 in
+  base 2.
+- At the limit: an array of this size always has enough room. A shorter one gives -1 if the number does not fit.
 
-| Number | Disposition | Reason |
-|---|---|---|
-| BlockSize = 512 | Keep. Not a limit on the result. | [A builder](src/Bytes/Builder.ob) gathers single bytes in a block of this size inside its own record and joins whole blocks. A larger block makes each builder record larger, and it often lives on the stack. A smaller one joins more often. The size can change without any effect on callers. |
-| 1 through 16 digits in PutHex | Keep. | An INTEGER has 64 bits, which is sixteen digits. |
-| No limit until Limit is called | Keep. | Most callers build from their own values. Whoever builds from input of unknown size sets one. The memory of the computer is the limit otherwise, and a lack of it stops the program, as with every STRING and BYTES. |
+## fields
+- Value: 2, 4, 8, 255, 32768, 32767, 65535, 2147483648, 2147483647, 4294967295
+- Why: fields of 1, 2, 4 and 8 bytes, and the smallest and largest numbers that they hold with a sign and without.
+- At the limit: a write gives FALSE for a number that does not fit, and nothing is written. A read gives `NeedMore` or FALSE for
+  too few bytes.
+
+## real-number
+- Value: 1074, 971, 309, 323, 0.5
+- Why: IEEE 754 with 64 bits. A REAL is a whole number of up to 53 bits times a power of 2 from -1074 to 971. 10^309 is too large
+  in any case, and what is below 10^-323 by a power of ten is nearer to 0. `Round` goes to the nearest whole number from a
+  fraction of 0.5 on.
+- At the limit: `Overflow` for a text whose number is too large, and 0 for one that is too small. FALSE or `NonFinite` where a
+  call needs a finite number.
+
+## largest-real
+- Value: 1.7976931348623157E+308
+- Why: this is the largest number of IEEE 754 with 64 bits.
+- At the limit: a larger result is infinity. `Math.IsFinite` gives FALSE for it, `Text.Fmt` gives `NonFinite`, and `FormatBytes`
+  gives -1.
+
+## digits-of-a-real
+- Value: 24, 329, 17, 100, 10
+- Why: 17 digits are enough to tell any two REALs apart. With a sign, a point and an exponent of up to three digits that is at
+  most 24 bytes, such as -2.2250738585072014e-308. With 18 places the largest REAL takes a sign, 309 digits, a point and the
+  places, 329 bytes.
+- At the limit: an array of this size always has enough room. A shorter one gives -1 if the number does not fit.
+
+## elementary-functions
+- Value: 709.782712893384, 745.1332191019411, 0.5, 66, 20, 8, 4, 3, 16, 49, 1043333120, 1048576, 1071001154, 1071382528,
+  1071644672, 1072010280, 1072693247, 1072693248, 1082532651, 1083179008, 1083231232, 1105199104, 1128267776, 1139802112,
+  1141899264, 2146435072
+- Why: `Math` follows fdlibm of Sun Microsystems, operation by operation. The large whole numbers are the upper 32 bits of a REAL:
+  they say from where on another formula is used, such as 1082532651 for 708.39. `Exp` is too large for a REAL above 709.78 and 0
+  below -745.13. For the sine of a large number 2/pi is kept in 66 pieces of 24 bits, and the work on it has room for 20.
+- At the limit: infinity, 0 or NaN, as IEEE 754 says. Between the formulas nothing can be seen.
+
+# Fixed by a standard or a format
+
+## varint
+- Value: 128
+- Why: each byte of such a number has seven bits, and the eighth says that more follow, as in Protocol Buffers.
+- At the limit: `Overflow` for more than 64 bits, and `NonCanonical` for one that is longer than it needs to be.
+
+## utf-8
+- Value: 2, 3, 4
+- Why: RFC 3629. A character beyond ASCII takes two, three or four bytes.
+- At the limit: `Malformed` for bytes that are not UTF-8.
+
+## letters-of-ascii
+- Value: 25, 65, 97
+- Why: `A` is 65, `a` is 97, and the last letter comes 25 after the first.
+- At the limit: every other character stays as it is, also letters such as É.
+
+## addresses
+- Value: 4, 15, 16, 32, 128
+- Why: an address of IPv4 has 4 bytes, one of IPv6 has 16 (RFC 791, RFC 4291), and the length of a network counts their bits.
+- At the limit: FALSE for a longer network.
+
+## text-of-an-address
+- Value: 3, 4, 5, 7, 8, 10, 12, 14, 16, 45, 48, 49, 53, 128, 255, 65535
+- Why: RFC 4291 and RFC 5952. IPv6 has eight groups of up to four digits in base 16, and the last two can be written as four
+  numbers up to 255. The longest text has 45 characters, 49 with the length of a network, and 53 with brackets and a port of five
+  digits. What we write has up to 39 characters, and 48 with two brackets, a colon, a port and a 0X. Ten bytes of 0 and two of 255
+  stand before an address of IPv4 inside IPv6.
+- At the limit: FALSE. No address is longer.
+
+## ports
+- Value: 65535
+- Why: a port has 16 bits (RFC 768, RFC 9293).
+- At the limit: FALSE.
+
+## udp-message
+- Value: 65527, 65507
+- Why: the length of a message has 16 bits and counts the 8 bytes of its own head (RFC 768). With IPv4 the 20 bytes of the head of
+  IP count too (RFC 791). The larger messages of RFC 2675 for special networks are not supported.
+- At the limit: `TooLarge`, and nothing is sent. The system may allow less, with the same status.
+
+# Fixed by the system
+
+## beginning-of-a-path
+- Value: 2, 4
+- Why: a drive of Windows is a letter and a colon, and a path that begins like `\\?\` or `\\.\` goes past the usual rules. The
+  names `.` and `..` have one and two characters.
+- At the limit: `Unsupported` for a path of that kind, and `InvalidPath` where a call needs a real name.
+
+## standard-streams
+- Value: 3
+- Why: a program begins with three: input, output and the output for errors.
+- At the limit: nothing a caller can meet.

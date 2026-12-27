@@ -20,7 +20,7 @@ BEGIN
     word := LSL(word, 8) + src[pos];
     INC(pos, step)
   END;
-  IF signed & (width < 8) THEN
+  IF signed & (width < 8) THEN (* LIMITS.md#fields *)
     shift := 64 - width * 8;
     word := ASR(LSL(word, shift), shift)
   END

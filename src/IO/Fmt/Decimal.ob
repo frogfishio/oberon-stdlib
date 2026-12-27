@@ -35,7 +35,7 @@ BEGIN
   IF negative THEN rest := value ELSE rest := -value END;
   size := 1;
   IF negative THEN size := 2 END;
-  WHILE rest <= -10 DO
+  WHILE rest <= -10 DO (* LIMITS.md#digits-of-a-whole-number *)
     size := size + 1;
     rest := DecimalQuotient(rest)
   END;

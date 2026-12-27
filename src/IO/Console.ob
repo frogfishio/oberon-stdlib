@@ -11,7 +11,7 @@ CONST
   Stdout* = 1;
   (** For `output`: the output for errors. *)
   Stderr* = 2;
-VAR inputStop: INTEGER; outputStop: ARRAY 3 OF INTEGER;
+VAR inputStop: INTEGER; outputStop: ARRAY 3 OF INTEGER; (* LIMITS.md#standard-streams *)
 
 (* A faulty provider may already have made an external change. Never retry
    its count. Keep terminal states separate for the three borrowed streams. *)
@@ -92,7 +92,7 @@ END WriteAllRange;
 (* Encode complete scalars into bounded scratch. Drain each live prefix
    before reusing it. A stop ends the command, including a stop before LF. *)
 PROCEDURE Emit(output: INTEGER; value: STRING; line: BOOLEAN): INTEGER;
-VAR buf: ARRAY 512 OF BYTE; part: Bytes.Range; status, i, sent, scalar, encoded: INTEGER;
+VAR buf: ARRAY 512 OF BYTE; part: Bytes.Range; status, i, sent, scalar, encoded: INTEGER; (* LIMITS.md#blocks-for-copying *)
 BEGIN
   status := IO.Ok; i := 0; part.start := 0;
   WHILE (status = IO.Ok) & (i < LEN(value)) DO
