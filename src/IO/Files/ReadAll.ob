@@ -87,7 +87,7 @@ BEGIN
 END Collect;
 
 (** Sets `value` to the whole file. A file with more than `maxBytes` bytes fails with TooLarge, so a wrong path cannot fill the
-    memory. `value` changes only on IO.Ok. Otherwise `report` tells why. *)
+    memory. `value` changes only on IO.Ok. Otherwise `report` tells why. On a named pipe it waits, as `OpenRead` does. *)
 PROCEDURE ReadAll*(path: STRING; maxBytes: INTEGER; VAR value: BYTES;
                    VAR report: Report): INTEGER;
 VAR f: File; data: BYTES; status, closed: INTEGER;

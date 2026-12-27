@@ -206,7 +206,9 @@ BEGIN
   RETURN status
 END Acquire;
 
-(** Opens a file for reading. IO.Ok or IO.Failed. *)
+(** Opens a file for reading. IO.Ok or IO.Failed. On a named pipe it waits until some program writes into it. Ask
+    `IO.Directories.Inspect` before if the path may be one: its kind is then Other, but for a link it is Link, whatever the link
+    names. *)
 PROCEDURE OpenRead*(VAR f: File; path: STRING): INTEGER;
 BEGIN RETURN Acquire(f, path, Reading) END OpenRead;
 
