@@ -52,8 +52,25 @@ call does.
 - [ ] STOPGAP, away in 1.2: `MaxLineBytes` = 4096 in IO.Files.Lines and IO.Memory.Lines. A longer line of data is refused. Add an
   opening call that takes the longest line, and keep 4096 for `Open`.
 - [ ] STOPGAP, away in 1.2: blocks of 512 bytes in `ReadAll`, `Replace`, the line readers and the console, and 4096 in `Copy`. Each
-  block is a call of the system. Measure sizes from 512 to 65536 first, then choose one with its reason. No caller sees the change.
+  block is a call of the system. A copy of 32 MiB on a Mac took about 680 ms with 512,
+  140 ms with 4096 and 62 ms with 32768 (28 December 2026, with other work running). Measure on Linux too, then choose one with its
+  reason. No caller sees the change.
 - [ ] `IO.Fmt.HexPrefix` ends at an offset of 2^32 - 1, and its -1 does not say why. Add a call that takes any offset and gives a status.
+
+## 1.2 · wish: a clock that runs on while the computer sleeps
+
+Nobody has promised this yet. It needs a new call in Host, so in the compiler.
+
+- [ ] `Time.Now` stands still while the computer sleeps. A program that asks whether 15 minutes are over gets the wrong answer
+  after a closed laptop: a login that should have ended still counts. `Wall` is no way out, since somebody can set it back.
+  Both systems leave the sleep out today: Linux with CLOCK_MONOTONIC, the Mac with CLOCK_UPTIME_RAW. The text of `Time` says so
+  since 1.1.0.
+  - A second clock counts it: CLOCK_BOOTTIME on Linux, and on the Mac CLOCK_MONOTONIC_RAW or mach_continuous_time. The name
+    CLOCK_MONOTONIC_RAW alone will not do for both: on Linux that clock leaves the sleep out too.
+  - `Now` keeps its meaning. A time limit for work of the computer itself is right as it is.
+  - An `Instant` of one clock must not be compared with one of the other. Decide whether the new clock gets a type of its own.
+  - A wait of the system for so many milliseconds is a separate question: look at what it does
+    during sleep before promising anything.
 
 ## 1.2 · wish: who can read an open file
 
