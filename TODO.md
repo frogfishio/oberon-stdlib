@@ -115,7 +115,7 @@ Nobody has promised this yet. It needs support in Host.Files, so in the compiler
   `IO.Directories.Inspect` first, but a pipe that takes the place in between still holds it up.
   - `ReadAll` opens without waiting, asks for the kind of the open file, and refuses what is not a regular file. On Linux and the Mac
     that is O_NONBLOCK and then `fstat`.
-  - To decide: whether `OpenRead` does the same. Somebody may read a pipe on purpose today.
+  - `OpenRead` goes on waiting, since somebody may read a pipe on purpose. Its text says so.
 - [ ] `IO.Directories.Inspect` says Link and nothing about the file that the link names. A second form follows links, and gives
   Missing for a link that leads nowhere. With the point above, oberon-kv no longer needs this one.
 
