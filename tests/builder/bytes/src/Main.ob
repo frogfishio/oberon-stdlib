@@ -1,0 +1,183 @@
+MODULE Main;
+IMPORT B := Bytes.Builder, Text;
+
+CONST Max = 9223372036854775807; Min = -9223372036854775807 - 1;
+
+VAR seed: INTEGER;
+
+(* The next of a fixed row of numbers, from 0 to n - 1. *)
+PROCEDURE Random(n: INTEGER): INTEGER;
+BEGIN seed := (seed * 1103515245 + 12345) MOD 2147483648
+RETURN seed DIV 1024 MOD n
+END Random;
+
+PROCEDURE One(value: INTEGER): BYTES;
+VAR a: ARRAY 1 OF BYTE;
+BEGIN a[0] := value
+RETURN BYTES(a)
+END One;
+
+(* The bytes are joined one by one, without any help of the library. *)
+PROCEDURE Noise(count: INTEGER): BYTES;
+VAR i: INTEGER; data: BYTES;
+BEGIN FOR i := 1 TO count DO data := data + One(Random(256)) END
+RETURN data
+END Noise;
+
+PROCEDURE Part(data: BYTES; start, count: INTEGER): BYTES;
+VAR i: INTEGER; part: BYTES;
+BEGIN FOR i := start TO start + count - 1 DO part := part + One(data[i]) END
+RETURN part
+END Part;
+
+(* The builder holds exactly these bytes, now and once it is finished. *)
+PROCEDURE Check(VAR b: B.Builder; want: BYTES);
+VAR i: INTEGER; copy: B.Builder; got: BYTES;
+BEGIN
+  ASSERT(B.Size(b) = LEN(want));
+  FOR i := 0 TO LEN(want) - 1 DO ASSERT(B.ByteAt(b, i) = want[i]) END;
+  copy := b; ASSERT(B.Finish(copy, got)); ASSERT(got = want); ASSERT(B.Size(b) = LEN(want))
+END Check;
+
+PROCEDURE Calls;
+VAR b: B.Builder; got: BYTES; a: ARRAY 5 OF BYTE; i: INTEGER;
+BEGIN
+  Check(b, BYTES(""::bytes));   (* a new builder is empty and ready *)
+  B.Put(b, 0); B.Put(b, 255); Check(b, One(0) + One(255)); B.Reset(b);
+  B.PutBytes(b, BYTES("ab"::bytes)); B.PutBytes(b, BYTES(""::bytes)); Check(b, BYTES("ab"::bytes));
+  B.PutPart(b, BYTES("abcdef"::bytes), 2, 3); B.PutPart(b, BYTES("xy"::bytes), 2, 0); Check(b, BYTES("abcde"::bytes)); B.Reset(b);
+  FOR i := 0 TO 4 DO a[i] := 65 + i END;
+  B.PutArray(b, a, 1, 3); B.PutArray(b, a, 5, 0); B.PutArray(b, a, 4, 1); Check(b, BYTES("BCDE"::bytes)); B.Reset(b);
+  B.PutText(b, "aé€🙂"); B.PutText(b, ""); Check(b, Text.Encode("aé€🙂")); B.Reset(b);
+  B.PutChar(b, 0X); B.PutChar(b, 7FX); B.PutChar(b, 80X); B.PutChar(b, 7FFX);
+  B.PutChar(b, 800X); B.PutChar(b, 0FFFFX); B.PutChar(b, 10000X); B.PutChar(b, 10FFFFX);
+  Check(b, Text.Encode(STR(0X) + STR(7FX) + STR(80X) + STR(7FFX) + STR(800X) + STR(0FFFFX) + STR(10000X) + STR(10FFFFX))); B.Reset(b);
+  B.PutInt(b, 0); B.Put(b, 32); B.PutInt(b, -1); B.Put(b, 32); B.PutInt(b, 10); B.Put(b, 32);
+  B.PutInt(b, -190); B.Put(b, 32); B.PutInt(b, Max); B.Put(b, 32); B.PutInt(b, Min);
+  Check(b, BYTES("0 -1 10 -190 9223372036854775807 -9223372036854775808"::bytes)); B.Reset(b);
+  B.PutHex(b, 0, 1); B.PutHex(b, 48879, 4); B.PutHex(b, 48879, 6); B.PutHex(b, 48879, 2); B.PutHex(b, -1, 16); B.PutHex(b, 9ABCDEF0H, 8);
+  ASSERT(B.Finish(b, got)); ASSERT(got = BYTES("0beef00beefefffffffffffffffff9abcdef0"::bytes))
+END Calls;
+
+PROCEDURE Uses;
+VAR b, other: B.Builder; got, kept: BYTES;
+BEGIN
+  B.PutText(b, "one"); ASSERT(B.Finish(b, kept)); ASSERT(B.Size(b) = 0);
+  B.PutText(b, "two"); ASSERT(B.Finish(b, got)); ASSERT((got = BYTES("two"::bytes)) & (kept = BYTES("one"::bytes)));
+  ASSERT(B.Finish(b, got)); ASSERT(LEN(got) = 0);   (* nothing since the last one *)
+  B.PutText(b, "same"); other := b; B.PutText(b, " a"); B.PutText(other, " bc");   (* a copy goes its own way *)
+  Check(b, BYTES("same a"::bytes)); Check(other, BYTES("same bc"::bytes));
+  B.Reset(b); Check(b, BYTES(""::bytes)); Check(other, BYTES("same bc"::bytes))
+END Uses;
+
+(* The same beyond the first block, where both hold the same value. *)
+PROCEDURE LongCopies;
+VAR b, other: B.Builder; start, one, two, kept: BYTES;
+BEGIN
+  start := Noise(1300); one := Noise(700); two := Noise(701);
+  B.PutBytes(b, start); other := b; B.PutBytes(b, one); B.PutBytes(other, two); Check(b, start + one); Check(other, start + two);
+  ASSERT(B.Finish(b, kept)); B.PutBytes(b, two); ASSERT(kept = start + one); ASSERT(LEN(start) = 1300); Check(b, two)
+END LongCopies;
+
+PROCEDURE Refused(VAR b: B.Builder);
+VAR got: BYTES;
+BEGIN
+  got := BYTES("before"::bytes); ASSERT(~B.Finish(b, got)); ASSERT(got = BYTES("before"::bytes));
+  ASSERT(B.Size(b) = 0); ASSERT(B.Finish(b, got)); ASSERT(LEN(got) = 0)
+END Refused;
+
+(* Exactly up to the limit, one more, and what comes after that. *)
+PROCEDURE Limits;
+VAR b: B.Builder; piece: BYTES; limit: INTEGER; a: ARRAY 600 OF BYTE;
+BEGIN
+  B.Limit(b, 0); B.PutText(b, ""); B.PutPart(b, One(1), 1, 0); Check(b, BYTES(""::bytes)); B.Put(b, 1); ASSERT(B.Size(b) = 0); Refused(b);
+  B.Limit(b, 5); B.PutText(b, "a€"); B.PutChar(b, "x"); Check(b, Text.Encode("a€x")); B.Put(b, 1); B.PutText(b, ""); Refused(b);
+  B.PutText(b, "a€"); B.PutText(b, "é"); ASSERT(B.Size(b) = 4); B.Put(b, 1); ASSERT(B.Size(b) = 4); Refused(b);   (* nothing after what was too much *)
+  B.PutText(b, "abcd"); B.PutChar(b, "é"); ASSERT(B.Size(b) = 4); Refused(b);
+  B.PutText(b, "abc"); B.PutInt(b, 100); ASSERT(B.Size(b) = 3); Refused(b);
+  B.PutText(b, "abc"); B.PutHex(b, 0, 3); ASSERT(B.Size(b) = 3); Refused(b);
+  B.PutText(b, "abc"); B.PutBytes(b, BYTES("def"::bytes)); ASSERT(B.Size(b) = 3); Refused(b);
+  B.PutText(b, "abc"); B.PutHex(b, 7, 2); Check(b, BYTES("abc07"::bytes)); B.Reset(b);
+  B.PutText(b, "123456"); B.Reset(b); B.PutText(b, "12345"); Check(b, BYTES("12345"::bytes));   (* Reset forgets that too, and keeps the limit *)
+  B.Limit(b, 5); Check(b, BYTES("12345"::bytes)); B.Limit(b, 6); B.Put(b, 54); Check(b, BYTES("123456"::bytes));
+  B.Limit(b, 5); Refused(b);   (* it holds more already *)
+  FOR limit := 511 TO 513 DO
+    piece := Noise(limit); B.Limit(b, limit); B.PutBytes(b, piece); Check(b, piece); B.PutArray(b, a, 0, 1); ASSERT(B.Size(b) = limit); Refused(b);
+    B.PutArray(b, a, 0, limit + 1); ASSERT(B.Size(b) = 0); Refused(b)
+  END;
+  B.Limit(b, Max); B.Put(b, 7); Check(b, One(7))
+END Limits;
+
+(* Both sides of the block of 512 bytes, with something before and after. *)
+PROCEDURE Blocks;
+VAR b: B.Builder; before, count, i: INTEGER; first, piece: BYTES; a: ARRAY 1100 OF BYTE;
+BEGIN
+  FOR i := 0 TO LEN(a) - 1 DO a[i] := i MOD 251 END;
+  FOR before := 0 TO 2 DO
+    first := Noise(before);
+    FOR count := 509 TO 514 DO
+      piece := Noise(count);
+      B.PutBytes(b, first); FOR i := 0 TO count - 1 DO B.Put(b, piece[i]) END; B.Put(b, 9); Check(b, first + piece + One(9)); B.Reset(b);
+      B.PutBytes(b, first); B.PutBytes(b, piece); B.PutBytes(b, piece); B.Put(b, 9); Check(b, first + piece + piece + One(9)); B.Reset(b);
+      B.PutBytes(b, first); B.PutPart(b, piece, 1, count - 1); B.PutPart(b, piece, 0, count - 1);
+      Check(b, first + Part(piece, 1, count - 1) + Part(piece, 0, count - 1)); B.Reset(b);
+      B.PutBytes(b, first); B.PutArray(b, a, 3, 2 * count); Check(b, first + Part(BYTES(a), 3, 2 * count)); B.Reset(b);
+      B.PutPart(b, piece, 0, count - 1); B.PutChar(b, "€"); B.PutText(b, "é🙂"); B.PutInt(b, -120);
+      Check(b, Part(piece, 0, count - 1) + Text.Encode("€é🙂-120")); B.Reset(b)
+    END
+  END
+END Blocks;
+
+(* A megabyte in every way, and a value that comes in one piece. *)
+PROCEDURE Large;
+CONST Size = 1048576;
+VAR b: B.Builder; i: INTEGER; whole, got: BYTES; block: ARRAY 4096 OF BYTE; text: STRING;
+BEGIN
+  FOR i := 0 TO LEN(block) - 1 DO block[i] := i * 7 MOD 256 END;
+  FOR i := 1 TO Size DIV LEN(block) DO B.PutArray(b, block, 0, LEN(block)) END; ASSERT(B.Finish(b, whole)); ASSERT(LEN(whole) = Size);
+  FOR i := 0 TO Size - 1 DO ASSERT(whole[i] = i MOD 4096 * 7 MOD 256) END;
+  B.PutBytes(b, whole); ASSERT(B.Finish(b, got)); ASSERT(got = whole);
+  B.Put(b, 1); B.PutBytes(b, whole); B.Put(b, 2); ASSERT(B.Finish(b, got)); ASSERT(LEN(got) = Size + 2);
+  ASSERT((got[0] = 1) & (got[1] = 0) & (got[2] = 7) & (got[Size] = whole[Size - 1]) & (got[Size + 1] = 2));
+  FOR i := 0 TO Size - 1 DO B.Put(b, whole[i]) END; ASSERT(B.Finish(b, got)); ASSERT(got = whole);
+  B.PutPart(b, whole, 1, Size - 1); ASSERT(B.Finish(b, got)); ASSERT((LEN(got) = Size - 1) & (got[0] = 7) & (got[Size - 2] = whole[Size - 1]));
+  ASSERT(Text.Repeat("0123456789é", 65536, text)); B.PutText(b, text); ASSERT(B.Finish(b, got)); ASSERT(LEN(got) = 12 * 65536);
+  FOR i := 0 TO 65535 DO ASSERT((got[12 * i] = 48) & (got[12 * i + 9] = 57) & (got[12 * i + 10] = 195) & (got[12 * i + 11] = 169)) END
+END Large;
+
+(* Many calls in any order, against plain joining. limit < 0 is none. *)
+PROCEDURE Row(limit: INTEGER);
+VAR b: B.Builder; want, piece, got, before: BYTES; i, start, count, value: INTEGER; a: ARRAY 700 OF BYTE; full: BOOLEAN; s: STRING;
+BEGIN
+  full := FALSE; IF limit >= 0 THEN B.Limit(b, limit) END;
+  FOR i := 1 TO Random(40) DO
+    CASE Random(8) OF
+      0: value := Random(256); B.Put(b, value); piece := One(value)
+    | 1: piece := Noise(Random(1500)); B.PutBytes(b, piece)
+    | 2: piece := Noise(Random(900)); start := Random(LEN(piece) + 1); count := Random(LEN(piece) - start + 1);
+         B.PutPart(b, piece, start, count); piece := Part(piece, start, count)
+    | 3: FOR value := 0 TO LEN(a) - 1 DO a[value] := Random(256) END; start := Random(LEN(a) + 1); count := Random(LEN(a) - start + 1);
+         B.PutArray(b, a, start, count); piece := Part(BYTES(a), start, count)
+    | 4: s := "aé€🙂"; FOR value := 0 TO Random(7) DO s := s + s END; B.PutText(b, s); piece := Text.Encode(s)
+    | 5: value := Random(1000000) - 500000; IF Random(4) = 0 THEN value := value * 9223372036854 END;
+         B.PutInt(b, value); piece := Text.Encode(Text.FromInt(value))
+    | 6: value := Random(55000); B.PutChar(b, CHR(value)); piece := Text.Encode(STR(CHR(value)))
+    | 7: value := Random(65536); B.PutHex(b, value, 4); s := "000" + Text.FromIntBase(value, 16);
+         ASSERT(Text.Substr(s, LEN(s) - 4, 4, s)); piece := Text.Encode(Text.LowerASCII(s))
+    END;
+    full := full OR (limit >= 0) & (LEN(want) + LEN(piece) > limit); IF ~full THEN want := want + piece END;
+    ASSERT(B.Size(b) = LEN(want)); IF LEN(want) > 0 THEN start := Random(LEN(want)); ASSERT(B.ByteAt(b, start) = want[start]) END
+  END;
+  before := Noise(3); got := before; ASSERT(B.Finish(b, got) = ~full);
+  IF full THEN ASSERT(got = before) ELSE ASSERT(got = want) END
+END Row;
+
+PROCEDURE main*(): INTEGER;
+VAR i: INTEGER;
+BEGIN
+  seed := 7; Calls; Uses; LongCopies; Limits; Blocks; Large;
+  FOR i := 1 TO 300 DO Row(-1); Row(Random(3000)) END
+RETURN 0
+END main;
+
+END Main.

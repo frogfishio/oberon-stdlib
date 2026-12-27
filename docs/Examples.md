@@ -82,6 +82,22 @@ END main;
 END Main.
 ```
 
+## Collect bytes
+
+```oberon
+MODULE Main;
+IMPORT Out := Bytes.Builder;
+PROCEDURE main*(): INTEGER;
+VAR b: Out.Builder; data: BYTES;
+BEGIN
+  Out.PutText(b, "size="); Out.PutInt(b, 42); Out.Put(b, 10);
+  ASSERT(Out.Finish(b, data));
+  ASSERT(data = BYTES("size=42\n"::bytes))
+  RETURN 0
+END main;
+END Main.
+```
+
 ## Convert the maximum unsigned integer
 
 ```oberon

@@ -176,6 +176,28 @@ Bytes.Take(VAR remaining: Range; count: INTEGER; VAR taken: Range): INTEGER
 Bytes.ValidRange(size, start, count: INTEGER): BOOLEAN
 ```
 
+## Bytes.Builder
+
+[Examples and contracts](Core.md#bytesbuilder) · [All modules](../README.md#modules)
+
+- `Builder` — `opaque record`
+
+```oberon
+Bytes.Builder.ByteAt(b: Builder; at: INTEGER): INTEGER
+Bytes.Builder.Finish(VAR b: Builder; VAR data: BYTES): BOOLEAN
+Bytes.Builder.Limit(VAR b: Builder; bytes: INTEGER)
+Bytes.Builder.Put(VAR b: Builder; value: BYTE)
+Bytes.Builder.PutArray(VAR b: Builder; data: ARRAY OF BYTE; start, count: INTEGER)
+Bytes.Builder.PutBytes(VAR b: Builder; data: BYTES)
+Bytes.Builder.PutChar(VAR b: Builder; c: CHAR)
+Bytes.Builder.PutHex(VAR b: Builder; value, count: INTEGER)
+Bytes.Builder.PutInt(VAR b: Builder; value: INTEGER)
+Bytes.Builder.PutPart(VAR b: Builder; data: BYTES; start, count: INTEGER)
+Bytes.Builder.PutText(VAR b: Builder; s: STRING)
+Bytes.Builder.Reset(VAR b: Builder)
+Bytes.Builder.Size(b: Builder): INTEGER
+```
+
 ## Bytes.Managed
 
 [Examples and contracts](Core.md#bytesmanaged) · [All modules](../README.md#modules)

@@ -30,8 +30,8 @@ heap-free    Binary Bits Bits.U64 Buf Bytes IO IO.Buffered IO.Fmt IO.Lines
 heap-free    IO.Memory IO.Relay IO.Transfer Math Net.Status Random Text.ASCII Text.Format
 heap-free    Text.Parse Text.Real Text.Strings Text.UTF8 Text.Unsigned
 dynamic      Arena
-managed      Bytes.Managed IO.Files.Lines IO.Lines.Text IO.Memory.Lines Net.IP
-managed      Path Text Text.Builder Text.Fmt
+managed      Bytes.Builder Bytes.Managed IO.Files.Lines IO.Lines.Text IO.Memory.Lines
+managed      Net.IP Path Text Text.Builder Text.Fmt
 host         IO.Console IO.Directories IO.Files Net.TCP Net.UDP Process Process.Children
 host         Time
 ```
@@ -149,6 +149,7 @@ not affect callers of the published 0.1.0 API.
 | [`Bytes`](docs/Signatures.md#bytes) | Compare, search and split whole arrays or checked ranges. Exact `Copy` and overlap-safe `Move`. |
 | [`Buf`](docs/Signatures.md#buf) | Fixed-capacity construction in caller storage. Append bytes, arrays or ranges, check remaining room, truncate and copy out the live prefix. |
 | [`Bytes.Managed`](docs/Signatures.md#bytesmanaged) | Freeze a live prefix or field into immutable BYTES. Copy a checked interval back into writable storage. |
+| [`Bytes.Builder`](docs/Signatures.md#bytesbuilder) | Collect bytes, UTF-8 text, numbers and hexadecimal digits one after the other, and hand them over as one BYTES value. An optional limit is answered once, by Finish. |
 | [`Binary`](docs/Signatures.md#binary) | Signed and unsigned 8/16/32/64-bit fields, both byte orders, native UINT64 and canonical varints. |
 | [`IO.Fmt`](docs/Signatures.md#iofmt) | ASCII output into byte arrays: `Decimal` (any INTEGER, including the minimum), `HexByte`, and hexdump rows (`HexRow`, `HexPrefix`). |
 | [`IO`](docs/Signatures.md#io) | Named transfer statuses including Busy, NoProgress and ProviderError. |
@@ -541,6 +542,21 @@ trailing empty line. A bare CR stays in the line. RemovePrefix and RemoveSuffix 
 remainder after a literal affix and preserve rest on a miss. Join(items, count, sep, result) and
 Repeat(s, count, result) refuse invalid counts and results longer than MAX(INTEGER) DIV 4 scalars.
 See [managed strings](docs/Text.md#managed-strings).
+
+## Building bytes
+
+Import `Out := Bytes.Builder` and declare `b: Out.Builder` and `data: BYTES`.
+A new builder is empty and ready.
+
+```oberon
+Out.PutText(b, "size="); Out.PutInt(b, 42); Out.Put(b, 10);
+IF Out.Finish(b, data) THEN Send(data) END
+```
+
+Finish hands the bytes over and leaves the builder empty for the next value.
+There is no limit unless you set one. After `Out.Limit(b, 4096)` whatever would
+go beyond is not taken, nor anything after it, and Finish answers FALSE. So one
+question at the end is enough. See the [call table](docs/Core.md#bytesbuilder).
 
 ## Building text with a byte limit
 

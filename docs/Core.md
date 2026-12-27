@@ -38,6 +38,25 @@ Import `M := Bytes.Managed`. Use a `BYTES` value called saved. A successful free
 
 Freeze calls return `Bytes.Managed.Ok`. Invalid coordinates give `Bytes.Managed.InvalidRange`. The size guard reserves `Bytes.Managed.TooLarge` for a snapshot beyond the implementation limit. A reported error preserves saved. After extracting a field, address the snapshot starting at zero.
 
+## Bytes.Builder
+
+Import `Out := Bytes.Builder`. A new builder `b` is empty and ready. It has no limit until you set one. Every call costs the same however much has been collected.
+
+| Call | Example and result |
+|---|---|
+| `Bytes.Builder.Put` | `Out.Put(b, 10)` adds one byte. |
+| `Bytes.Builder.PutBytes`, `Bytes.Builder.PutPart` | `Out.PutBytes(b, saved)` adds all of a BYTES value. `Out.PutPart(b, saved, 2, 3)` adds three bytes of it from place 2 on. |
+| `Bytes.Builder.PutArray` | `Out.PutArray(b, a, 0, 4)` adds the first four bytes of an array. |
+| `Bytes.Builder.PutText`, `Bytes.Builder.PutChar` | `Out.PutText(b, "é")` and `Out.PutChar(b, "é")` each add the two bytes 195 and 169, which is UTF-8. |
+| `Bytes.Builder.PutInt` | `Out.PutInt(b, -42)` adds the three bytes of `-42`. |
+| `Bytes.Builder.PutHex` | `Out.PutHex(b, 48879, 4)` adds `beef`, the lowest four digits. The count is 1 through 16. A negative value gives the digits of its 64 bits. |
+| `Bytes.Builder.Size`, `Bytes.Builder.ByteAt` | `Out.Size(b)` is the number of bytes so far. `Out.ByteAt(b, 0)` is the first of them. |
+| `Bytes.Builder.Limit` | After `Out.Limit(b, 4)` a call that would go beyond four bytes adds nothing, and neither does any call after it. The limit stays for the next value. |
+| `Bytes.Builder.Finish` | `Out.Finish(b, data)` hands the bytes over and empties the builder. FALSE, with data unchanged, if the limit was passed. |
+| `Bytes.Builder.Reset` | `Out.Reset(b)` forgets all bytes and keeps the limit. |
+
+A place or count outside the source, a place outside the builder, a negative limit and a count of digits outside 1 through 16 are mistakes of the program and stop it. A copy of a builder is a second builder with the same bytes. A finished value is independent of the builder.
+
 ## Buf
 
 Use an array `out` and an INTEGER `used` initialized to zero. This pair belongs to the caller. No extra storage is retained. Inputs must be separate from out, though two inputs may overlap one another. Each append either extends the live prefix in full or returns FALSE without touching the bytes or used. Invalid ranges, invalid used and insufficient space all fail.

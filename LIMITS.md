@@ -63,3 +63,11 @@ The first excess payload byte reports TooLong once with offset 4096 and leaves r
 All paths check negative width and alignment before numeric arguments. Layout checks padding multiplication by division, then the encoded sum by subtraction and the Text.Repeat scalar bound. TooLarge precedes NoSpace. Builder capacity is checked before creating padding. The budget covers final encoded bytes. It does not reserve the managed heap or cover intermediate strings. Implicit allocation exhaustion can trap.
 
 - [x] [Width cases](tests/fmt/cases/cases.capt) and [builder checks](tests/fmt/src/Main.ob) exercise 4095/4096/4097, negative and near-maximum widths, four-byte fill, exact and one-byte-short destinations, retained snapshots and all three append calls. [Reduced arithmetic](tests/fmt/limits/F35.ob) checks padding and sum overflow separately. Numeric precision limits remain unchanged.
+
+## Bytes.Builder · block and digits
+
+| Number | Disposition | Reason |
+|---|---|---|
+| BlockSize = 512 | Keep. Not a limit on the result. | [A builder](src/Bytes/Builder.ob) gathers single bytes in a block of this size inside its own record and joins whole blocks. A larger block makes each builder record larger, and it often lives on the stack. A smaller one joins more often. The size can change without any effect on callers. |
+| 1 through 16 digits in PutHex | Keep. | An INTEGER has 64 bits, which is sixteen digits. |
+| No limit until Limit is called | Keep. | Most callers build from their own values. Whoever builds from input of unknown size sets one. The memory of the computer is the limit otherwise, and a lack of it stops the program, as with every STRING and BYTES. |
