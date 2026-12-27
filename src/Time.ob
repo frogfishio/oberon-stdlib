@@ -1,8 +1,11 @@
 (** Spans of time, clocks, and times to be done by.
 
-    Measure with `Now`, which only goes forward. `Wall` tells the time of day, which somebody can set back. A `Clock` is a value
-    of yours, so a test can use one that it moves itself. Where a call gives FALSE its result is unchanged. For calendars take
-    the library datetime. *)
+    Measure with `Now`, which only goes forward. `Wall` tells the time of day.
+    While the computer sleeps, `Now` stands still, so that time does not count in `Since` or `Expired`. For a time that must
+    hold over sleep, compare the `UnixNanos` of two calls of `Wall`, which can be set back.
+
+    A `Clock` is a value of yours, so a test can use one that it moves itself. Where a call gives FALSE its result is unchanged.
+    For calendars take the library datetime. *)
 MODULE Time;
 IMPORT Host;
 
@@ -112,7 +115,7 @@ BEGIN
   RETURN ok
 END Deadline;
 
-(** Whether `due` has come, also exactly now. *)
+(** Whether `due` has come, also exactly now. Time asleep does not count. *)
 PROCEDURE Expired*(now, due: Instant): BOOLEAN;
 BEGIN RETURN now.ns >= due.ns END Expired;
 
@@ -144,7 +147,8 @@ BEGIN
   IF clock.simulated THEN stamp := clock.wall ELSE stamp.ns := Host.Wall() END
 END Wall;
 
-(** Sets `d` to the time since `start`, which `Now` gave with the same clock. FALSE if `start` is still to come. *)
+(** Sets `d` to the time since `start`, which `Now` gave with the same clock. FALSE if `start` is still to come.
+    Time asleep does not count. *)
 PROCEDURE Since*(clock: Clock; start: Instant; VAR d: Duration): BOOLEAN;
 VAR finish: Instant;
 BEGIN
