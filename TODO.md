@@ -55,6 +55,26 @@ call does.
   block is a call of the system. Measure sizes from 512 to 65536 first, then choose one with its reason. No caller sees the change.
 - [ ] `IO.Fmt.HexPrefix` ends at an offset of 2^32 - 1, and its -1 does not say why. Add a call that takes any offset and gives a status.
 
+## 1.2 · wish: who can read an open file
+
+Nobody has promised this yet. It needs support in Host.Files, so in the compiler.
+
+- [ ] A program that reads a secret, such as a key file or a file with passwords, should be able to refuse one that other users can
+  read. `IO.Files` tells the size of an open file, but not its mode or its owner. To ask about the name instead would say nothing
+  sure: a moment later another file can have that name.
+
+```oberon
+TYPE Access* = RECORD mode*, owner*: INTEGER END;
+PROCEDURE AccessOf*(VAR f: File; VAR access: Access): INTEGER;   (* in IO.Files *)
+PROCEDURE EffectiveUser*(VAR user: INTEGER): INTEGER;            (* in Process *)
+```
+
+  - `mode` has the lowest 12 bits, so 180H stands for 0600. `owner` is the number of the user.
+  - `AccessOf` asks about the open file and not its name, as `Size` does. IO.Ok, IO.Closed, or IO.Failed, with Unsupported as the reason
+    on Windows. `access` changes only on IO.Ok.
+  - `EffectiveUser` gives a status of Process, and Unsupported on Windows. `user` changes only on Ok.
+  - The text must say that an access list beyond the mode, as on a Mac or over NFS, stays unseen.
+
 ## Later research
 
 - [ ] Evaluate [typed, generation-checked record tokens](../oberon-bench/ARENA-LOOKUP.md) after 1.0. Preserve recoverable stale-handle results and the current trapping rules for stale pointers. Keep the indexed owner tree for RC4. No new compiler dependency or syntax is approved.
