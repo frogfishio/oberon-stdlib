@@ -206,9 +206,8 @@ BEGIN
   RETURN status
 END Acquire;
 
-(** Opens a file for reading. IO.Ok or IO.Failed. On a named pipe it waits until some program writes into it. Ask
-    `IO.Directories.Inspect` before if the path may be one: its kind is then Other, but for a link it is Link, whatever the link
-    names. *)
+(** Opens a regular file for reading. IO.Ok or IO.Failed. For a named pipe or a device the reason is Unsupported. On a Mac, a
+    program made with a compiler before 1.3.0 first waits there until somebody writes into the pipe. *)
 PROCEDURE OpenRead*(VAR f: File; path: STRING): INTEGER;
 BEGIN RETURN Acquire(f, path, Reading) END OpenRead;
 

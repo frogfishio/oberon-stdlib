@@ -107,17 +107,13 @@ Nobody has promised this yet. It needs a new call in Host.Files, so in the compi
   - The text says that only programs that ask for the lock are kept out, and what is not promised on a network file system.
   - A shared lock for readers is not needed yet.
 
-## 1.2 · wish: open for reading without waiting
+## 1.2 · wish: what a link names
 
-Nobody has promised this yet. It needs support in Host.Files, so in the compiler. It comes from oberon-kv.
+Nobody has promised this yet. It may need support in Host, so in the compiler. It comes from oberon-kv.
 
-- [ ] `OpenRead`, and so `ReadAll`, waits on a named pipe until some program writes into it. A program can ask
-  `IO.Directories.Inspect` first, but a pipe that takes the place in between still holds it up.
-  - `ReadAll` opens without waiting, asks for the kind of the open file, and refuses what is not a regular file. On Linux and the Mac
-    that is O_NONBLOCK and then `fstat`.
-  - `OpenRead` goes on waiting, since somebody may read a pipe on purpose. Its text says so.
 - [ ] `IO.Directories.Inspect` says Link and nothing about the file that the link names. A second form follows links, and gives
-  Missing for a link that leads nowhere. With the point above, oberon-kv no longer needs this one.
+  Missing for a link that leads nowhere. It is not urgent: `OpenRead` refuses a named pipe, also behind a link, without waiting,
+  except on a Mac with a compiler before 1.3.0.
 
 ## Later research
 
