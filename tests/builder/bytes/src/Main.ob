@@ -166,7 +166,7 @@ BEGIN
          ASSERT(Text.Substr(s, LEN(s) - 4, 4, s)); piece := Text.Encode(Text.LowerASCII(s))
     END;
     full := full OR (limit >= 0) & (LEN(want) + LEN(piece) > limit); IF ~full THEN want := want + piece END;
-    ASSERT(B.Size(b) = LEN(want)); IF LEN(want) > 0 THEN start := Random(LEN(want)); ASSERT(B.ByteAt(b, start) = want[start]) END
+    ASSERT(LEN(want) = B.Size(b)); IF LEN(want) > 0 THEN start := Random(LEN(want)); ASSERT(B.ByteAt(b, start) = want[start]) END
   END;
   before := Noise(3); got := before; ASSERT(B.Finish(b, got) = ~full);
   IF full THEN ASSERT(got = before) ELSE ASSERT(got = want) END

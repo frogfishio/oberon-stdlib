@@ -2,3 +2,7 @@
 target/
 
 /.bosun/
+/observer.*
+/observations/
+/bar.json
+/.observer/
