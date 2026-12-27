@@ -51,7 +51,7 @@ Import `Out := Bytes.Builder`. A new builder `b` is empty and ready. It has no l
 | `Bytes.Builder.PutInt` | `Out.PutInt(b, -42)` adds the three bytes of `-42`. |
 | `Bytes.Builder.PutHex` | `Out.PutHex(b, 48879, 4)` adds `beef`, the lowest four digits. The count is 1 through 16. A negative value gives the digits of its 64 bits. |
 | `Bytes.Builder.Size`, `Bytes.Builder.ByteAt` | `Out.Size(b)` is the number of bytes so far. `Out.ByteAt(b, 0)` is the first of them. |
-| `Bytes.Builder.Limit` | After `Out.Limit(b, 4)` a call that would go beyond four bytes adds nothing, and neither does any call after it. The limit stays for the next value. |
+| `Bytes.Builder.Limit` | After `Out.Limit(b, 4)` a call that would go beyond four bytes adds nothing, and neither does any call after it. That holds until `Finish` or `Reset`, also if you set a higher limit in between. The limit stays for the next value. |
 | `Bytes.Builder.Finish` | `Out.Finish(b, data)` hands the bytes over and empties the builder. FALSE, with data unchanged, if the limit was passed. |
 | `Bytes.Builder.Reset` | `Out.Reset(b)` forgets all bytes and keeps the limit. |
 

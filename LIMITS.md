@@ -92,7 +92,8 @@ What you set yourself is not here: the capacity of `Arena.Open`, the limit of a 
   whole array, so the end of a part goes through arrays of 512, 256, 128 and so on down to 1 byte, each at most once. 128
   characters of a text are at most 512 bytes. None of these sizes was measured against others. **The 512 and 4096 for files are
   stopgaps**, to be measured for 1.2. The 512 bytes of the console, of reading and replacing a whole file and of the line readers,
-  and the 4096 of `IO.Files.Copy`, mean one call of the system for each block, so they matter most for large files.
+  and the 4096 of `IO.Files.Copy`, mean one call of the system for each block, so they matter most for large files. A character 0X
+  ends a block in `Text.Decode` and `Text.Substr`, so with one in every few characters they are about as fast as in 1.0.0.
 - At the limit: nothing happens. The next block begins.
 
 ## table-of-handles

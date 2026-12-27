@@ -1,8 +1,9 @@
 (** Collects bytes, one after the other, and hands them over as one value.
 
     A new builder is empty and ready; it needs no call before its first Put.
-    Every Put costs the same however much has been collected. For a few finished
-    values the plain + is quicker. *)
+    Every Put costs the same however much has been collected. A `+` on BYTES
+    costs the same only while it can extend the old value in place. Where it
+    cannot, it copies all that was collected, each time. The builder never does. *)
 MODULE Bytes.Builder;
 IMPORT Bytes, Managed := Bytes.Managed, UTF8 := Text.UTF8;
 
@@ -49,7 +50,9 @@ BEGIN b.done := empty; b.used := 0; b.full := FALSE
 END Reset;
 
 (** At most so many bytes. What would go beyond is not taken, nor anything
-    after it, and Finish answers FALSE. Without this call there is no limit. *)
+    after it, and Finish answers FALSE. Without this call there is no limit.
+    If more was collected already, the builder is full at once. A builder that
+    is full stays so until Finish or Reset: a higher limit does not change that. *)
 PROCEDURE Limit*(VAR b: Builder; bytes: INTEGER);
 BEGIN ASSERT(bytes >= 0); b.most := bytes; b.limited := TRUE; b.full := b.full OR (Size(b) > bytes)
 END Limit;
