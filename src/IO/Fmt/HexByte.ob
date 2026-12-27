@@ -2,6 +2,7 @@
 (* SPDX-License-Identifier: MIT *)
 
 MODULE IO.Fmt;
+(** Sets `high` and `low` to the two hex digits as ASCII, with small letters. *)
 PROCEDURE HexByte*(value: BYTE; VAR high: BYTE; VAR low: BYTE);
 VAR h, l: INTEGER;
 BEGIN

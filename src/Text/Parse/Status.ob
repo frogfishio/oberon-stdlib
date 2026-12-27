@@ -1,5 +1,24 @@
+(** Reads numbers and truth values from text in arrays, without a heap, and says where it goes wrong.
+
+    The whole input must be the value: a space before or behind it is already wrong. `value` changes only on Ok. `errorAt` is -1
+    on Ok, and otherwise the index in `src` where it goes wrong, or that of the end where digits are missing. A call for an
+    ARRAY OF CHAR stops at the first 0X. One for bytes takes each byte, also a 0. For a STRING take `ParseInt` and its sisters
+    of Text. *)
 MODULE Text.Parse;
 
-CONST Ok* = 0; MissingDigits* = 1; InvalidDigit* = 2; Overflow* = 3;
-      InvalidRange* = 4; InvalidBase* = 5; InvalidBoolean* = 6;
+CONST
+  (** It worked. *)
+  Ok* = 0;
+  (** There is no digit, or none where one must follow. *)
+  MissingDigits* = 1;
+  (** There is something else than a digit of this base. *)
+  InvalidDigit* = 2;
+  (** The number is too large for its type. *)
+  Overflow* = 3;
+  (** The range is not inside the array. `errorAt` is -1. This is a mistake in the program. *)
+  InvalidRange* = 4;
+  (** The base is not from 2 to 36. `errorAt` is -1. This is a mistake in the program. *)
+  InvalidBase* = 5;
+  (** It is neither true nor false. *)
+  InvalidBoolean* = 6;
 END Text.Parse.

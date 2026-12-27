@@ -1,5 +1,5 @@
 MODULE Main;
-IMPORT UDP := Net.UDP, IP := Net.IP, IO;
+IMPORT UDP := Net.UDP, IP := Net.IP, IO, Time;
 
 PROCEDURE Open(VAR s: UDP.Socket; host: STRING; VAR local: IP.Endpoint);
 VAR a: IP.Address; port: INTEGER;
@@ -16,6 +16,21 @@ BEGIN
   IP.EndpointAddress(a, x); IP.EndpointAddress(b, y);
   RETURN IP.Equal(x, y) & (IP.Port(a) = IP.Port(b))
 END Same;
+
+(* A message on its way may not be there yet, so ask again for up to a second. After that the answer is still IO.WouldBlock,
+   which no caller accepts. *)
+PROCEDURE Await(VAR s: UDP.Socket; VAR dst: ARRAY OF BYTE; start, count: INTEGER;
+                VAR peer: IP.Endpoint; VAR n: INTEGER): INTEGER;
+VAR clock: Time.Clock; began: Time.Instant; waited: Time.Duration; before: IP.Endpoint; code: INTEGER;
+BEGIN
+  Time.Now(clock, began); before := peer;
+  REPEAT
+    code := UDP.ReceiveFrom(s, dst, start, count, peer, n);
+    IF code = IO.WouldBlock THEN ASSERT((n = 0) & Same(peer, before)) END;
+    ASSERT(Time.Since(clock, began, waited))
+  UNTIL (code # IO.WouldBlock) OR (Time.InMilliseconds(waited) >= 1000);
+  RETURN code
+END Await;
 
 PROCEDURE Exercise(host, other: STRING);
 VAR a, b, stale: UDP.Socket; first, second, peer, wrong: IP.Endpoint;
@@ -36,22 +51,22 @@ BEGIN
   (* Provider-only backpressure check *)
   ASSERT(UDP.ReceiveFrom(b, dst, 6, 1, peer, n) = IO.InvalidRange);
   ASSERT((n = 0) & Same(peer, second));
-  ASSERT(UDP.ReceiveFrom(b, dst, 0, 6, peer, n) = IO.Ok);
+  ASSERT(Await(b, dst, 0, 6, peer, n) = IO.Ok);
   ASSERT((n = 0) & Same(peer, first) & (dst[0] = 99));
   peer := second;
-  ASSERT(UDP.ReceiveFrom(b, dst, 1, 2, peer, n) = IO.Truncated);
+  ASSERT(Await(b, dst, 1, 2, peer, n) = IO.Truncated);
   ASSERT((n = 2) & Same(peer, first));
   ASSERT((dst[0] = 99) & (dst[1] = 255) & (dst[2] = 0) & (dst[3] = 88));
   ASSERT(UDP.ReceiveFrom(b, dst, 0, 6, peer, n) = IO.WouldBlock); ASSERT(n = 0);
   ASSERT(UDP.SendTo(b, peer, src, 1, 4) = IO.Ok);
-  ASSERT(UDP.ReceiveFrom(a, dst, 1, 4, peer, n) = IO.Ok);
+  ASSERT(Await(a, dst, 1, 4, peer, n) = IO.Ok);
   ASSERT((n = 4) & Same(peer, second));
   ASSERT((dst[1] = 255) & (dst[2] = 0) & (dst[3] = 42) & (dst[4] = 128));
   ASSERT(UDP.SendTo(a, second, src, 1, 1) = IO.Ok);
   ASSERT(UDP.SendTo(a, second, src, 0, 0) = IO.Ok);
-  ASSERT(UDP.ReceiveFrom(b, dst, 6, 0, peer, n) = IO.Truncated);
+  ASSERT(Await(b, dst, 6, 0, peer, n) = IO.Truncated);
   ASSERT((n = 0) & Same(peer, first));
-  ASSERT(UDP.ReceiveFrom(b, dst, 6, 0, peer, n) = IO.Ok); ASSERT(n = 0);
+  ASSERT(Await(b, dst, 6, 0, peer, n) = IO.Ok); ASSERT(n = 0);
   stale := a; ASSERT(UDP.Close(a) = IO.Ok); Open(a, host, first);
   ASSERT(UDP.SendTo(stale, second, src, 0, 1) = IO.Closed);
   peer := second; n := 77;

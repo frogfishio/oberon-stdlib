@@ -1,11 +1,50 @@
+(** Works with paths as text, for POSIX or for Windows, on any system.
+
+    It never looks at the disk. So `Clean` turns a/../b into b, although the system can end up elsewhere if a is a link. Each
+    call gives a status, and `result` changes only on Ok. Results use one kind of separator and have no . or needless .. in
+    them. *)
 MODULE Path;
-CONST POSIX* = 1; Windows* = 2;
-      Plain* = 0; PosixRoot* = 1; PosixDoubleRoot* = 2; DriveRelative* = 3;
-      CurrentRoot* = 4; DriveRoot* = 5; ShareRoot* = 6;
-      Ok* = 0; InvalidFlavor* = 1; InvalidPath* = 2; Unsupported* = 3;
-      AnchoredChild* = 4; NotQualified* = 5; DifferentRoot* = 6; TooLarge* = 7; NoMemory* = 8;
-      (* Signed 64-bit byte extent divided by four bytes per scalar. *)
-      MaxLength = 2305843009213693951;
+IMPORT Text;
+
+CONST
+  (** For `flavor`: paths with /, as on Linux and on a Mac. *)
+  POSIX* = 1;
+  (** For `flavor`: paths with \ and drives. It takes / as well. *)
+  Windows* = 2;
+  (** From `Kind`: it starts nowhere, such as a/b. *)
+  Plain* = 0;
+  (** From `Kind`: it starts at the root, such as /a. *)
+  PosixRoot* = 1;
+  (** From `Kind`: it starts with exactly two /, which POSIX lets a system treat in its own way. *)
+  PosixDoubleRoot* = 2;
+  (** From `Kind`: a drive without a root, such as C:a. It means the current directory of that drive. *)
+  DriveRelative* = 3;
+  (** From `Kind`: the root of the current drive, such as \a. *)
+  CurrentRoot* = 4;
+  (** From `Kind`: the root of a drive, such as C:\a. *)
+  DriveRoot* = 5;
+  (** From `Kind`: a share on a server, such as \\server\share\a. *)
+  ShareRoot* = 6;
+  (** It worked. *)
+  Ok* = 0;
+  (** `flavor` is neither POSIX nor Windows. *)
+  InvalidFlavor* = 1;
+  (** The path has a 0X in it, or on Windows a colon in the wrong place or half a share. *)
+  InvalidPath* = 2;
+  (** A path of Windows that begins with \\?\ or \\.\ which this module leaves alone. *)
+  Unsupported* = 3;
+  (** From `Join`: the second path starts at a root or names a drive. *)
+  AnchoredChild* = 4;
+  (** From `Relative`: a path depends on the current directory or drive. *)
+  NotQualified* = 5;
+  (** From `Relative`: the paths are on different drives or shares, so there is no way from one to the other. *)
+  DifferentRoot* = 6;
+  (** The result would be too long for any memory. *)
+  TooLarge* = 7;
+  (** The system gave no memory. *)
+  NoMemory* = 8;
+  (* Signed 64-bit byte extent divided by four bytes per scalar. *)
+  MaxLength = 2305843009213693951; (* LIMITS.md#largest-text *)
 
 TYPE Root = RECORD kind, start: INTEGER; anchor: STRING END;
 
@@ -24,10 +63,11 @@ PROCEDURE Take(VAR s: STRING): STRING;
 VAR old: STRING;
 BEGIN old := s; s := ""; RETURN old END Take;
 
+(* The scanners guarantee first <= end <= LEN(s). *)
 PROCEDURE Part(s: STRING; first, end: INTEGER): STRING;
-VAR i: INTEGER; text: STRING;
+VAR text: STRING; ok: BOOLEAN;
 BEGIN
-  FOR i := first TO end - 1 DO text := Take(text) + STR(s[i]) END;
+  ok := Text.Substr(s, first, end - first, text); ASSERT(ok);
   RETURN text
 END Part;
 
@@ -70,14 +110,14 @@ PROCEDURE WindowsRoot(s: STRING; VAR r: Root): INTEGER;
 VAR i, status: INTEGER;
 BEGIN
   status := Ok; i := 0;
-  IF (LEN(s) >= 2) & Letter(s[0]) & (ORD(s[1]) = 58) THEN
+  IF (LEN(s) >= 2) & Letter(s[0]) & (ORD(s[1]) = 58) THEN (* LIMITS.md#beginning-of-a-path *)
     r.kind := DriveRelative; r.anchor := STR(s[0]) + ":"; r.start := 2; i := 2;
-    IF (LEN(s) > 2) & Separator(Windows, s[2]) THEN
+    IF (LEN(s) > 2) & Separator(Windows, s[2]) THEN (* LIMITS.md#beginning-of-a-path *)
       r.kind := DriveRoot; r.anchor := r.anchor + "\\"; r.start := 3
     END
   ELSIF (LEN(s) > 0) & Separator(Windows, s[0]) THEN
     IF (LEN(s) > 1) & Separator(Windows, s[1]) THEN
-      IF (LEN(s) >= 4) & ((ORD(s[2]) = 63) OR (ORD(s[2]) = 46)) & Separator(Windows, s[3]) THEN
+      IF (LEN(s) >= 4) & ((ORD(s[2]) = 63) OR (ORD(s[2]) = 46)) & Separator(Windows, s[3]) THEN (* LIMITS.md#beginning-of-a-path *)
         status := Unsupported
       ELSE status := Share(s, r)
       END
@@ -113,6 +153,8 @@ BEGIN
   RETURN status
 END Parse;
 
+(** Sets `kind` to how the path starts: one of the names from Plain to ShareRoot. Ok, InvalidFlavor, InvalidPath or Unsupported.
+    `kind` changes only on Ok. *)
 PROCEDURE Kind*(flavor: INTEGER; path: STRING; VAR kind: INTEGER): INTEGER;
 VAR r: Root; status: INTEGER;
 BEGIN

@@ -11,13 +11,15 @@ BEGIN
   RETURN code
 END TokenByte;
 
+(** Reads a number written in base 2 to 36, with an optional sign. The letters of both cases are digits, and there is no prefix
+    such as 0x. The status and `errorAt` are as with `ParseInt`, and InvalidBase for another base. *)
 PROCEDURE ParseIntBase*(s: STRING; base: INTEGER; VAR value, errorAt: INTEGER): INTEGER;
 (* Optional sign, then digits of base. Positions count scalars in s. Only the
    last zero of a leading run is copied, so the token holds at most a sign, that
    zero and 65 significant digits. Any 65th significant digit overflows, so a
    longer suffix cannot affect the first error. The kept zero stops a later
    sign from being read as the first one. No STRING is built. *)
-VAR token: ARRAY 67 OF BYTE; part: Bytes.Range; i, skipped, status: INTEGER;
+VAR token: ARRAY 67 OF BYTE; part: Bytes.Range; i, skipped, status: INTEGER; (* LIMITS.md#digits-that-are-looked-at *)
 BEGIN
   i := 0; part.start := 0; part.count := 0;
   IF (LEN(s) > 0) & ((s[0] = 2BX) OR (s[0] = 2DX)) THEN
@@ -33,21 +35,26 @@ BEGIN
   RETURN status
 END ParseIntBase;
 
+(** Reads a whole decimal number, with an optional sign. The whole text must be the number: a space is already wrong. The status
+    is one of Text.Parse: Ok, MissingDigits, InvalidDigit, or Overflow if it does not fit in an INTEGER. `errorAt` is the place
+    in `s` where it goes wrong, or -1. `value` changes only on Ok. *)
 PROCEDURE ParseInt*(s: STRING; VAR value, errorAt: INTEGER): INTEGER;
 BEGIN RETURN ParseIntBase(s, 10, value, errorAt)
 END ParseInt;
 
+(** The number in base 2 to 36, with small letters and without a prefix. **Another base stops the program.** *)
 PROCEDURE FromIntBase*(value, base: INTEGER): STRING;
 (* Canonical lowercase spelling. A base outside 2 .. 36 traps: a STRING has
    no refusal value. Validate dynamic bases with Text.Format.IntegerBase. *)
 VAR digits: ARRAY F.IntegerBaseMaxBytes + 1 OF CHAR; count: INTEGER;
 BEGIN
-  ASSERT((base >= 2) & (base <= 36));
+  ASSERT((base >= 2) & (base <= 36)); (* LIMITS.md#bases *)
   count := F.IntegerBase(digits, value, base);
   ASSERT(count >= 0);
   RETURN STR(digits)
 END FromIntBase;
 
+(** The number in decimal, such as -42. *)
 PROCEDURE FromInt*(value: INTEGER): STRING;
 VAR digits: ARRAY F.IntegerMaxBytes + 1 OF CHAR; count: INTEGER;
 BEGIN
@@ -56,9 +63,11 @@ BEGIN
   RETURN STR(digits)
 END FromInt;
 
+(** Reads true or false, in small letters and nothing else. The status is Ok or InvalidBoolean of Text.Parse. `errorAt` is the
+    place where it goes wrong, or -1. `value` changes only on Ok. *)
 PROCEDURE ParseBool*(s: STRING; VAR value: BOOLEAN; VAR errorAt: INTEGER): INTEGER;
 (* Five letters plus the first possible extra scalar. *)
-VAR token: ARRAY 6 OF BYTE; part: Bytes.Range;
+VAR token: ARRAY 6 OF BYTE; part: Bytes.Range; (* LIMITS.md#digits-that-are-looked-at *)
 BEGIN
   part.start := 0; part.count := 0;
   WHILE (part.count < LEN(s)) & (part.count < LEN(token)) DO
@@ -67,6 +76,7 @@ BEGIN
   RETURN P.BooleanField(token, part, value, errorAt)
 END ParseBool;
 
+(** "true" or "false". *)
 PROCEDURE FromBool*(value: BOOLEAN): STRING;
 VAR result: STRING;
 BEGIN

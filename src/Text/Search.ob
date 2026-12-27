@@ -21,11 +21,13 @@ BEGIN
   RETURN i = LEN(needle)
 END MatchAt;
 
+(** Whether it begins with `prefix`. An empty prefix always fits. To cut it off as well take `RemovePrefix`. *)
 PROCEDURE StartsWith*(s, prefix: STRING): BOOLEAN;
 BEGIN
   RETURN (LEN(prefix) <= LEN(s)) & MatchAt(s, prefix, 0)
 END StartsWith;
 
+(** Whether it ends with `suffix`. An empty suffix always fits. To cut it off as well take `RemoveSuffix`. *)
 PROCEDURE EndsWith*(s, suffix: STRING): BOOLEAN;
 BEGIN
   RETURN (LEN(suffix) <= LEN(s)) & MatchAt(s, suffix, LEN(s) - LEN(suffix))
@@ -105,6 +107,8 @@ BEGIN
   RETURN found
 END TwoWay;
 
+(** The first place of `needle` at `start` or after it, counted from the start of `s`. -1 if there is none, or if `start` is not
+    a place in `s`. An empty needle is found at `start`. *)
 PROCEDURE FindFrom*(s, needle: STRING; start: INTEGER): INTEGER;
 VAR m, found: INTEGER;
 BEGIN
@@ -119,11 +123,14 @@ BEGIN
   RETURN found
 END FindFrom;
 
+(** The first place of `needle`, or -1. An empty needle is found at 0. The time grows with the two lengths added, never
+    multiplied. *)
 PROCEDURE Find*(s, needle: STRING): INTEGER;
 BEGIN
   RETURN FindFrom(s, needle, 0)
 END Find;
 
+(** Whether `needle` is somewhere in `s`. *)
 PROCEDURE Contains*(s, needle: STRING): BOOLEAN;
 BEGIN
   RETURN Find(s, needle) >= 0
@@ -131,6 +138,7 @@ END Contains;
 
 (* The first match of the reversed needle in the reversed source ends at the
    last match in s. Reversed view position j maps to LEN(s) - m - j. *)
+(** The last place of `needle`, or -1. An empty needle is found at the end. *)
 PROCEDURE LastIndex*(s, needle: STRING): INTEGER;
 VAR m, found: INTEGER;
 BEGIN
@@ -145,6 +153,7 @@ BEGIN
 END LastIndex;
 
 (* Successive FindFrom calls scan disjoint regions, so the total stays linear. *)
+(** How often `needle` is in `s`, without overlaps: "aa" is twice in "aaaa". 0 for an empty needle. *)
 PROCEDURE Count*(s, needle: STRING): INTEGER;
 VAR matches, i: INTEGER;
 BEGIN
@@ -159,6 +168,8 @@ BEGIN
   RETURN matches
 END Count;
 
+(** Splits at the first `separator`: `left` is what stands before it and `right` what stands after it. FALSE if it is not there
+    or is empty, and then both are unchanged. *)
 PROCEDURE Cut*(s, separator: STRING; VAR left, right: STRING): BOOLEAN;
 VAR i, after: INTEGER;
 BEGIN

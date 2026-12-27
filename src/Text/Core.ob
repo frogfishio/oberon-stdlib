@@ -2,11 +2,13 @@ MODULE Text;
 IMPORT A := Text.ASCII, U := Text.UTF8, Bytes;
 CONST KeepCase = 0; LowerCase = 1; UpperCase = 2;
 
+(** How many characters it has, the same as LEN(s). `UTF8Length` counts bytes. *)
 PROCEDURE Length*(s: STRING): INTEGER;
 BEGIN
   RETURN LEN(s)
 END Length;
 
+(** How many bytes it takes in UTF-8, without making them. *)
 PROCEDURE UTF8Length*(s: STRING): INTEGER;
 VAR i, total: INTEGER;
 BEGIN
@@ -15,11 +17,13 @@ BEGIN
   RETURN total
 END UTF8Length;
 
+(** Whether it has no characters. `IsBlank` also takes white space for nothing. *)
 PROCEDURE IsEmpty*(s: STRING): BOOLEAN;
 BEGIN
   RETURN LEN(s) = 0
 END IsEmpty;
 
+(** Sets `ch` to one character. FALSE if `index` is not from 0 to Length - 1, and then `ch` is unchanged. *)
 PROCEDURE CharAt*(s: STRING; index: INTEGER; VAR ch: CHAR): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN
@@ -28,11 +32,14 @@ BEGIN
   RETURN ok
 END CharAt;
 
+(** Whether both are the same, character by character, as a = b. *)
 PROCEDURE Equal*(a, b: STRING): BOOLEAN;
 BEGIN
   RETURN a = b
 END Equal;
 
+(** -1, 0 or 1 as `a` comes before `b`, is equal to it or comes after it, by the numbers of the characters in Unicode. So Z
+    comes before a, and it is not the order of a dictionary. *)
 PROCEDURE Compare*(a, b: STRING): INTEGER;
 VAR order: INTEGER;
 BEGIN
@@ -51,6 +58,8 @@ BEGIN
   RETURN CHR(code)
 END MapChar;
 
+(** Whether both are the same if A to Z count as a to z. All other letters must be the same: this is for names in protocols, not
+    for words of a language. *)
 PROCEDURE EqualFoldASCII*(a, b: STRING): BOOLEAN;
 VAR i: INTEGER; same: BOOLEAN;
 BEGIN
@@ -62,20 +71,35 @@ BEGIN
   RETURN same
 END EqualFoldASCII;
 
-(* Validated scalar interval. Join balanced halves without a terminator. *)
+(* STR(array) ends at NUL. Leave a block that holds one to Extract. *)
+PROCEDURE ExtractBlock(s: STRING; start, count, mode: INTEGER; VAR text: STRING): BOOLEAN;
+VAR block: ARRAY CodecBlock + 1 OF CHAR; i: INTEGER;
+BEGIN
+  i := 0;
+  WHILE (i < count) & (ORD(s[start + i]) # 0) DO
+    block[i] := MapChar(s[start + i], mode); INC(i)
+  END;
+  IF i = count THEN block[count] := 0X; text := STR(block) END;
+  RETURN i = count
+END ExtractBlock;
+
+(* Validated scalar interval. Join halves cut as in Decode, down to blocks. *)
 PROCEDURE Extract(s: STRING; start, count, mode: INTEGER): STRING;
 VAR half: INTEGER; result: STRING;
 BEGIN
   IF count = 0 THEN result := ""
   ELSIF (mode = KeepCase) & (count = LEN(s)) THEN result := s
   ELSIF count = 1 THEN result := STR(MapChar(s[start], mode))
-  ELSE
-    half := count DIV 2;
+  ELSIF (count > CodecBlock) OR ~ExtractBlock(s, start, count, mode, result) THEN
+    half := LeftPart(count);
     result := Extract(s, start, half, mode) + Extract(s, start + half, count - half, mode)
   END;
   RETURN result
 END Extract;
 
+(** Sets `part` to `count` characters from `start`. FALSE if they are not all in `s`, and then `part` is unchanged. It copies
+    them. A loop that takes a piece off the front and keeps the rest copies the rest each time, which is quadratic: keep a place
+    in `s` instead, or use `Fields`. *)
 PROCEDURE Substr*(s: STRING; start, count: INTEGER; VAR part: STRING): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN
@@ -84,16 +108,19 @@ BEGIN
   RETURN ok
 END Substr;
 
+(** The text with A to Z as a to z. Other letters stay as they are. *)
 PROCEDURE LowerASCII*(s: STRING): STRING;
 BEGIN
   RETURN Extract(s, 0, LEN(s), LowerCase)
 END LowerASCII;
 
+(** The text with a to z as A to Z. Other letters stay as they are. *)
 PROCEDURE UpperASCII*(s: STRING): STRING;
 BEGIN
   RETURN Extract(s, 0, LEN(s), UpperCase)
 END UpperASCII;
 
+(** Both, one after the other, as left + right. *)
 PROCEDURE Concat*(left, right: STRING): STRING;
 BEGIN
   RETURN left + right
@@ -115,11 +142,13 @@ BEGIN
   RETURN end
 END ContentEnd;
 
+(** Whether it is empty or has only spaces, tabs and line ends of ASCII. *)
 PROCEDURE IsBlank*(s: STRING): BOOLEAN;
 BEGIN
   RETURN FirstContent(s) = LEN(s)
 END IsBlank;
 
+(** The text without the spaces, tabs and line ends of ASCII at its start. *)
 PROCEDURE TrimLeft*(s: STRING): STRING;
 VAR first: INTEGER;
 BEGIN
@@ -127,11 +156,13 @@ BEGIN
   RETURN Extract(s, first, LEN(s) - first, KeepCase)
 END TrimLeft;
 
+(** The text without the spaces, tabs and line ends of ASCII at its end. *)
 PROCEDURE TrimRight*(s: STRING): STRING;
 BEGIN
   RETURN Extract(s, 0, ContentEnd(s, 0), KeepCase)
 END TrimRight;
 
+(** The text without the spaces, tabs and line ends of ASCII at both ends. *)
 PROCEDURE Trim*(s: STRING): STRING;
 VAR first: INTEGER;
 BEGIN

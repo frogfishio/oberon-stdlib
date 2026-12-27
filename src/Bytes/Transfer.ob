@@ -1,6 +1,7 @@
 MODULE Bytes;
 
-(* The source and destination must have distinct backing storage. *)
+(** Copies `count` bytes from `start` in `src` to `dstStart` in `dst`. FALSE if either part is not inside its array, and then
+    nothing is copied. `src` and `dst` must be different arrays. Inside one array take `Move`. *)
 PROCEDURE Copy*(src: ARRAY OF BYTE; start, count: INTEGER;
                 VAR dst: ARRAY OF BYTE; dstStart: INTEGER): BOOLEAN;
 VAR ok: BOOLEAN; i: INTEGER;
@@ -12,7 +13,8 @@ BEGIN
   RETURN ok
 END Copy;
 
-(* Read from the original interval even when the destination overlaps it. *)
+(** Moves `count` bytes inside one array. The two places may overlap. FALSE if either is not inside the array, and then nothing
+    is moved. *)
 PROCEDURE Move*(VAR data: ARRAY OF BYTE; start, count, dstStart: INTEGER): BOOLEAN;
 VAR ok: BOOLEAN; i: INTEGER;
 BEGIN

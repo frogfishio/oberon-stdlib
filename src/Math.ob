@@ -1,34 +1,45 @@
+(** Arithmetic that tells you when a result does not fit, rounding, and the usual functions of a REAL, without a heap.
+
+    The operators of the language wrap or stop where an INTEGER is too small. The calls here with a `result` answer FALSE
+    instead, and then `result` is unchanged. *)
 MODULE Math;
 
 CONST
-  MaxInt* = 9223372036854775807;
-  MinInt* = -MaxInt - 1;
-  Limit = 9223372036854775808.0;
+  (** The largest INTEGER, 2^63 - 1. *)
+  MaxInt* = 9223372036854775807; (* LIMITS.md#whole-number *)
+  (** The smallest INTEGER, -2^63. *)
+  MinInt* = -MaxInt - 1; (* LIMITS.md#whole-number *)
+  Limit = 9223372036854775808.0; (* LIMITS.md#whole-number *)
 
+(** The smaller of the two. *)
 PROCEDURE Min*(a, b: INTEGER): INTEGER;
 BEGIN
   IF b < a THEN a := b END;
   RETURN a
 END Min;
 
+(** The larger of the two. *)
 PROCEDURE Max*(a, b: INTEGER): INTEGER;
 BEGIN
   IF b > a THEN a := b END;
   RETURN a
 END Max;
 
+(** Sets `result` to `x`, or to the limit that it goes beyond. FALSE if `low` is above `high`. *)
 PROCEDURE Clamp*(x, low, high: INTEGER; VAR result: INTEGER): BOOLEAN;
 BEGIN
   IF low <= high THEN result := Max(low, Min(x, high)) END;
   RETURN low <= high
 END Clamp;
 
+(** |x|. FALSE for MinInt, which has no positive counterpart. *)
 PROCEDURE Abs*(x: INTEGER; VAR result: INTEGER): BOOLEAN;
 BEGIN
   IF x # MinInt THEN result := ABS(x) END;
   RETURN x # MinInt
 END Abs;
 
+(** a + b. FALSE if it does not fit in an INTEGER. *)
 PROCEDURE Add*(a, b: INTEGER; VAR result: INTEGER): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN
@@ -37,6 +48,7 @@ BEGIN
   RETURN ok
 END Add;
 
+(** a - b. FALSE if it does not fit in an INTEGER. *)
 PROCEDURE Subtract*(a, b: INTEGER; VAR result: INTEGER): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN
@@ -50,6 +62,7 @@ END Subtract;
 PROCEDURE FitsNegative(n, p: INTEGER): BOOLEAN;
 BEGIN RETURN n >= (MinInt DIV p) + ORD((MinInt MOD p) # 0) END FitsNegative;
 
+(** a * b. FALSE if it does not fit in an INTEGER. *)
 PROCEDURE Multiply*(a, b: INTEGER; VAR result: INTEGER): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN
@@ -63,6 +76,7 @@ BEGIN
   RETURN ok
 END Multiply;
 
+(** a DIV b. FALSE if b is 0, and for MinInt DIV -1, which does not fit. *)
 PROCEDURE Divide*(a, b: INTEGER; VAR result: INTEGER): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN
@@ -71,15 +85,19 @@ BEGIN
   RETURN ok
 END Divide;
 
+(** a MOD b. FALSE if b is 0. *)
 PROCEDURE Modulo*(a, b: INTEGER; VAR result: INTEGER): BOOLEAN;
 BEGIN
   IF b # 0 THEN result := a MOD b END;
   RETURN b # 0
 END Modulo;
 
+(** Whether it is a number that is neither infinite nor NaN. *)
 PROCEDURE IsFinite*(x: REAL): BOOLEAN;
-BEGIN RETURN ABS(x) <= 1.7976931348623157E+308 END IsFinite;
+BEGIN RETURN ABS(x) <= 1.7976931348623157E+308 END IsFinite; (* LIMITS.md#largest-real *)
 
+(** Sets `result` to `x`, or to the limit that it goes beyond. FALSE if `low` is above `high`, or if one of the three is
+    infinite or NaN. *)
 PROCEDURE ClampReal*(x, low, high: REAL; VAR result: REAL): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN
@@ -97,6 +115,7 @@ END ClampReal;
 PROCEDURE InRange(x: REAL): BOOLEAN;
 BEGIN RETURN (x >= (-Limit)) & (x < Limit) END InRange;
 
+(** Rounds down: -1.5 gives -2. FALSE if the result does not fit in an INTEGER, also for NaN. *)
 PROCEDURE Floor*(x: REAL; VAR result: INTEGER): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN
@@ -105,6 +124,7 @@ BEGIN
   RETURN ok
 END Floor;
 
+(** Rounds up: -1.5 gives -1. FALSE if the result does not fit in an INTEGER, also for NaN. *)
 PROCEDURE Ceil*(x: REAL; VAR result: INTEGER): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN
@@ -115,6 +135,7 @@ BEGIN
   RETURN ok
 END Ceil;
 
+(** Rounds toward 0: -1.5 gives -1. FALSE if the result does not fit in an INTEGER, also for NaN. *)
 PROCEDURE Trunc*(x: REAL; VAR result: INTEGER): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN
@@ -122,13 +143,15 @@ BEGIN
   RETURN ok
 END Trunc;
 
+(** Rounds to the nearest INTEGER, and halves away from 0: 2.5 gives 3 and -1.5 gives -2. FALSE if the result does not fit in an
+    INTEGER, also for NaN. *)
 PROCEDURE Round*(x: REAL; VAR result: INTEGER): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN
   (* Compare the fraction directly. Adding 0.5 first could round twice. *)
   ok := Trunc(x, result);
   IF ok THEN
-    IF ABS(x - FLT(result)) >= 0.5 THEN
+    IF ABS(x - FLT(result)) >= 0.5 THEN (* LIMITS.md#real-number *)
       IF x < 0.0 THEN DEC(result) ELSE INC(result) END
     END
   END;

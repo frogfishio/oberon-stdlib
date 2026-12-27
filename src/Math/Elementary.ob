@@ -24,7 +24,7 @@ CONST
   Two52 = 4503599627370496.0;
   Two54 = 18014398509481984.0;
   Twom24 = 5.9604644775390625E-08;
-  MaxFinite = 1.7976931348623157E+308;
+  MaxFinite = 1.7976931348623157E+308; (* LIMITS.md#largest-real *)
   Word32 = 4294967296;
   Implicit = 4503599627370496; (* 2^52 *)
   Huge = 1.0E+300;
@@ -39,8 +39,8 @@ CONST
   P3 = 6.61375632143793436117E-05; (* 3F11566A AF25DE2C *)
   P4 = -1.65339022054652515390E-06; (* BEBBBD41 C5D26BF1 *)
   P5 = 4.13813679705723846039E-08; (* 3E663769 72BEA4D0 *)
-  ExpOver = 7.09782712893383973096E+02; (* 40862E42 FEFA39EF *)
-  ExpUnder = -7.45133219101941108420E+02; (* C0874910 D52D3051 *)
+  ExpOver = 7.09782712893383973096E+02; (* 40862E42 FEFA39EF *) (* LIMITS.md#elementary-functions *)
+  ExpUnder = -7.45133219101941108420E+02; (* C0874910 D52D3051 *) (* LIMITS.md#elementary-functions *)
   Two1023 = 8.98846567431158E+307; (* 7FE00000 00000000 *)
 
   Lg1 = 6.666666666666735130E-01; (* 3FE55555 55555593 *)
@@ -132,8 +132,8 @@ CONST
   IvLn2L = 1.92596299112661746887E-08; (* 3E54AE0B F85DDF44 *)
 
 VAR
-  ipio2: ARRAY 66 OF INTEGER; (* 24-bit chunks of 2/pi *)
-  pio2: ARRAY 8 OF REAL; (* pi/2 in 24-bit pieces *)
+  ipio2: ARRAY 66 OF INTEGER; (* 24-bit chunks of 2/pi *) (* LIMITS.md#elementary-functions *)
+  pio2: ARRAY 8 OF REAL; (* pi/2 in 24-bit pieces *) (* LIMITS.md#elementary-functions *)
 
 (* ---- Exact access to the binary64 encoding ---- *)
 
@@ -210,6 +210,7 @@ BEGIN RETURN ORD(BITS(a) * BITS(b)) END And;
    floor(sqrt(m * 2^54)) * 2^(e/2 - 27) before rounding. The root has
    54 bits. A remainder of zero with an odd root is impossible because
    the radicand is divisible by 2^54, so no tie can occur. *)
+(** The square root, correctly rounded. NaN for a negative number. *)
 PROCEDURE Sqrt*(x: REAL): REAL;
 VAR y: REAL; n, m, e, q, r, t, i, pair: INTEGER;
 BEGIN
@@ -232,25 +233,26 @@ END Sqrt;
 
 (* ---- Exponential and logarithm ---- *)
 
+(** e to the power of x. Infinity where that is too large, and 0 where it is too small. *)
 PROCEDURE Exp*(x: REAL): REAL;
 VAR hi, lo, c, xx, y: REAL; k, hx, sign: INTEGER; done: BOOLEAN;
 BEGIN
   hx := High(x); sign := ORD(hx < 0); hx := hx MOD 80000000H;
   done := FALSE; k := 0; hi := 0.0; lo := 0.0; y := 0.0;
-  IF hx >= 4086232BH THEN (* |x| >= 708.39 or NaN *)
+  IF hx >= 4086232BH THEN (* |x| >= 708.39 or NaN *) (* LIMITS.md#elementary-functions *)
     IF x # x THEN y := x; done := TRUE
     ELSIF x > ExpOver THEN y := x * Two1023; done := TRUE
     ELSIF x < ExpUnder THEN y := 0.0; done := TRUE
     END
   END;
   IF ~done THEN
-    IF hx > 3FD62E42H THEN (* |x| > 0.5 ln2 *)
+    IF hx > 3FD62E42H THEN (* |x| > 0.5 ln2 *) (* LIMITS.md#elementary-functions *)
       IF hx >= 3FF0A2B2H THEN (* |x| >= 1.5 ln2 *)
         IF sign = 0 THEN k := Truncate(InvLn2 * x + 0.5) ELSE k := Truncate(InvLn2 * x - 0.5) END
       ELSE k := 1 - sign - sign
       END;
       hi := x - FLT(k) * Ln2Hi; lo := FLT(k) * Ln2Lo; x := hi - lo
-    ELSIF hx > 3E300000H THEN (* |x| > 2^-28 *)
+    ELSIF hx > 3E300000H THEN (* |x| > 2^-28 *) (* LIMITS.md#elementary-functions *)
       hi := x; lo := 0.0
     ELSE y := 1.0 + x; done := TRUE
     END
@@ -264,16 +266,17 @@ BEGIN
   RETURN y
 END Exp;
 
+(** The natural logarithm, to the base e. Minus infinity for 0, and NaN for a negative number. *)
 PROCEDURE Log*(x: REAL): REAL;
 VAR f, hfsq, s, z, w, t1, t2, r, dk, y: REAL; hx, k, lx: INTEGER; done: BOOLEAN;
 BEGIN
   hx := High(x); lx := Low(x); k := 0; done := FALSE; y := 0.0;
-  IF hx < 00100000H THEN (* negative, zero or subnormal *)
+  IF hx < 00100000H THEN (* negative, zero or subnormal *) (* LIMITS.md#elementary-functions *)
     IF x = 0.0 THEN y := -1.0 / (x * x); done := TRUE
     ELSIF hx < 0 THEN y := (x - x) / (x - x); done := TRUE
     ELSE k := -54; x := x * Two54; hx := High(x); lx := Low(x)
     END
-  ELSIF hx >= 7FF00000H THEN y := x; done := TRUE
+  ELSIF hx >= 7FF00000H THEN y := x; done := TRUE (* LIMITS.md#elementary-functions *)
   ELSIF (hx = 3FF00000H) & (lx = 0) THEN y := 0.0; done := TRUE
   END;
   IF ~done THEN
@@ -321,7 +324,7 @@ PROCEDURE KernelTan(x, y: REAL; odd: INTEGER): REAL;
 VAR z, w, r, v, s, w0, a, a0, result: REAL; hx: INTEGER; big, negative: BOOLEAN;
 BEGIN
   hx := High(x); negative := hx < 0;
-  big := hx MOD 80000000H >= 3FE59428H; (* |x| >= 0.6744 *)
+  big := hx MOD 80000000H >= 3FE59428H; (* |x| >= 0.6744 *) (* LIMITS.md#elementary-functions *)
   IF big THEN
     IF negative THEN x := -x; y := -y END;
     x := (Pio4 - x) + (Pio4Lo - y); y := 0.0
@@ -353,8 +356,8 @@ END KernelTan;
 (* Payne-Hanek reduction for large x given as 24-bit pieces, at the
    precision fdlibm calls prec = 1 (jk = 4). Returns n MOD 8. *)
 PROCEDURE ReduceLarge(x: ARRAY OF REAL; nx: INTEGER; VAR y: ARRAY OF REAL; e0: INTEGER): INTEGER;
-CONST jk = 4; jp = 4;
-VAR f, fq, q: ARRAY 20 OF REAL; iq: ARRAY 20 OF INTEGER;
+CONST jk = 4; jp = 4; (* LIMITS.md#elementary-functions *)
+VAR f, fq, q: ARRAY 20 OF REAL; iq: ARRAY 20 OF INTEGER; (* LIMITS.md#elementary-functions *)
     fw, z: REAL; n, ih, i, j, k, jx, jv, q0, m, jz, carry: INTEGER; again: BOOLEAN;
 BEGIN
   jx := nx - 1;
@@ -388,7 +391,7 @@ BEGIN
       iq[jz - 1] := iq[jz - 1] - LSL(i, 24 - q0);
       ih := ASR(iq[jz - 1], 23 - q0)
     ELSIF q0 = 0 THEN ih := ASR(iq[jz - 1], 23)
-    ELSIF z >= 0.5 THEN ih := 2
+    ELSIF z >= 0.5 THEN ih := 2 (* LIMITS.md#elementary-functions *)
     END;
     IF ih > 0 THEN (* q > 0.5 *)
       INC(n); carry := 0;
@@ -466,12 +469,12 @@ BEGIN
   w := fn * Pio2at; (* first round, good to 85 bits *)
   y0 := r - w;
   ey := ASR(Encode(y0), 52) MOD 800H; ex := ASR(ix, 20);
-  IF ex - ey > 16 THEN (* second round, good to 118 bits *)
+  IF ex - ey > 16 THEN (* second round, good to 118 bits *) (* LIMITS.md#elementary-functions *)
     t := r; w := fn * Pio2b; r := t - w;
     w := fn * Pio2bt - ((t - r) - w);
     y0 := r - w;
     ey := ASR(Encode(y0), 52) MOD 800H;
-    IF ex - ey > 49 THEN (* third round, good to 151 bits *)
+    IF ex - ey > 49 THEN (* third round, good to 151 bits *) (* LIMITS.md#elementary-functions *)
       t := r; w := fn * Pio2c; r := t - w;
       w := fn * Pio2ct - ((t - r) - w);
       y0 := r - w
@@ -493,7 +496,7 @@ BEGIN
 END ReduceSmall;
 
 PROCEDURE Reduce(x: REAL; VAR y0, y1: REAL): INTEGER;
-VAR ix, n, w, i, nx, sign: INTEGER; z: REAL; tx, ty: ARRAY 3 OF REAL;
+VAR ix, n, w, i, nx, sign: INTEGER; z: REAL; tx, ty: ARRAY 3 OF REAL; (* LIMITS.md#elementary-functions *)
 BEGIN
   w := Encode(x); sign := ORD(w < 0);
   ix := ASR(w, 32) MOD 80000000H;
@@ -529,6 +532,7 @@ BEGIN
   RETURN n
 END Reduce;
 
+(** The sine of an angle in radians. NaN for infinity. *)
 PROCEDURE Sin*(x: REAL): REAL;
 VAR y0, y1, s: REAL; ix, n: INTEGER;
 BEGIN
@@ -549,6 +553,7 @@ BEGIN
   RETURN s
 END Sin;
 
+(** The cosine of an angle in radians. NaN for infinity. *)
 PROCEDURE Cos*(x: REAL): REAL;
 VAR y0, y1, c: REAL; ix, n: INTEGER;
 BEGIN
@@ -569,6 +574,7 @@ BEGIN
   RETURN c
 END Cos;
 
+(** The tangent of an angle in radians. NaN for infinity. *)
 PROCEDURE Tan*(x: REAL): REAL;
 VAR y0, y1, t: REAL; ix, n: INTEGER;
 BEGIN
@@ -590,12 +596,12 @@ VAR z, w, s1, s2, hi, lo, result: REAL; ix, id: INTEGER; negative: BOOLEAN;
 BEGIN
   ix := High(x); negative := ix < 0; ix := ix MOD 80000000H;
   id := -2;
-  IF ix >= 44100000H THEN (* |x| >= 2^66 or NaN *)
+  IF ix >= 44100000H THEN (* |x| >= 2^66 or NaN *) (* LIMITS.md#elementary-functions *)
     IF x # x THEN result := x
     ELSIF negative THEN result := -AtanHi3
     ELSE result := AtanHi3
     END
-  ELSIF ix < 3FDC0000H THEN (* |x| < 0.4375 *)
+  ELSIF ix < 3FDC0000H THEN (* |x| < 0.4375 *) (* LIMITS.md#elementary-functions *)
     IF ix < 3E400000H THEN result := x (* |x| < 2^-27 *)
     ELSE id := -1
     END
@@ -631,7 +637,8 @@ BEGIN
   RETURN result
 END Atan;
 
-(* The angle of the point (x, y) from the positive x axis, in [-pi, pi]. *)
+(** The angle of the point (x, y) from the positive x axis in radians, from -pi to pi. `y` comes first. The signs of both decide
+    the quadrant, also those of zeros. *)
 PROCEDURE Atan2*(y, x: REAL): REAL;
 VAR z, result: REAL; ix, iy, lx, ly, m: INTEGER;
 BEGIN
@@ -686,10 +693,10 @@ PROCEDURE IntegerKind(iy, ly: INTEGER): INTEGER;
 VAR kind, k, j: INTEGER;
 BEGIN
   kind := 0;
-  IF iy >= 43400000H THEN kind := 2 (* |y| >= 2^53 *)
-  ELSIF iy >= 3FF00000H THEN
+  IF iy >= 43400000H THEN kind := 2 (* |y| >= 2^53 *) (* LIMITS.md#elementary-functions *)
+  ELSIF iy >= 3FF00000H THEN (* LIMITS.md#elementary-functions *)
     k := ASR(iy, 20) - 3FFH;
-    IF k > 20 THEN
+    IF k > 20 THEN (* LIMITS.md#elementary-functions *)
       j := ASR(ly, 52 - k);
       IF LSL(j, 52 - k) = ly THEN kind := 2 - j MOD 2 END
     ELSIF ly = 0 THEN
@@ -700,7 +707,8 @@ BEGIN
   RETURN kind
 END IntegerKind;
 
-(* x raised to y, following IEEE 754-2019 pow for special operands. *)
+(** x to the power of y. NaN for a negative x with a y that is not a whole number. x to the power of 0 is 1 for every x, as IEEE
+    754 says. *)
 PROCEDURE Pow*(x, y: REAL): REAL;
 VAR t1, t2, ax, z, s, t, w, u, v, y1, pl, ph, ss, sh, th, tl, sl, s2, r, zh, zl,
     dph, dpl, bp, result: REAL;
@@ -711,8 +719,8 @@ BEGIN
   done := TRUE; yisint := 0; s := 1.0; result := 0.0;
   IF (iy = 0) & (ly = 0) THEN result := 1.0 (* x^0 = 1, even for NaN *)
   ELSIF (hx = 3FF00000H) & (lx = 0) THEN result := 1.0 (* 1^y = 1, even for NaN *)
-  ELSIF (ix > 7FF00000H) OR (ix = 7FF00000H) & (lx # 0)
-     OR (iy > 7FF00000H) OR (iy = 7FF00000H) & (ly # 0) THEN result := x + y
+  ELSIF (ix > 7FF00000H) OR (ix = 7FF00000H) & (lx # 0) (* LIMITS.md#elementary-functions *)
+     OR (iy > 7FF00000H) OR (iy = 7FF00000H) & (ly # 0) THEN result := x + y (* LIMITS.md#elementary-functions *)
   ELSE
     IF hx < 0 THEN yisint := IntegerKind(iy, ly) END;
     done := FALSE;
@@ -752,18 +760,18 @@ BEGIN
     END
   END;
   IF ~done THEN
-    IF iy > 41E00000H THEN (* |y| > 2^31 *)
-      IF iy > 43F00000H THEN (* |y| > 2^64 must overflow or underflow *)
-        IF ix <= 3FEFFFFFH THEN
+    IF iy > 41E00000H THEN (* |y| > 2^31 *) (* LIMITS.md#elementary-functions *)
+      IF iy > 43F00000H THEN (* |y| > 2^64 must overflow or underflow *) (* LIMITS.md#elementary-functions *)
+        IF ix <= 3FEFFFFFH THEN (* LIMITS.md#elementary-functions *)
           IF hy < 0 THEN result := Huge * Huge ELSE result := Tiny * Tiny END; done := TRUE
-        ELSIF ix >= 3FF00000H THEN
+        ELSIF ix >= 3FF00000H THEN (* LIMITS.md#elementary-functions *)
           IF hy > 0 THEN result := Huge * Huge ELSE result := Tiny * Tiny END; done := TRUE
         END
       END;
       IF ~done THEN
-        IF ix < 3FEFFFFFH THEN (* over- or underflow unless x is close to one *)
+        IF ix < 3FEFFFFFH THEN (* over- or underflow unless x is close to one *) (* LIMITS.md#elementary-functions *)
           IF hy < 0 THEN result := s * Huge * Huge ELSE result := s * Tiny * Tiny END; done := TRUE
-        ELSIF ix > 3FF00000H THEN
+        ELSIF ix > 3FF00000H THEN (* LIMITS.md#elementary-functions *)
           IF hy > 0 THEN result := s * Huge * Huge ELSE result := s * Tiny * Tiny END; done := TRUE
         ELSE
           (* |1 - x| <= 2^-20: log(x) by x - x^2/2 + x^3/3 - x^4/4 *)
@@ -777,7 +785,7 @@ BEGIN
       END
     ELSE
       n := 0;
-      IF ix < 00100000H THEN (* subnormal x *)
+      IF ix < 00100000H THEN (* subnormal x *) (* LIMITS.md#elementary-functions *)
         ax := ax * 9007199254740992.0; n := n - 53; ix := High(ax)
       END;
       n := n + ASR(ix, 20) - 3FFH;
@@ -826,11 +834,11 @@ BEGIN
     ph := y1 * t1;
     z := pl + ph;
     j := High(z); i := Low(z);
-    IF j >= 40900000H THEN (* z >= 1024 *)
+    IF j >= 40900000H THEN (* z >= 1024 *) (* LIMITS.md#elementary-functions *)
       IF (j - 40900000H # 0) OR (i # 0) THEN result := s * Huge * Huge; done := TRUE
       ELSIF pl + Ovt > z - ph THEN result := s * Huge * Huge; done := TRUE
       END
-    ELSIF j MOD 80000000H >= 4090CC00H THEN (* z <= -1075 *)
+    ELSIF j MOD 80000000H >= 4090CC00H THEN (* z <= -1075 *) (* LIMITS.md#elementary-functions *)
       IF (j MOD Word32 - 0C090CC00H # 0) OR (i # 0) THEN result := s * Tiny * Tiny; done := TRUE
       ELSIF pl <= z - ph THEN result := s * Tiny * Tiny; done := TRUE
       END
@@ -841,7 +849,7 @@ BEGIN
     ir := j MOD 80000000H;
     k := ASR(ir, 20) - 3FFH;
     n := 0;
-    IF ir > 3FE00000H THEN (* |z| > 0.5: n = [z + 0.5] *)
+    IF ir > 3FE00000H THEN (* |z| > 0.5: n = [z + 0.5] *) (* LIMITS.md#elementary-functions *)
       n := j + ASR(00100000H, k + 1);
       k := ASR(n MOD 80000000H, 20) - 3FFH; (* new k for n *)
       t := FromWords(ORD(BITS(n) - BITS(ASR(000FFFFFH, k))), 0);

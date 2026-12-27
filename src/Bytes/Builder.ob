@@ -1,0 +1,182 @@
+(** Collects bytes, one after the other, and hands them over as one value.
+
+    A new builder is empty and ready; it needs no call before its first Put.
+    Every Put costs the same however much has been collected. A `+` on BYTES
+    costs the same only while it can extend the old value in place. Where it
+    cannot, it copies all that was collected, each time. The builder never does. *)
+MODULE Bytes.Builder;
+IMPORT Bytes, Managed := Bytes.Managed, UTF8 := Text.UTF8;
+
+CONST BlockSize = 512; (* LIMITS.md#blocks-for-copying *)
+
+TYPE
+  (** A copy of a builder is a second builder with the same bytes. *)
+  Builder* = RECORD
+    done: BYTES; block: ARRAY BlockSize OF BYTE; used, most: INTEGER; limited, full: BOOLEAN
+  END;
+
+(* Hand over the only reference, so that + can extend it in place. *)
+PROCEDURE Take(VAR data: BYTES): BYTES;
+VAR result, empty: BYTES;
+BEGIN result := data; data := empty
+RETURN result
+END Take;
+
+(* The bytes in the block go to done, whether it is full or not. *)
+PROCEDURE Flush(VAR b: Builder);
+VAR rest: BYTES;
+BEGIN
+  IF b.used = LEN(b.block) THEN b.done := b.done + BYTES(b.block)
+  ELSIF b.used > 0 THEN ASSERT(Managed.Freeze(b.block, b.used, rest) = Managed.Ok); b.done := b.done + rest END;
+  b.used := 0
+END Flush;
+
+(** How many bytes were collected. *)
+PROCEDURE Size*(b: Builder): INTEGER;
+RETURN LEN(b.done) + b.used
+END Size;
+
+(** The byte at a place from 0 to Size - 1. *)
+PROCEDURE ByteAt*(b: Builder; at: INTEGER): INTEGER;
+VAR value: INTEGER;
+BEGIN IF at < LEN(b.done) THEN value := b.done[at] ELSE ASSERT(at - LEN(b.done) < b.used); value := b.block[at - LEN(b.done)] END
+RETURN value
+END ByteAt;
+
+(** Forgets all bytes. A limit stays. *)
+PROCEDURE Reset*(VAR b: Builder);
+VAR empty: BYTES;
+BEGIN b.done := empty; b.used := 0; b.full := FALSE
+END Reset;
+
+(** At most so many bytes. What would go beyond is not taken, nor anything
+    after it, and Finish answers FALSE. Without this call there is no limit.
+    If more was collected already, the builder is full at once. A builder that
+    is full stays so until Finish or Reset: a higher limit does not change that. *)
+PROCEDURE Limit*(VAR b: Builder; bytes: INTEGER);
+BEGIN ASSERT(bytes >= 0); b.most := bytes; b.limited := TRUE; b.full := b.full OR (Size(b) > bytes)
+END Limit;
+
+(* Whether count bytes more are allowed. *)
+PROCEDURE Room(VAR b: Builder; count: INTEGER): BOOLEAN;
+BEGIN IF b.limited THEN b.full := b.full OR (count > b.most - Size(b)) END
+RETURN ~b.full
+END Room;
+
+PROCEDURE Add(VAR b: Builder; value: INTEGER);
+BEGIN IF b.used = LEN(b.block) THEN Flush(b) END; b.block[b.used] := value; INC(b.used)
+END Add;
+
+(** One byte. *)
+PROCEDURE Put*(VAR b: Builder; value: BYTE);
+BEGIN IF Room(b, 1) THEN Add(b, value) END
+END Put;
+
+(* A loop of its own over two arrays is much faster than one over fields. *)
+PROCEDURE FillFrom(data: BYTES; from, count: INTEGER; VAR block: ARRAY OF BYTE; at: INTEGER);
+VAR i: INTEGER;
+BEGIN FOR i := 0 TO count - 1 DO block[at + i] := data[from + i] END
+END FillFrom;
+
+PROCEDURE Fill(data: ARRAY OF BYTE; from, count: INTEGER; VAR block: ARRAY OF BYTE; at: INTEGER);
+VAR i: INTEGER;
+BEGIN FOR i := 0 TO count - 1 DO block[at + i] := data[from + i] END
+END Fill;
+
+(* How many of count bytes go into the block now. *)
+PROCEDURE Next(VAR b: Builder; count: INTEGER): INTEGER;
+VAR n: INTEGER;
+BEGIN
+  IF b.used = LEN(b.block) THEN Flush(b) END;
+  n := LEN(b.block) - b.used; IF n > count THEN n := count END
+RETURN n
+END Next;
+
+(** The count bytes of data from start on. *)
+PROCEDURE PutPart*(VAR b: Builder; data: BYTES; start, count: INTEGER);
+VAR n: INTEGER;
+BEGIN
+  ASSERT(Bytes.ValidRange(LEN(data), start, count));
+  IF Room(b, count) THEN
+    IF (count = LEN(data)) & (count >= BlockSize) THEN Flush(b); IF LEN(b.done) = 0 THEN b.done := data ELSE b.done := b.done + data END
+    ELSE
+      WHILE count > 0 DO n := Next(b, count); FillFrom(data, start, n, b.block, b.used); INC(b.used, n); INC(start, n); DEC(count, n) END
+    END
+  END
+END PutPart;
+
+(** All of data. *)
+PROCEDURE PutBytes*(VAR b: Builder; data: BYTES);
+BEGIN PutPart(b, data, 0, LEN(data))
+END PutBytes;
+
+(** The count bytes of an array from start on. *)
+PROCEDURE PutArray*(VAR b: Builder; data: ARRAY OF BYTE; start, count: INTEGER);
+VAR n: INTEGER;
+BEGIN
+  ASSERT(Bytes.ValidRange(LEN(data), start, count));
+  IF Room(b, count) THEN
+    WHILE count > 0 DO n := Next(b, count); Fill(data, start, n, b.block, b.used); INC(b.used, n); INC(start, n); DEC(count, n) END
+  END
+END PutArray;
+
+(* How many bytes of UTF-8 a text needs. *)
+PROCEDURE Width(s: STRING): INTEGER;
+VAR i, n: INTEGER;
+BEGIN n := 0; FOR i := 0 TO LEN(s) - 1 DO INC(n, UTF8.Width(ORD(s[i]))) END
+RETURN n
+END Width;
+
+(* Beyond ASCII. *)
+PROCEDURE AddWide(VAR b: Builder; scalar: INTEGER);
+VAR code: ARRAY 4 OF BYTE; n, i: INTEGER; (* LIMITS.md#utf-8 *)
+BEGIN n := 0; ASSERT(UTF8.Encode(code, n, scalar) = UTF8.Ok); FOR i := 0 TO n - 1 DO Add(b, code[i]) END
+END AddWide;
+
+(** A text as UTF-8. *)
+PROCEDURE PutText*(VAR b: Builder; s: STRING);
+VAR i, c, need: INTEGER;
+BEGIN
+  need := 0; IF b.limited THEN need := Width(s) END;
+  IF Room(b, need) THEN
+    FOR i := 0 TO LEN(s) - 1 DO c := ORD(s[i]); IF c < 128 THEN Add(b, c) ELSE AddWide(b, c) END END
+  END
+END PutText;
+
+(** One character as UTF-8. *)
+PROCEDURE PutChar*(VAR b: Builder; c: CHAR);
+BEGIN IF Room(b, UTF8.Width(ORD(c))) THEN IF c < 80X THEN Add(b, ORD(c)) ELSE AddWide(b, ORD(c)) END END
+END PutChar;
+
+(** A whole number in decimal digits, with a minus sign if it is negative. *)
+PROCEDURE PutInt*(VAR b: Builder; value: INTEGER);
+VAR digits: ARRAY 20 OF BYTE; at, digit: INTEGER; negative: BOOLEAN; (* LIMITS.md#digits-of-a-whole-number *)
+BEGIN
+  (* Counting is done below zero, where the lowest number has room too. *)
+  at := LEN(digits); negative := value < 0; IF ~negative THEN value := -value END;
+  REPEAT digit := (10 - value MOD 10) MOD 10; value := (value + digit) DIV 10; DEC(at); digits[at] := 48 + digit UNTIL value = 0;
+  IF negative THEN DEC(at); digits[at] := 45 END;
+  PutArray(b, digits, at, LEN(digits) - at)
+END PutInt;
+
+(** The lowest count hexadecimal digits of value, in small letters. *)
+PROCEDURE PutHex*(VAR b: Builder; value, count: INTEGER);
+VAR digits: ARRAY 16 OF BYTE; i, digit: INTEGER; (* LIMITS.md#hexadecimal-digits *)
+BEGIN
+  ASSERT((count >= 1) & (count <= 16)); (* LIMITS.md#hexadecimal-digits *)
+  FOR i := LEN(digits) - 1 TO LEN(digits) - count BY -1 DO
+    digit := value MOD 16; value := value DIV 16; IF digit < 10 THEN digits[i] := 48 + digit ELSE digits[i] := 87 + digit END
+  END;
+  PutArray(b, digits, LEN(digits) - count, count)
+END PutHex;
+
+(** Hands over what was collected and leaves the builder empty.
+    FALSE, and data unchanged, if the limit was passed. *)
+PROCEDURE Finish*(VAR b: Builder; VAR data: BYTES): BOOLEAN;
+VAR ok: BOOLEAN;
+BEGIN
+  ok := ~b.full; IF ok THEN Flush(b); data := Take(b.done) END; Reset(b)
+RETURN ok
+END Finish;
+
+END Bytes.Builder.

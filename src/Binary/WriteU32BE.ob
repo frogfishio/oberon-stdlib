@@ -2,11 +2,13 @@
 (* SPDX-License-Identifier: MIT *)
 
 MODULE Binary;
+(** Writes a number without a sign as 4 bytes at `pos`, the highest first, and moves `pos` behind it. FALSE if there is no room
+    or `value` is not from 0 to 4294967295, and then nothing changes. *)
 PROCEDURE WriteU32BE*(VAR dst: ARRAY OF BYTE; VAR pos: INTEGER; value: INTEGER): BOOLEAN;
 VAR start: INTEGER; ok: BOOLEAN;
 BEGIN
   start := pos;
-  ok := (start >= 0) & (start <= LEN(dst) - 4) & (value >= 0) & (value <= 4294967295);
+  ok := (start >= 0) & (start <= LEN(dst) - 4) & (value >= 0) & (value <= 4294967295); (* LIMITS.md#fields *)
   IF ok THEN
     dst[start] := value DIV 16777216;
     dst[start + 1] := value DIV 65536 MOD 256;

@@ -1,6 +1,6 @@
 # Oberon standard library
 
-`@oberon/stdlib` 1.0.0 is an [MIT-licensed](LICENSE) source library for Oberon-07z. It ships 40 modules with no external package dependencies. The compiler supplies SYSTEM and Host modules.
+`@oberon/stdlib` 1.1.0 is an [MIT-licensed](LICENSE) source library for Oberon-07z. It ships 41 modules with no external package dependencies. The compiler supplies SYSTEM and Host modules.
 
 [Install and run](#install) · [Browse modules](#modules) · [Find a signature](docs/Signatures.md) · [Run examples](docs/Examples.md)
 
@@ -18,6 +18,18 @@ Close owned resources and discard blocks after their arena resets.
 
 Checked OS examples target Linux x86-64. macOS and Windows have not been qualified. Path.Windows processes Windows syntax on any host.
 
+## Which version to ask for
+
+Version 1.x never removes a name and never changes what one does. A program
+written for 1.0.0 builds with every later 1.x and behaves the same.
+
+So ask for the first version that has what you use, and accept the later ones:
+`"@oberon/stdlib" = "^1.1.0"`. `gritpack add @oberon/stdlib 1.1.0` writes it that
+way. This matters most in a library. A project has one version of each package,
+and a library that asks for exactly `=1.0.0` keeps every program that uses it
+from taking a later one. The lock file still gives each project the same version
+on every build until you update it.
+
 ## Heap-free modules
 
 Use the heap-free group for programs that prohibit managed allocation.
@@ -30,8 +42,8 @@ heap-free    Binary Bits Bits.U64 Buf Bytes IO IO.Buffered IO.Fmt IO.Lines
 heap-free    IO.Memory IO.Relay IO.Transfer Math Net.Status Random Text.ASCII Text.Format
 heap-free    Text.Parse Text.Real Text.Strings Text.UTF8 Text.Unsigned
 dynamic      Arena
-managed      Bytes.Managed IO.Files.Lines IO.Lines.Text IO.Memory.Lines Net.IP
-managed      Path Text Text.Builder Text.Fmt
+managed      Bytes.Builder Bytes.Managed IO.Files.Lines IO.Lines.Text IO.Memory.Lines
+managed      Net.IP Path Text Text.Builder Text.Fmt
 host         IO.Console IO.Directories IO.Files Net.TCP Net.UDP Process Process.Children
 host         Time
 ```
@@ -68,6 +80,7 @@ See the [migration guide](docs/Migration.md) for 0.1.0 and all 1.0 release candi
 
 ## Install
 
+Gritpack shows you the [Oberon](https://oberonlang.org) compiler licence and asks you to accept it.
 Use Oberon 1.0.0 and Gritpack 1.2.90 or later with Taxis. Both examples use the same source package. The compiler builds the modules your program imports.
 
 ```sh
@@ -94,7 +107,7 @@ END Main.
 ```
 
 ```sh
-gritpack add @oberon/stdlib =1.0.0
+gritpack add @oberon/stdlib 1.1.0
 gritpack verify
 oberon build . --heap none -o demo
 ./demo
@@ -149,6 +162,7 @@ not affect callers of the published 0.1.0 API.
 | [`Bytes`](docs/Signatures.md#bytes) | Compare, search and split whole arrays or checked ranges. Exact `Copy` and overlap-safe `Move`. |
 | [`Buf`](docs/Signatures.md#buf) | Fixed-capacity construction in caller storage. Append bytes, arrays or ranges, check remaining room, truncate and copy out the live prefix. |
 | [`Bytes.Managed`](docs/Signatures.md#bytesmanaged) | Freeze a live prefix or field into immutable BYTES. Copy a checked interval back into writable storage. |
+| [`Bytes.Builder`](docs/Signatures.md#bytesbuilder) | Collect bytes, UTF-8 text, numbers and hexadecimal digits one after the other, and hand them over as one BYTES value. An optional limit is answered once, by Finish. |
 | [`Binary`](docs/Signatures.md#binary) | Signed and unsigned 8/16/32/64-bit fields, both byte orders, native UINT64 and canonical varints. |
 | [`IO.Fmt`](docs/Signatures.md#iofmt) | ASCII output into byte arrays: `Decimal` (any INTEGER, including the minimum), `HexByte`, and hexdump rows (`HexRow`, `HexPrefix`). |
 | [`IO`](docs/Signatures.md#io) | Named transfer statuses including Busy, NoProgress and ProviderError. |
@@ -308,6 +322,11 @@ reports the final entry itself and the byte length of a regular file.
 
 Use `D.Open(c, root)` for one level. For a bounded walk, declare
 `c: D.Cursor`, `entry: D.Entry` and `limits: D.Limits`.
+
+`root` must be the directory itself. A link there is refused, with
+`D.LinkRefused` or `D.NotDirectory` as the reason. `/dev/fd` on Linux and
+`/tmp` on a Mac are such links: open `/proc/self/fd` and `/private/tmp`
+instead. If you trust the link, `/tmp/.` opens what it points to.
 
 ```oberon
 limits.maxDepth := 8;
@@ -536,6 +555,21 @@ trailing empty line. A bare CR stays in the line. RemovePrefix and RemoveSuffix 
 remainder after a literal affix and preserve rest on a miss. Join(items, count, sep, result) and
 Repeat(s, count, result) refuse invalid counts and results longer than MAX(INTEGER) DIV 4 scalars.
 See [managed strings](docs/Text.md#managed-strings).
+
+## Building bytes
+
+Import `Out := Bytes.Builder` and declare `b: Out.Builder` and `data: BYTES`.
+A new builder is empty and ready.
+
+```oberon
+Out.PutText(b, "size="); Out.PutInt(b, 42); Out.Put(b, 10);
+IF Out.Finish(b, data) THEN Send(data) END
+```
+
+Finish hands the bytes over and leaves the builder empty for the next value.
+There is no limit unless you set one. After `Out.Limit(b, 4096)` whatever would
+go beyond is not taken, nor anything after it, and Finish answers FALSE. So one
+question at the end is enough. See the [call table](docs/Core.md#bytesbuilder).
 
 ## Building text with a byte limit
 
@@ -863,9 +897,44 @@ sync. If the report says Published after a directory sync failure, the new
 file is visible and persistence is uncertain. Never retry publication on
 that signal. Directories.Remove accepts only an empty directory.
 
+With compiler 1.2.0 and its default heap, a program that keeps thousands of
+values joined from pieces, for example by `Bytes.Managed.Freeze`, slows down
+as their number grows. On a Mac, 2,000 values of 60 bytes, each kept in a new
+record, took 0.24 seconds, and 16,000 took 8.8 seconds. There are two ways
+out: build with `--heap native`, or use compiler 1.3.1. The 16,000 values then
+took 15 and 68 milliseconds.
+
 ## Running the tests
 
-The [source repository](https://github.com/frogfishio/oberon-stdlib) includes the tests and the Bosun runner. See `docs/Testing.md` in a checkout for setup and commands. Running the tests requires Captain and Bosun 1.0.1 or later. Applications only need the compiler and Gritpack.
+```sh
+git clone https://github.com/frogfishio/oberon-stdlib.git
+cd oberon-stdlib
+gritpack sync
+oberon run --member tests/text
+oberon run --member tests/utf8
+oberon run --member tests/math
+oberon run --member tests/bits
+oberon run --member tests/real
+oberon run --member tests/random
+oberon run --member tests/path
+oberon run --member tests/ranges
+oberon run --member tests/builder
+oberon run --member tests/arena-mark
+oberon run --member tests/buffered
+oberon run --member tests/lines
+oberon run --member tests/ip
+oberon run --member tests/tcp
+oberon run --member tests/udp
+oberon run --member tests/relay
+```
+
+Exit status 0 means that every test of that program passed. A failure names the
+line that failed. `tcp` and `udp` use the loopback address only.
+
+The other tests need files that Captain makes or a small C or Rust helper.
+Captain and Bosun, version 1.0.1 or later, run them on Linux:
+[docs/Testing.md](https://github.com/frogfishio/oberon-stdlib/blob/main/docs/Testing.md)
+says how.
 
 ## Licence
 

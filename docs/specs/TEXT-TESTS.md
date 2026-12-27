@@ -68,6 +68,8 @@ draft. Hex pairs in byte fixtures are exact octets.
 | T29 | Decode then Encode empty bytes, EF BB BF 00 and F0 9F 99 82 | U.Ok at -1. Each payload round-trips byte for byte. |
 | T30 | Decode 41 C0 80, ED A0 80, F4 90 80 80 and 41 E2 82 | U.Malformed at 1, 0 and 0 respectively, then U.NeedMore at 1. Preserve text. |
 | T30a | Encode 64 repetitions of A, é, €, 🙂, NUL, e and U+0301. Append 41 E2 82 and Decode, then retry the original bytes. | 896 bytes. NeedMore at 897 preserves the output. Retry returns Ok at -1 and the original scalars survive release of the input. |
+| T30b | Encode and Decode every width, NUL and a mixture at up to 1100 scalars. Move one NUL and one four-byte scalar through 300 scalars. Cut and damage every byte of 200 four-byte scalars. (Blocks.ob) | Scalars, bytes and lengths match a model built without Encode or Decode. Faults report the lead byte and preserve the output. |
+| T30c | Take every slice from scalars 0, 1 and 2 of 600 scalars of each width, of NUL and of a mixture, and slices across the block edges. Move one NUL through a slice of 298. Fold the ASCII case of every slice. Ask for seven invalid ranges. (Blocks.ob) | Scalars and lengths match the same model. Each invalid range gives FALSE and preserves the output. |
 | T31 | DecodeField on FF 41 E2 82 AC FF with (1,3), (1,4), (2,4), (5,2) | U.NeedMore at 2, U.Ok with "A€" at -1, U.Malformed at 5, U.InvalidRange at -1 preserving the previous STRING. |
 
 ## Release checks

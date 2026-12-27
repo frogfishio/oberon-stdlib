@@ -1,10 +1,25 @@
+(** What the program was started with: its arguments, its name and its environment. A result changes only on Ok. *)
 MODULE Process;
 IMPORT H := Host.Process;
 
-CONST Ok* = 0; Missing* = 1; InvalidIndex* = 2; InvalidName* = 3;
-      Unrepresentable* = 4; Unsupported* = 5; Failed* = 6;
+CONST
+  (** It worked. *)
+  Ok* = 0;
+  (** There is no such variable, or the system told no name of the program. *)
+  Missing* = 1;
+  (** There is no argument with this number. *)
+  InvalidIndex* = 2;
+  (** The name of a variable is empty, or has = or 0X in it. *)
+  InvalidName* = 3;
+  (** The value is not valid text, so a STRING cannot hold it. *)
+  Unrepresentable* = 4;
+  (** This system has no such thing. *)
+  Unsupported* = 5;
+  (** The system failed. *)
+  Failed* = 6;
 
 (* The host reserves slot zero for the invocation, if present. *)
+(** How many arguments the program got, without its own name. *)
 PROCEDURE ArgumentCount*(): INTEGER;
 VAR count: INTEGER;
 BEGIN
@@ -21,6 +36,7 @@ BEGIN
   RETURN status
 END Lookup;
 
+(** Sets `value` to an argument. The first is 0. Ok, InvalidIndex, Unrepresentable, Unsupported or Failed. *)
 PROCEDURE Argument*(index: INTEGER; VAR value: STRING): INTEGER;
 VAR status: INTEGER;
 BEGIN
@@ -30,6 +46,8 @@ BEGIN
   RETURN status
 END Argument;
 
+(** Sets `value` to the name by which the program was called. The caller chooses it, so do not take it for the path of the
+    program. Ok, Missing, Unrepresentable, Unsupported or Failed. *)
 PROCEDURE ProgramName*(VAR value: STRING): INTEGER;
 VAR status: INTEGER;
 BEGIN
@@ -37,6 +55,8 @@ BEGIN
   RETURN status
 END ProgramName;
 
+(** Sets `value` to a variable of the environment. One that is empty gives Ok, and one that is not there Missing. Ok, Missing,
+    InvalidName, Unrepresentable, Unsupported or Failed. *)
 PROCEDURE Environment*(name: STRING; VAR value: STRING): INTEGER;
 VAR status, i: INTEGER; text: STRING;
 BEGIN

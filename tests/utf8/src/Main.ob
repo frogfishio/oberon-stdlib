@@ -143,6 +143,7 @@ BEGIN
   Vectors;
   Fields;
   Values;
+  Blocks;
   CoreText;
   ScanText;
   ConvertText;

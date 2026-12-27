@@ -11,6 +11,8 @@ BEGIN RETURN RadixSpan(src, start, limit, 10, value, errorAt)
 END DecimalSpan;
 
 (* Preserve the 0.1.0 invalid-count diagnostic for existing callers. *)
+(** Reads a decimal INTEGER with an optional sign from the first `count` bytes. Ok, MissingDigits, InvalidDigit or Overflow. If
+    the array has not so many bytes it gives InvalidDigit with `errorAt` 0. `IntegerField` tells these two apart. *)
 PROCEDURE IntegerBytesPrefix*(src: ARRAY OF BYTE; count: INTEGER;
                               VAR value: INTEGER; VAR errorAt: INTEGER): INTEGER;
 VAR status: INTEGER;
@@ -22,6 +24,7 @@ BEGIN
   RETURN status
 END IntegerBytesPrefix;
 
+(** Reads a decimal INTEGER with an optional sign from all bytes of the array. Ok, MissingDigits, InvalidDigit or Overflow. *)
 PROCEDURE IntegerBytes*(src: ARRAY OF BYTE; VAR value: INTEGER; VAR errorAt: INTEGER): INTEGER;
 BEGIN RETURN IntegerBytesPrefix(src, LEN(src), value, errorAt) END IntegerBytes;
 END Text.Parse.

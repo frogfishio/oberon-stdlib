@@ -1,13 +1,21 @@
+(** Numbers that look random and are the same in each run with the same seed: for simulations, tests and games. **Never for
+    keys, tokens or passwords**, since whoever sees some of them can work out the rest.
+
+    The generator is xoshiro128++ 1.0. *)
 MODULE Random;
 
 (* Deterministic simulation and testing only. Never use for secrets.
    xoshiro128++ 1.0 by David Blackman and Sebastiano Vigna (2019).
    https://prng.di.unimi.it/xoshiro128plusplus.c *)
 CONST
+  (** The number of the sequence. A later version of the library that gives other numbers for a seed would have another one
+      here. *)
   Version* = 1;
-  Max = 9223372036854775807;
+  Max = 9223372036854775807; (* LIMITS.md#whole-number *)
 
-TYPE State* = RECORD a, b, c, d: INTEGER END;
+TYPE
+  (** One generator. A copy goes on with the same numbers. A new one without `Seed` gives the numbers of the seed 0. *)
+  State* = RECORD a, b, c, d: INTEGER END;
 
 PROCEDURE Low(x: INTEGER): INTEGER;
 BEGIN RETURN ORD(BITS(x) * {0..31}) END Low;
@@ -27,12 +35,13 @@ BEGIN
   s.d := Rotate(s.d, 11)
 END Step;
 
+(** Starts the sequence that belongs to this number. Any INTEGER will do. *)
 PROCEDURE Seed*(VAR s: State; seed: INTEGER);
 VAR i: INTEGER;
 BEGIN
   s.a := Low(seed); s.b := Low(ASR(seed, 32));
   s.c := 2654435769; s.d := 3144134277;
-  FOR i := 1 TO 16 DO Step(s) END
+  FOR i := 1 TO 16 DO Step(s) END (* LIMITS.md#start-of-random *)
 END Seed;
 
 PROCEDURE Word(VAR s: State): INTEGER;
@@ -43,6 +52,7 @@ BEGIN
   RETURN x
 END Word;
 
+(** The next number, from 0 to 9223372036854775807, all equally likely. *)
 PROCEDURE Next*(VAR s: State): INTEGER;
 VAR hi, lo: INTEGER;
 BEGIN
@@ -61,12 +71,15 @@ BEGIN
   RETURN x MOD bound
 END Draw;
 
+(** Sets `value` to a number from 0 to bound - 1, all equally likely. FALSE if `bound` is not above 0, and then `value` is
+    unchanged. *)
 PROCEDURE Below*(VAR s: State; bound: INTEGER; VAR value: INTEGER): BOOLEAN;
 BEGIN
   IF bound > 0 THEN value := Draw(s, bound) END;
   RETURN bound > 0
 END Below;
 
+(** Puts the elements in a random order. Every order is as likely as the generator allows. *)
 PROCEDURE Shuffle*(VAR s: State; VAR items: ARRAY OF INTEGER);
 VAR i, j, tmp: INTEGER;
 BEGIN
@@ -77,6 +90,7 @@ BEGIN
   END
 END Shuffle;
 
+(** The same as `Shuffle` for bytes. *)
 PROCEDURE ShuffleBytes*(VAR s: State; VAR items: ARRAY OF BYTE);
 VAR i, j: INTEGER; tmp: BYTE;
 BEGIN

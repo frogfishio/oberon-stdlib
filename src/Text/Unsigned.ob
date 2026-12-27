@@ -1,6 +1,8 @@
 (* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
 (* SPDX-License-Identifier: MIT *)
 
+(** Reads and writes numbers of the type UINT64 as text in arrays, without a heap. The statuses are those of Text.Parse. For a
+    STRING take `ParseUInt` and `FromUInt` of Text. *)
 MODULE Text.Unsigned;
 (* UINT64 text in bases 2 .. 36. UINT64 has no arithmetic operators, and its
    modular operations come from compiler-provided SYSTEM. Importing this
@@ -9,10 +11,12 @@ MODULE Text.Unsigned;
 IMPORT Bytes, P := Text.Parse, SYSTEM;
 
 (* Payload bound. The base-2 maximum is 64 ones. *)
-CONST MaxBytes* = 64;
+CONST
+  (** The most digits of a number in any base. *)
+  MaxBytes* = 64; (* LIMITS.md#digits-of-a-whole-number *)
 
 PROCEDURE ValidBase(base: INTEGER): BOOLEAN;
-BEGIN RETURN (base >= 2) & (base <= 36)
+BEGIN RETURN (base >= 2) & (base <= 36) (* LIMITS.md#bases *)
 END ValidBase;
 
 (* The Text.Parse digit rule: ASCII 0-9, a-z and A-Z valued below base. *)
@@ -49,12 +53,9 @@ BEGIN
   RETURN d
 END Spell;
 
-(* Parses one or more digits of base from the selected bytes of src. There is
-   no sign: + and - are InvalidDigit. Leading zeros are accepted. Returns
-   InvalidRange, then InvalidBase (both with errorAt -1), MissingDigits at the
-   field end, InvalidDigit at the offending byte or Overflow at the first digit
-   that makes the value exceed 18446744073709551615. Positions are indices in
-   src. value is written only on Ok. *)
+(** Reads a number without a sign in base 2 to 36 from exactly this part of `src`. Letters of both cases are digits, and there
+    is no prefix. Ok, MissingDigits, InvalidDigit, also for a sign, Overflow above 2^64 - 1, InvalidBase or InvalidRange.
+    `errorAt` is the index in `src` where it goes wrong. It is -1 on Ok and for the last two. `value` changes only on Ok. *)
 PROCEDURE ParseField*(src: ARRAY OF BYTE; part: Bytes.Range; base: INTEGER;
                       VAR value: UINT64; VAR errorAt: INTEGER): INTEGER;
 VAR i, limit, digit, status, cut, last: INTEGER; acc, cutoff, radix: UINT64;
@@ -84,9 +85,8 @@ BEGIN
   RETURN status
 END ParseField;
 
-(* Writes the canonical lowercase spelling of value in base at the start of
-   dst, without a terminator, and returns its length. Zero is 0. Returns -1
-   with dst unchanged when the base is invalid or dst is too small. *)
+(** Writes the number in base 2 to 36 at the start of `dst`, with small letters and without a 0X. Gives how many bytes it wrote,
+    or -1 if `dst` is too short or the base is not valid, and then `dst` is unchanged. *)
 PROCEDURE FormatBytes*(VAR dst: ARRAY OF BYTE; value: UINT64; base: INTEGER): INTEGER;
 VAR q, r, rest, size, at, used: INTEGER;
 BEGIN

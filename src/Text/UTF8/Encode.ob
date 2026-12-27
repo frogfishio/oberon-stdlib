@@ -1,5 +1,6 @@
 MODULE Text.UTF8;
 
+(** How many bytes the character takes, from 1 to 4, or -1 if the number is no character. *)
 PROCEDURE Width*(scalar: INTEGER): INTEGER;
 VAR n: INTEGER;
 BEGIN
@@ -14,6 +15,8 @@ BEGIN
 END Width;
 
 (* Check the cursor, scalar and capacity before the first store. *)
+(** Writes one character at `pos` and moves `pos` behind it. Ok, NoSpace, InvalidScalar or InvalidRange. Nothing changes but on
+    Ok. *)
 PROCEDURE Encode*(VAR dst: ARRAY OF BYTE; VAR pos: INTEGER;
                   scalar: INTEGER): INTEGER;
 VAR status, n, i, value: INTEGER;

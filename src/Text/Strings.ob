@@ -1,8 +1,14 @@
 (* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
 (* SPDX-License-Identifier: MIT *)
 
+(** Works with text in arrays of CHAR, without a heap: the text goes up to the first 0X, or to the end of the array.
+
+    A call that writes a text ends it with 0X, so `dst` needs one element more than the text has. It gives the length, or -1 if
+    the text does not fit, and then `dst` is unchanged. Finding the end of a text means to go through it. For values of type
+    STRING take Text. *)
 MODULE Text.Strings;
 
+(** How many characters stand before the first 0X. *)
 PROCEDURE Length*(src: ARRAY OF CHAR): INTEGER;
 VAR i: INTEGER;
 BEGIN
@@ -11,6 +17,8 @@ BEGIN
   RETURN i
 END Length;
 
+(** Sets `value` to one character. FALSE if the text is not so long, and then `value` is unchanged. It looks for the end of the
+    text up to `index` each time, so in a loop take src[i] yourself. *)
 PROCEDURE CharAt*(src: ARRAY OF CHAR; index: INTEGER; VAR value: CHAR): BOOLEAN;
 VAR i: INTEGER; ok: BOOLEAN;
 BEGIN
@@ -37,6 +45,8 @@ BEGIN
   RETURN used
 END CopyRange;
 
+(** Copies `count` characters from `start`. Gives `count`, or -1 if the text does not have them or `dst` is too short, and then
+    `dst` is unchanged. `dst` may be `src`. *)
 PROCEDURE Substr*(src: ARRAY OF CHAR; start: INTEGER; count: INTEGER;
                   VAR dst: ARRAY OF CHAR): INTEGER;
 VAR length, used: INTEGER;
@@ -72,6 +82,8 @@ BEGIN
   RETURN last
 END RightBoundary;
 
+(** Copies the text without the white space of ASCII at both ends. Gives its length, or -1 if `dst` is too short. `dst` may be
+    `src`. *)
 PROCEDURE Trim*(src: ARRAY OF CHAR; VAR dst: ARRAY OF CHAR): INTEGER;
 VAR first, last, length: INTEGER;
 BEGIN
@@ -81,6 +93,8 @@ BEGIN
   RETURN CopyRange(src, first, last - first, dst)
 END Trim;
 
+(** Copies the text without the white space of ASCII at its start. Gives its length, or -1 if `dst` is too short. `dst` may be
+    `src`. *)
 PROCEDURE TrimLeft*(src: ARRAY OF CHAR; VAR dst: ARRAY OF CHAR): INTEGER;
 VAR first, length: INTEGER;
 BEGIN
@@ -89,6 +103,8 @@ BEGIN
   RETURN CopyRange(src, first, length - first, dst)
 END TrimLeft;
 
+(** Copies the text without the white space of ASCII at its end. Gives its length, or -1 if `dst` is too short. `dst` may be
+    `src`. *)
 PROCEDURE TrimRight*(src: ARRAY OF CHAR; VAR dst: ARRAY OF CHAR): INTEGER;
 VAR last: INTEGER;
 BEGIN
@@ -96,6 +112,8 @@ BEGIN
   RETURN CopyRange(src, 0, last, dst)
 END TrimRight;
 
+(** Writes both, one after the other. Gives the length, or -1 if `dst` is too short, and then `dst` is unchanged. `dst` may be
+    `left` or `right`. *)
 PROCEDURE Concat*(left: ARRAY OF CHAR; right: ARRAY OF CHAR;
                   VAR dst: ARRAY OF CHAR): INTEGER;
 VAR leftLength, rightLength, capacity, i, used: INTEGER;
@@ -205,6 +223,8 @@ END TwoWay;
 
 (* Two Length scans plus linear matching: at most 4n + 10m + 2 reads for
    n = Length(src) and m = Length(needle). *)
+(** The first place of `needle`, or -1. An empty needle is found at 0. The time grows with the two lengths added, never
+    multiplied. *)
 PROCEDURE Find*(src: ARRAY OF CHAR; needle: ARRAY OF CHAR): INTEGER;
 VAR m, n, found: INTEGER;
 BEGIN
@@ -217,6 +237,7 @@ BEGIN
   RETURN found
 END Find;
 
+(** Whether it begins with `prefix`. An empty prefix always fits. *)
 PROCEDURE StartsWith*(src: ARRAY OF CHAR; prefix: ARRAY OF CHAR): BOOLEAN;
 VAR count: INTEGER;
 BEGIN
@@ -224,6 +245,7 @@ BEGIN
   RETURN (count <= Length(src)) & MatchesAt(src, prefix, 0, count)
 END StartsWith;
 
+(** Whether it ends with `suffix`. An empty suffix always fits. *)
 PROCEDURE EndsWith*(src: ARRAY OF CHAR; suffix: ARRAY OF CHAR): BOOLEAN;
 VAR count, start: INTEGER;
 BEGIN

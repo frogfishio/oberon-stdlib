@@ -4,6 +4,6 @@ MODULE Text;
    size that fits in INTEGER even if every scalar takes four bytes, so
    UTF8Length and Encode of the result cannot overflow. Every expanding
    operation (Replace, Join, Repeat) checks their result size against it before building anything. *)
-CONST MaxScalars = 2305843009213693951;
+CONST MaxScalars = 2305843009213693951; (* LIMITS.md#largest-text *)
 
 END Text.

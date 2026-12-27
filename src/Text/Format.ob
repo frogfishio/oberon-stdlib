@@ -1,15 +1,21 @@
 (* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
 (* SPDX-License-Identifier: MIT *)
 
+(** Writes whole numbers into arrays, without a heap. Each call gives how many digits and signs it wrote, or -1 if the array is
+    too short, and then the array is unchanged. *)
 MODULE Text.Format;
 IMPORT Fmt := IO.Fmt;
 
 (* Payload bounds without a terminator. The base-2 minimum is a minus sign,
    a one and 63 zeros. Decimal needs at most 20. *)
-CONST IntegerMaxBytes* = 20; IntegerBaseMaxBytes* = 65;
+CONST
+  (** The most characters of a decimal INTEGER. An array of CHAR needs one more, for the 0X. *)
+  IntegerMaxBytes* = 20; (* LIMITS.md#digits-of-a-whole-number *)
+  (** The most characters of an INTEGER in any base. An array of CHAR needs one more, for the 0X. *)
+  IntegerBaseMaxBytes* = 65; (* LIMITS.md#digits-of-a-whole-number *)
 
-(* Writes value in decimal followed by 0X and returns the digit count, or -1 with dst unchanged if
-   dst cannot hold the digits and the terminator. *)
+(** Writes the number in decimal and a 0X. Gives the number of characters before the 0X, or -1 if `dst` is too short, and then
+    `dst` is unchanged. *)
 PROCEDURE Integer*(VAR dst: ARRAY OF CHAR; value: INTEGER): INTEGER;
 VAR digits: ARRAY IntegerMaxBytes OF BYTE; count, i, used: INTEGER;
 BEGIN
@@ -47,11 +53,13 @@ END Last;
    terminator. Returns the byte count, or -1 with dst unchanged when the base
    is invalid or dst is too small. Digits come from the non-positive
    magnitude because negating the minimum INTEGER traps. *)
+(** Writes the number in base 2 to 36 at the start of `dst`, with small letters, without a prefix and without a 0X. Gives how
+    many bytes it wrote, or -1 if `dst` is too short or the base is not valid, and then `dst` is unchanged. *)
 PROCEDURE IntegerBaseBytes*(VAR dst: ARRAY OF BYTE; value, base: INTEGER): INTEGER;
 VAR rest, size, at, used: INTEGER; negative: BOOLEAN;
 BEGIN
   used := -1;
-  IF (base >= 2) & (base <= 36) THEN
+  IF (base >= 2) & (base <= 36) THEN (* LIMITS.md#bases *)
     negative := value < 0;
     IF negative THEN rest := value; size := 2 ELSE rest := -value; size := 1 END;
     WHILE rest <= -base DO INC(size); rest := Quotient(rest, base) END;
@@ -69,7 +77,8 @@ BEGIN
   RETURN used
 END IntegerBaseBytes;
 
-(* The same spelling followed by 0X. Needs count + 1 elements. *)
+(** Writes the number in base 2 to 36 and a 0X, with small letters and without a prefix. Gives the number of characters before
+    the 0X, or -1 if `dst` is too short or the base is not valid, and then `dst` is unchanged. *)
 PROCEDURE IntegerBase*(VAR dst: ARRAY OF CHAR; value, base: INTEGER): INTEGER;
 VAR digits: ARRAY IntegerBaseMaxBytes OF BYTE; count, i, used: INTEGER;
 BEGIN

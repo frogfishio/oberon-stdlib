@@ -1,13 +1,15 @@
 ;; Resolve Text.Builder and run the native public client, then hold the
 ;; compiler to the types: an array of bytes cannot be appended and the
-;; builder's storage is private.
+;; builder's storage is private. Then the client of Bytes.Builder, plain and
+;; optimized.
 ;;
-;; The client is built once, unoptimized and without heap statistics, as
+;; The client of Text.Builder is built once, unoptimized and without heap statistics, as
 ;; tests/builder/check.py builds it. The suite has no fixture models.
 ;;
 ;;   native stdlib: P scratch: S gritpack: G [compiler: C]
 ;;                        every import bound, and, given C, the client built
-;;                        and run and the three type checks
+;;                        and run and the three type checks, then both
+;;                        builds of the client of Bytes.Builder
 module Oberon::BuilderCheck.
 
 use Oberon::Suite.
@@ -33,16 +35,28 @@ types workspace: Suite::Workspace -> Result[Text] [
   ret Ok { v: "Append rejected a byte array and the compiler protected private storage" }.
 ].
 
+bindBytes workspace: Suite::Workspace -> Result[i32] [
+  try Suite::addBoth workspace: workspace.
+  try Suite::bindImports workspace: workspace
+    requiring: #( "Main", "Bytes.Builder", "Bytes.Managed", "Text", "Text.UTF8" ).
+  ret Ok { v: 0 }.
+].
+
 inside workspace: Suite::Workspace -> Result[Text] [
   try Suite::addBoth workspace: workspace.
   try Suite::bindImports workspace: workspace
     requiring: #( "Main", "Owner", "Helper", "Text.Builder", "Text", "Text.UTF8" ).
+  bytes := try Suite::nest workspace: workspace relative: "bytes-builder" suite: "tests/builder/bytes".
+  try bindBytes workspace: bytes.
   (workspace compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: "passed, without a compiler" } ].
   try Suite::buildAndRun workspace: workspace flags: (List empty: Text) out: "builder-test"
     building: 10min running: 10min.
   report text: "Native capacity, formatting, ownership, 1,040 mixed steps and growth checks passed".
   line := try types workspace: workspace.
   report text: line.
+  try Suite::buildAndRun workspace: bytes flags: (List empty: Text) out: "bytes-builder" building: 10min running: 10min.
+  try Suite::buildAndRun workspace: bytes flags: #( "-O" ) out: "bytes-builder-fast" building: 10min running: 10min.
+  report text: "Bytes.Builder passed every call, limits, block edges, copies, a megabyte and 600 mixed rows".
   ret Ok { v: "passed" }.
 ].
 

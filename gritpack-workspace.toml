@@ -1,0 +1,89 @@
+schema = 2
+
+[resolution]
+workspace = "prefer-compatible"
+
+[[members]]
+path = "."
+adapter = "native"
+role = "publishable"
+
+[[members]]
+path = "tests/text"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/utf8"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/math"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/bits"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/real"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/random"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/path"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/ranges"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/builder"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/arena-mark"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/buffered"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/lines"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/ip"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/tcp"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/udp"
+adapter = "native"
+role = "tooling"
+
+[[members]]
+path = "tests/relay"
+adapter = "native"
+role = "tooling"

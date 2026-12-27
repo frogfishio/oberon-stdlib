@@ -1,11 +1,17 @@
-# Migrating to the Oberon standard library 1.0.0
+# Migrating to the Oberon standard library 1.x
 
 Use this guide to upgrade from 0.1.0 or a 1.0 release candidate. See the
-[public signatures](Signatures.md) for the 1.0.0 API.
+[public signatures](Signatures.md) for the API.
 
 For an existing project, set the dependency in `gritpack.toml` under
-`[dependencies]` to `"@oberon/stdlib" = "=1.0.0"`. Run `gritpack sync` and
+`[dependencies]` to `"@oberon/stdlib" = "^1.1.0"`. Run `gritpack sync` and
 `gritpack verify`, then commit the updated manifest and lock together.
+
+## From 1.0.0
+
+Nothing was removed or renamed, and nothing does anything else than before. If
+the lock stays at 1.0.0, one of your libraries asks for exactly that version.
+Take its next release.
 
 ## From 0.1.0
 

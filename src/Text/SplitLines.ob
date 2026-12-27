@@ -3,21 +3,27 @@ MODULE Text;
 (* A line remains while cursor < LEN(source), so the zero record and an
    empty source are both exhausted. Lines end at LF or CRLF. A bare CR is
    payload, as in IO.Lines. A final terminator does not start another line. *)
-TYPE LineScanner* = RECORD
-  source: STRING;
-  cursor: INTEGER
-END;
+TYPE
+  (** Where `NextLine` is in a text. `Lines` starts it. A new one has no lines. *)
+  LineScanner* = RECORD
+    source: STRING;
+    cursor: INTEGER
+  END;
 
+(** Forgets the text. `NextLine` then gives FALSE. *)
 PROCEDURE ResetLines*(VAR scan: LineScanner);
 BEGIN
   scan.source := ""; scan.cursor := 0
 END ResetLines;
 
+(** Starts to go through the lines of `s`. `NextLine` gives them. *)
 PROCEDURE Lines*(s: STRING; VAR scan: LineScanner);
 BEGIN
   scan.source := s; scan.cursor := 0
 END Lines;
 
+(** Sets `line` to the next one, without its end, which is LF or CRLF. FALSE after the last line, and then `line` is unchanged.
+    A line end at the end of the text does not begin another line, and an empty text has none. *)
 PROCEDURE NextLine*(VAR scan: LineScanner; VAR line: STRING): BOOLEAN;
 VAR active: BOOLEAN; stop, end: INTEGER;
 BEGIN

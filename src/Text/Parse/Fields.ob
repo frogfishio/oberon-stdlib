@@ -2,6 +2,8 @@ MODULE Text.Parse;
 IMPORT Bytes;
 
 (* Invalid coordinates have no diagnostic byte. Check before computing the end. *)
+(** Reads a decimal INTEGER with an optional sign from exactly this part of the array. Ok, MissingDigits, InvalidDigit, Overflow
+    or InvalidRange. *)
 PROCEDURE IntegerField*(src: ARRAY OF BYTE; part: Bytes.Range;
                         VAR value, errorAt: INTEGER): INTEGER;
 VAR status: INTEGER;
@@ -13,6 +15,7 @@ BEGIN
   RETURN status
 END IntegerField;
 
+(** Reads true or false, in small letters, from exactly this part of the array. Ok, InvalidBoolean or InvalidRange. *)
 PROCEDURE BooleanField*(src: ARRAY OF BYTE; part: Bytes.Range;
                         VAR value: BOOLEAN; VAR errorAt: INTEGER): INTEGER;
 VAR status: INTEGER;

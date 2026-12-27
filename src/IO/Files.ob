@@ -1,13 +1,50 @@
+(** Reads and writes files.
+
+    For a whole file take `ReadAll`, `ReadText`, `Replace`, `WriteText` or `Copy`. The writing ones put the new content into a
+    file beside the old one and then swap them, so another program sees the old file or the new one and never a half. For a file
+    piece by piece take `OpenRead` or one of its sisters, and call `Close` for each success.
+
+    Calls give a status of IO. After IO.Failed, `Reason`, `why` or the `Report` holds one of the names from None to CrossDevice.
+    After a failure or at the end a file stays stopped, but a full disk is a pause: free some room and go on. *)
 MODULE IO.Files;
 IMPORT IO, Bytes, H := Host.Files;
 
-CONST None* = 0; InvalidPath* = 1; InvalidLimit* = 2; Missing* = 3; Exists* = 4;
-      Denied* = 5; IsDirectory* = 6; WrongMode* = 7; Busy* = 8; Inactive* = 9;
-      TooLarge* = 10; StorageFull* = 11; Unsupported* = 12; Other* = 13; NoMemory* = 15;
-      CrossDevice* = 16;
-      HostCrossDevice = 14; (* Host.Files reports EXDEV as 14, which is InvalidUTF8 here. *)
-      Reading = 0; Exclusive = 1; Truncating = 2; Appending = 3;
-      MaxId = 9223372036854775807;
+CONST
+  (** There was no failure. For the `stage` of a `Report`: no step failed. *)
+  None* = 0;
+  (** The path is empty or has a 0X in it, or it cannot name a file. *)
+  InvalidPath* = 1;
+  (** A limit, a length or an offset is negative. *)
+  InvalidLimit* = 2;
+  (** There is no such file, or a directory on the way to it is missing. *)
+  Missing* = 3;
+  (** Something has this name already. *)
+  Exists* = 4;
+  (** The system does not allow it. *)
+  Denied* = 5;
+  (** It is a directory. *)
+  IsDirectory* = 6;
+  (** The file was not opened for this, such as writing after `OpenRead`. *)
+  WrongMode* = 7;
+  (** The variable has an open file already, or a replacement that is not finished. That one stays open. *)
+  Busy* = 8;
+  (** The file or the replacement is not open. *)
+  Inactive* = 9;
+  (** There is more than the limit allows, or a size is too large for an INTEGER. *)
+  TooLarge* = 10;
+  (** There is no room on the disk. *)
+  StorageFull* = 11;
+  (** The system or the file system cannot do this, or it is no regular file. *)
+  Unsupported* = 12;
+  (** Another failure of the system. *)
+  Other* = 13;
+  (** The system gave no memory. *)
+  NoMemory* = 15;
+  (** From `Rename`: the two names are on different file systems. Nothing moved. `Copy` can do it. *)
+  CrossDevice* = 16;
+  HostCrossDevice = 14; (* Host.Files reports EXDEV as 14, which is InvalidUTF8 here. *)
+  Reading = 0; Exclusive = 1; Truncating = 2; Appending = 3;
+  MaxId = 9223372036854775807; (* LIMITS.md#whole-number *)
 
 (* Only the live registries own pointers. File and Replacement copies hold
    non-recycled identities, so even a stale copy can be queried safely after
@@ -16,24 +53,29 @@ CONST None* = 0; InvalidPath* = 1; InvalidLimit* = 2; Missing* = 3; Exists* = 4;
    synced means a Sync of the staged writer succeeded and no write or
    truncation reached the host since. syncReason keeps the first failed Sync:
    a later success never makes that stage durable. *)
-TYPE File* = RECORD id, reason: INTEGER END;
-     Replacement* = RECORD id: INTEGER END;
-     Pending = POINTER TO Staging;
-     Staging = RECORD
-       id, file, closeReason, failStatus, failReason, syncReason: INTEGER;
-       closed, synced: BOOLEAN;
-       ticket: H.Stage;
-       next: Pending
-     END;
-     Entry = POINTER TO State;
-     State = RECORD
-       id, reason, terminal, cause, position: INTEGER;
-       writable, appending, positioned: BOOLEAN;
-       staged: Pending;
-       handle: H.Handle;
-       even, odd: Entry
-     END;
-VAR roots: ARRAY 32 OF Entry; pending: Pending; last: INTEGER;
+TYPE
+  (** An open file. `OpenRead`, `Create`, `OpenTruncate`, `OpenAppend` or `BeginReplace` opens it. A copy means the same open
+      file, with the same place in it. Before you open another one with it, call `Close`. *)
+  File* = RECORD id, reason: INTEGER END;
+  (** New content for a file that is not in its place yet. `BeginReplace` starts one, and `FinishReplace`, `FinishDurable` or
+      `CancelReplace` ends it. *)
+  Replacement* = RECORD id: INTEGER END;
+  Pending = POINTER TO Staging;
+  Staging = RECORD
+    id, file, closeReason, failStatus, failReason, syncReason: INTEGER;
+    closed, synced: BOOLEAN;
+    ticket: H.Stage;
+    next: Pending
+  END;
+  Entry = POINTER TO State;
+  State = RECORD
+    id, reason, terminal, cause, position: INTEGER;
+    writable, appending, positioned: BOOLEAN;
+    staged: Pending;
+    handle: H.Handle;
+    even, odd: Entry
+  END;
+VAR roots: ARRAY 32 OF Entry; pending: Pending; last: INTEGER; (* LIMITS.md#table-of-handles *)
 
 (* Each root consumes five low identity bits. Each subsequent edge
    consumes one more, so distinct positive 63-bit ids can share at most
@@ -100,6 +142,7 @@ BEGIN
   RETURN reason
 END Why;
 
+(** Why the last call with this file failed, or None. Ask before the next call with it. *)
 PROCEDURE Reason*(VAR f: File): INTEGER;
 VAR p: Entry; reason: INTEGER;
 BEGIN
@@ -163,18 +206,27 @@ BEGIN
   RETURN status
 END Acquire;
 
+(** Opens a regular file for reading. IO.Ok or IO.Failed. For a named pipe or a device the reason is Unsupported. On a Mac, a
+    program made with a compiler before 1.3.0 first waits there until somebody writes into the pipe. *)
 PROCEDURE OpenRead*(VAR f: File; path: STRING): INTEGER;
 BEGIN RETURN Acquire(f, path, Reading) END OpenRead;
 
+(** Makes a new file for writing. It fails with Exists if something has the name, and it changes nothing there. IO.Ok or
+    IO.Failed. *)
 PROCEDURE Create*(VAR f: File; path: STRING): INTEGER;
 BEGIN RETURN Acquire(f, path, Exclusive) END Create;
 
+(** Opens a file for writing and **empties it at once**. It makes the file if there is none. If the program stops halfway, the
+    old content is gone: `BeginReplace` keeps it until the new one is complete. IO.Ok or IO.Failed. *)
 PROCEDURE OpenTruncate*(VAR f: File; path: STRING): INTEGER;
 BEGIN RETURN Acquire(f, path, Truncating) END OpenTruncate;
 
+(** Opens a file for writing at its end, and makes it if there is none. IO.Ok or IO.Failed. *)
 PROCEDURE OpenAppend*(VAR f: File; path: STRING): INTEGER;
 BEGIN RETURN Acquire(f, path, Appending) END OpenAppend;
 
+(** Closes the file. IO.Ok, IO.Closed if it was not open, or IO.Failed. It is closed in each case. Look at the status after
+    writing: some failures show only here. *)
 PROCEDURE Close*(VAR f: File): INTEGER;
 VAR p: Entry; status: INTEGER;
 BEGIN
@@ -260,10 +312,8 @@ BEGIN
   RETURN result
 END Outcome;
 
-(* Observational: no host call and no change to Reason. FALSE for inactive
-   files, append handles (the kernel selects the end on every write) and
-   after a rejected provider count until a successful Seek sets the offset
-   again. FALSE preserves offset. *)
+(** Sets `offset` to where the next bytes come from or go to. FALSE if it is not known, as after `OpenAppend` or if the file is
+    not open, and then `offset` is unchanged. It does not change `Reason`. *)
 PROCEDURE Position*(VAR f: File; VAR offset: INTEGER): BOOLEAN;
 VAR p: Entry; known: BOOLEAN;
 BEGIN
@@ -272,6 +322,8 @@ BEGIN
   RETURN known
 END Position;
 
+(** Reads up to `count` bytes into `dst`, and sets `n` to how many. It may be fewer, so take `ReadExact` for an exact number.
+    IO.Ok, IO.End, IO.WouldBlock, IO.Closed, IO.Failed or IO.InvalidRange. *)
 PROCEDURE ReadSome*(VAR f: File; VAR dst: ARRAY OF BYTE;
                     start, count: INTEGER; VAR n: INTEGER): INTEGER;
 VAR p: Entry; status: INTEGER;
@@ -285,6 +337,8 @@ BEGIN
   RETURN status
 END ReadSome;
 
+(** Writes up to `count` bytes, and sets `n` to how many. It may be fewer, so take `WriteAll` for all of them. IO.Ok,
+    IO.NoSpace, IO.WouldBlock, IO.Closed, IO.Failed or IO.InvalidRange. *)
 PROCEDURE WriteSome*(VAR f: File; src: ARRAY OF BYTE;
                      start, count: INTEGER; VAR n: INTEGER): INTEGER;
 VAR p: Entry; status: INTEGER;

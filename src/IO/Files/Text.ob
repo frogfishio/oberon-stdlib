@@ -3,6 +3,8 @@ IMPORT IO, Text, U := Text.UTF8;
 
 (* Decode only a complete, successfully closed snapshot. Text.Decode
    preserves the caller's value on invalid or incomplete UTF-8. *)
+(** As `ReadAll`, for a file in UTF-8. Another one fails with InvalidUTF8, and `errorAt` says where. `value` changes only on
+    IO.Ok. *)
 PROCEDURE ReadText*(path: STRING; maxBytes: INTEGER; VAR value: STRING;
                     VAR report: Report): INTEGER;
 VAR data: BYTES; status: INTEGER;
@@ -16,6 +18,7 @@ BEGIN
   RETURN status
 END ReadText;
 
+(** As `Replace`, with the text in UTF-8. It adds no line end. *)
 PROCEDURE WriteText*(path, value: STRING; VAR report: Report): INTEGER;
 BEGIN
   RETURN Replace(path, Text.Encode(value), report)

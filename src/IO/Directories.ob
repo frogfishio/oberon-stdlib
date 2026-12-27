@@ -1,18 +1,72 @@
+(** Makes, removes and looks into directories, and goes through what is in them.
+
+    After IO.Failed, `why` or `Reason` tells the reason, one of the names from None to NotEmpty. Where a link stands as the last
+    part of a path, no call follows it. *)
 MODULE IO.Directories;
 IMPORT IO, H := Host.Directories;
 
-CONST None* = 0; InvalidPath* = 1; InvalidLimit* = 2; Missing* = 3; Exists* = 4;
-      Denied* = 5; NotDirectory* = 6; LinkRefused* = 7; Busy* = 8; Inactive* = 9;
-      TooLarge* = 10; UnrepresentableName* = 11; Unsupported* = 12; HostError* = 13;
-      EntryLimit* = 14; PathLimit* = 15; NoMemory* = 16; NotEmpty* = 17;
-      HostNotEmpty = 16; (* Host.Directories.Remove reports a nonempty directory as 16. *)
-      Regular* = 1; Directory* = 2; Link* = 3; Other* = 4;
-      Maximum = 9223372036854775807;
+CONST
+  (** There was no failure. *)
+  None* = 0;
+  (** The path is empty or has a 0X in it. For `Create`, `Ensure` and `Remove` also a path that ends with a separator, with . or
+      with .. *)
+  InvalidPath* = 1;
+  (** From `Walk`: a limit is negative, or `maxDepth` is 0. *)
+  InvalidLimit* = 2;
+  (** There is nothing with this name, or a directory on the way to it is missing. *)
+  Missing* = 3;
+  (** Something has this name already. *)
+  Exists* = 4;
+  (** The system does not allow it. *)
+  Denied* = 5;
+  (** It is something else than a directory. *)
+  NotDirectory* = 6;
+  (** The last part of the path is a link. *)
+  LinkRefused* = 7;
+  (** The cursor is open already, or the system still uses the directory. *)
+  Busy* = 8;
+  (** The cursor is not open. *)
+  Inactive* = 9;
+  (** A size or a count is too large for an INTEGER. *)
+  TooLarge* = 10;
+  (** A name is not valid text, so a STRING cannot hold it. *)
+  UnrepresentableName* = 11;
+  (** The system or the file system cannot do this. *)
+  Unsupported* = 12;
+  (** Another failure of the system. *)
+  HostError* = 13;
+  (** There are more entries than `maxEntries`. *)
+  EntryLimit* = 14;
+  (** A path is longer than `maxPathBytes`. *)
+  PathLimit* = 15;
+  (** The system gave no memory. *)
+  NoMemory* = 16;
+  (** From `Remove`: there is still something in it. *)
+  NotEmpty* = 17;
+  HostNotEmpty = 16; (* Host.Directories.Remove reports a nonempty directory as 16. *)
+  (** For `kind`: a file. *)
+  Regular* = 1;
+  (** For `kind`: a directory. *)
+  Directory* = 2;
+  (** For `kind`: a symbolic link, whatever it points to. *)
+  Link* = 3;
+  (** For `kind`: something else, such as a device or a socket. *)
+  Other* = 4;
+  Maximum = 9223372036854775807; (* LIMITS.md#whole-number *)
 
-TYPE Info* = RECORD kind*: INTEGER; hasSize*: BOOLEAN; size*: INTEGER END;
-     Limits* = RECORD maxDepth*, maxEntries*, maxPathBytes*: INTEGER END;
-     Entry* = RECORD name*, relative*: STRING; kind*, depth*: INTEGER END;
-     Cursor* = RECORD id, status, reason: INTEGER END;
+TYPE
+  (** What `Inspect` finds. `kind`: Regular, Directory, Link or Other. `size`: the bytes of a file. `hasSize`: whether `size`
+      means something, which is only so for Regular. *)
+  Info* = RECORD kind*: INTEGER; hasSize*: BOOLEAN; size*: INTEGER END;
+  (** How far `Walk` goes. `maxDepth`: 1 for the entries of the directory itself, 2 to go one level down, and so on.
+      `maxEntries` and `maxPathBytes`: more entries, or a longer `relative` in UTF-8, stop the walk with a failure. All of them
+      are 0 at first, which `Walk` refuses. *)
+  Limits* = RECORD maxDepth*, maxEntries*, maxPathBytes*: INTEGER END;
+  (** One thing that `Next` finds. `name`: its own name. `relative`: its path from the directory where the walk began. `kind`:
+      Regular, Directory, Link or Other. `depth`: 1 in that directory itself, 2 one level below. *)
+  Entry* = RECORD name*, relative*: STRING; kind*, depth*: INTEGER END;
+  (** Goes through a directory. `Open` or `Walk` starts it, and it needs a `Close` in the end. A copy means the same cursor. *)
+  Cursor* = RECORD id, status, reason: INTEGER END;
 
 (* A named path also needs a final entry other than "." or "..", and no
    trailing separator. *)
@@ -27,7 +81,7 @@ BEGIN
   IF ok & named THEN
     ok := first < LEN(path);
     IF ok & (path[first] = ".") THEN
-      ok := (LEN(path) - first > 2) OR ((LEN(path) - first = 2) & (path[first+1] # "."))
+      ok := (LEN(path) - first > 2) OR ((LEN(path) - first = 2) & (path[first+1] # ".")) (* LIMITS.md#beginning-of-a-path *)
     END
   END;
   RETURN ok
@@ -40,12 +94,16 @@ BEGIN
   RETURN status
 END Result;
 
+(** Makes one directory. The one above it must exist. If something has the name already it fails with Exists: `Ensure` takes a
+    directory that is there. IO.Ok or IO.Failed. *)
 PROCEDURE Create*(path: STRING; VAR why: INTEGER): INTEGER;
 BEGIN
   IF Valid(path, TRUE) THEN why := H.Create(path) ELSE why := InvalidPath END;
   RETURN Result(why)
 END Create;
 
+(** Tells what a path is and how large. A link is not followed: its kind is Link. IO.Ok or IO.Failed. `info` changes only on
+    IO.Ok. *)
 PROCEDURE Inspect*(path: STRING; VAR info: Info; VAR why: INTEGER): INTEGER;
 VAR kind, size: INTEGER;
 BEGIN
@@ -61,6 +119,9 @@ BEGIN
   RETURN Result(why)
 END Inspect;
 
+(** Sets `present` to whether something has this name. A link counts, also one to nowhere. IO.Failed if the system does not say,
+    and then `present` is unchanged. By the time you use the answer it can be wrong: to make a new file call `Create` of
+    IO.Files at once. *)
 PROCEDURE CheckExists*(path: STRING; VAR present: BOOLEAN; VAR why: INTEGER): INTEGER;
 VAR info: Info;
 BEGIN
@@ -70,6 +131,8 @@ BEGIN
   RETURN Result(why)
 END CheckExists;
 
+(** Makes the directory unless it is there. The one above it must exist. IO.Ok or IO.Failed, with NotDirectory or LinkRefused if
+    something else has the name. *)
 PROCEDURE Ensure*(path: STRING; VAR why: INTEGER): INTEGER;
 VAR info: Info;
 BEGIN
@@ -83,11 +146,7 @@ BEGIN
   RETURN Result(why)
 END Ensure;
 
-(* Remove one empty directory with a single host removal. Never recursive:
-   a directory with entries gives NotEmpty and is left intact. A final link
-   is refused with LinkRefused and never followed, and a final non-directory
-   gives NotDirectory. Missing, Denied and Busy pass through; a host value
-   outside the directory reasons gives HostError. *)
+(** Removes one empty directory. It never removes what is in it: then it fails with NotEmpty. IO.Ok or IO.Failed. *)
 PROCEDURE Remove*(path: STRING; VAR why: INTEGER): INTEGER;
 BEGIN
   IF Valid(path, TRUE) THEN

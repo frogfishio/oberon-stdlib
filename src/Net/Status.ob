@@ -1,8 +1,10 @@
+(** Turns the numbers of the runtime into statuses of IO, for Net.TCP and Net.UDP. A program does not need it. *)
 MODULE Net.Status;
 IMPORT IO;
 
 (* Only the checked Host.Net and Host.Events ABI uses these numbers.
    In particular, host 8 is busy and host 1 is legal only on a read. *)
+(** The status of IO for a number of the runtime. ProviderError for one that it does not know. *)
 PROCEDURE FromHost*(code: INTEGER): INTEGER;
 VAR status: INTEGER;
 BEGIN
@@ -18,6 +20,8 @@ END FromHost;
 
 (* A single host call reports either progress or a stop. Reject an
    impossible count before the caller can advance a ring or cursor. *)
+(** The status of one read or write by the runtime. `n` is how many bytes it reported of `requested`. ProviderError if that
+    cannot be, and then `n` becomes 0. NoProgress if it reported success and no bytes. `reading` allows End. *)
 PROCEDURE Transfer*(code, requested: INTEGER; reading: BOOLEAN; VAR n: INTEGER): INTEGER;
 VAR status: INTEGER;
 BEGIN

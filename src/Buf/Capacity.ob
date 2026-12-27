@@ -1,6 +1,7 @@
 MODULE Buf;
 
 (* Only the first used bytes are live. Never subtract an unchecked length. *)
+(** How many bytes still fit behind the first `used` ones, or -1 if `used` is negative or larger than the array. *)
 PROCEDURE Available*(data: ARRAY OF BYTE; used: INTEGER): INTEGER;
 VAR room: INTEGER;
 BEGIN
@@ -9,6 +10,7 @@ BEGIN
   RETURN room
 END Available;
 
+(** Adds one byte. FALSE if the array is full, and then nothing changes. *)
 PROCEDURE AppendByte*(VAR dst: ARRAY OF BYTE; VAR used: INTEGER; value: BYTE): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN
@@ -17,7 +19,8 @@ BEGIN
   RETURN ok
 END AppendByte;
 
-(* Shrinking changes only the live length. It never erases or exposes bytes. *)
+(** Keeps the first `length` bytes. FALSE if `length` is negative or larger than `used`, and then nothing changes. The bytes
+    behind it stay in the array, so overwrite a secret yourself. *)
 PROCEDURE Truncate*(VAR dst: ARRAY OF BYTE; VAR used: INTEGER; length: INTEGER): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN

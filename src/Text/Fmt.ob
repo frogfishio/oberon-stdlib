@@ -1,6 +1,12 @@
 (* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
 (* SPDX-License-Identifier: MIT *)
 
+(** Numbers and texts in columns: with a width, on the left, on the right or in the middle, in any base, and with a fixed number
+    of places.
+
+    The first group gives a STRING. The calls that begin with Append add to a Text.Builder instead. When a call fails, the
+    result or the builder is unchanged. A width counts characters of Unicode, not what they take on the screen: an accent of its
+    own counts too. *)
 MODULE Text.Fmt;
 (* Formatted fields: minimum width, alignment, fill, integer base and fixed
    places (TEXT-FMT.md). Each call builds one complete field, validating every
@@ -11,26 +17,54 @@ MODULE Text.Fmt;
 IMPORT Text, B := Text.Builder, R := Text.Real, U := Text.UTF8;
 
 CONST
-  Ok* = 0; InvalidWidth* = 1; InvalidAlign* = 2; InvalidBase* = 3;
-  InvalidPrecision* = 4; NonFinite* = 5; TooLarge* = 6; NoSpace* = 7;
-  Right* = 0; Left* = 1; Center* = 2;
-  MaxWidth* = 4096; MaxPlaces* = R.MaxPlaces;
+  (** It worked. *)
+  Ok* = 0;
+  (** `width` is negative, or above MaxWidth where the result is a STRING. *)
+  InvalidWidth* = 1;
+  (** `align` is not Right, Left or Center. *)
+  InvalidAlign* = 2;
+  (** The base is not from 2 to 36. *)
+  InvalidBase* = 3;
+  (** `places` is not from 0 to MaxPlaces. *)
+  InvalidPrecision* = 4;
+  (** The value is infinite or NaN. *)
+  NonFinite* = 5;
+  (** The field would be too long for any memory. *)
+  TooLarge* = 6;
+  (** The field does not fit in what the builder has left. *)
+  NoSpace* = 7;
+  (** For `align`: the content stands on the right. *)
+  Right* = 0;
+  (** For `align`: the content stands on the left. *)
+  Left* = 1;
+  (** For `align`: the content stands in the middle, one place to the left if it cannot be even. *)
+  Center* = 2;
+  (** The largest width of a field that becomes a STRING. *)
+  MaxWidth* = 4096; (* LIMITS.md#width-of-a-field *)
+  (** The most places behind the point. *)
+  MaxPlaces* = R.MaxPlaces;
   (* Direct results have no caller budget. Builders supply available bytes. *)
   Direct = -1;
-  MaxScalars = 2305843009213693951;  (* same expansion bound as Text.Repeat *)
-  MaxInt = 9223372036854775807;
-  MaxFinite = 1.7976931348623157E+308;
+  MaxScalars = 2305843009213693951;  (* same expansion bound as Text.Repeat *) (* LIMITS.md#largest-text *)
+  MaxInt = 9223372036854775807; (* LIMITS.md#whole-number *)
+  MaxFinite = 1.7976931348623157E+308; (* LIMITS.md#largest-real *)
 
-TYPE Style* = RECORD
-  width*, align*: INTEGER;
-  fill*: CHAR          (* 0X selects a space *)
-END;
+TYPE
+  (** How a field looks. A new one is the same as after `Default`: no width, on the right, filled with spaces.
 
+      `width`: the least number of characters. A longer content is never cut. `align`: Right, Left or Center. `fill`: the
+      character that fills the rest, and 0X means a space. With "0" and Right, a minus sign stands before the zeros. *)
+  Style* = RECORD
+    width*, align*: INTEGER;
+    fill*: CHAR          (* 0X selects a space *)
+  END;
+
+(** Sets no width, Right, and spaces. *)
 PROCEDURE Default*(VAR style: Style);
 BEGIN style.width := 0; style.align := Right; style.fill := 0X
 END Default;
 
-(* Lowercase base-16 spelling with a minus sign for negatives. *)
+(** The number in base 16 with small letters and without a prefix. A negative one has a minus sign: -1 gives -1, not ffff. *)
 PROCEDURE Hex*(value: INTEGER): STRING;
 BEGIN RETURN Text.FromIntBase(value, 16)
 END Hex;
@@ -88,7 +122,7 @@ PROCEDURE IntContent(value, base: INTEGER; style: Style; room: INTEGER; VAR fiel
 VAR status: INTEGER;
 BEGIN
   status := CheckStyle(style, room);
-  IF (status = Ok) & ((base < 2) OR (base > 36)) THEN status := InvalidBase END;
+  IF (status = Ok) & ((base < 2) OR (base > 36)) THEN status := InvalidBase END; (* LIMITS.md#bases *)
   IF status = Ok THEN status := Layout(Text.FromIntBase(value, base), TRUE, style, room, field) END;
   RETURN status
 END IntContent;
@@ -129,6 +163,7 @@ END Commit;
 
 (* Text passes through unchanged, including NUL, line breaks and combining
    marks; width counts scalars. *)
+(** Sets `result` to a text in a field. Ok, InvalidWidth, InvalidAlign or TooLarge. *)
 PROCEDURE TextField*(value: STRING; style: Style; VAR result: STRING): INTEGER;
 VAR field: STRING; status: INTEGER;
 BEGIN
@@ -137,6 +172,7 @@ BEGIN
   RETURN status
 END TextField;
 
+(** Sets `result` to a number in base 2 to 36 in a field. Ok, InvalidWidth, InvalidAlign, InvalidBase or TooLarge. *)
 PROCEDURE Int*(value, base: INTEGER; style: Style; VAR result: STRING): INTEGER;
 VAR field: STRING; status: INTEGER;
 BEGIN
@@ -145,6 +181,8 @@ BEGIN
   RETURN status
 END Int;
 
+(** Sets `result` to a number with exactly so many places behind the point, in a field. It rounds to the nearest, and what is
+    exactly in the middle to the even digit. Ok, InvalidWidth, InvalidAlign, InvalidPrecision, NonFinite or TooLarge. *)
 PROCEDURE Fixed*(value: REAL; places: INTEGER; style: Style; VAR result: STRING): INTEGER;
 VAR field: STRING; status: INTEGER;
 BEGIN
@@ -153,6 +191,7 @@ BEGIN
   RETURN status
 END Fixed;
 
+(** Adds a text in a field to a builder. As `TextField`, and NoSpace if it does not fit. *)
 PROCEDURE AppendText*(VAR b: B.Builder; value: STRING; style: Style): INTEGER;
 VAR field: STRING; status: INTEGER;
 BEGIN
@@ -161,6 +200,7 @@ BEGIN
   RETURN Commit(b, status, field)
 END AppendText;
 
+(** Adds a number in base 2 to 36 in a field to a builder. As `Int`, and NoSpace if it does not fit. *)
 PROCEDURE AppendInt*(VAR b: B.Builder; value, base: INTEGER; style: Style): INTEGER;
 VAR field: STRING; status: INTEGER;
 BEGIN
@@ -169,6 +209,8 @@ BEGIN
   RETURN Commit(b, status, field)
 END AppendInt;
 
+(** Adds a number with exactly so many places behind the point, in a field, to a builder. As `Fixed`, and NoSpace if it does not
+    fit. *)
 PROCEDURE AppendFixed*(VAR b: B.Builder; value: REAL; places: INTEGER; style: Style): INTEGER;
 VAR field: STRING; status: INTEGER;
 BEGIN

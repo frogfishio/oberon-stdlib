@@ -1,17 +1,28 @@
+(** A ring of bytes in an array of yours: what one side writes, the other reads in the same order. It needs no heap and does no
+    input or output.
+
+    The `Buffer` holds only the places, and the array comes with each call. Always give the same array, and another one for
+    `dst` or `src`. The statuses are those of IO: WouldBlock from an empty buffer when you read and from a full one when you
+    write. *)
 MODULE IO.Buffered;
 IMPORT IO, Bytes;
 
 (* Keep one cursor with its caller-owned array. No data reference escapes. *)
-TYPE Buffer* = RECORD capacity, head, tail, used: INTEGER END;
+TYPE
+  (** Where the ring begins and ends. Call `Init` first. Until then the calls give IO.Closed. *)
+  Buffer* = RECORD capacity, head, tail, used: INTEGER END;
 
+(** Starts empty, for an array of this length. An empty array leaves the buffer closed. *)
 PROCEDURE Init*(VAR b: Buffer; storage: ARRAY OF BYTE);
 BEGIN
   b.capacity := LEN(storage); b.head := 0; b.tail := 0; b.used := 0
 END Init;
 
+(** How many bytes wait to be read. *)
 PROCEDURE Pending*(b: Buffer): INTEGER;
 BEGIN RETURN b.used END Pending;
 
+(** How many bytes still fit. *)
 PROCEDURE Available*(b: Buffer): INTEGER;
 BEGIN RETURN b.capacity - b.used END Available;
 
@@ -21,7 +32,9 @@ BEGIN
   RETURN count
 END Span;
 
-(* Windows end at the physical boundary even when more bytes wrap around. *)
+(** Sets `part` to the bytes that come next and lie in one piece in the array, for reading without a copy. More may follow at
+    the start of the array. Say with `Consume` how many you took. IO.Ok, IO.WouldBlock if there are none, or IO.Closed. `part`
+    changes only on IO.Ok. *)
 PROCEDURE Readable*(b: Buffer; VAR part: Bytes.Range): INTEGER;
 VAR status: INTEGER;
 BEGIN
@@ -34,6 +47,8 @@ BEGIN
   RETURN status
 END Readable;
 
+(** Sets `part` to free room in one piece, for writing without a copy. Say with `Commit` how many bytes you put there. IO.Ok,
+    IO.WouldBlock if it is full, or IO.Closed. `part` changes only on IO.Ok. *)
 PROCEDURE Writable*(b: Buffer; VAR part: Bytes.Range): INTEGER;
 VAR status: INTEGER;
 BEGIN
@@ -46,6 +61,7 @@ BEGIN
   RETURN status
 END Writable;
 
+(** Takes the next `count` bytes off. FALSE if that is more than `Readable` gives, and then nothing changes. *)
 PROCEDURE Consume*(VAR b: Buffer; count: INTEGER): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN
@@ -57,6 +73,8 @@ BEGIN
   RETURN ok
 END Consume;
 
+(** Adds the `count` bytes that you put into the room of `Writable`. FALSE if that is more than it gives, and then nothing
+    changes. *)
 PROCEDURE Commit*(VAR b: Buffer; count: INTEGER): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN
@@ -68,8 +86,8 @@ BEGIN
   RETURN ok
 END Commit;
 
-(* Copy at most one contiguous span. Keep the transfer array disjoint
-   from storage. Empty reads and full writes can resume after progress. *)
+(** Moves up to `count` bytes into `dst`, and sets `n` to how many. It may be fewer although more wait, where the ring wraps.
+    IO.Ok, IO.WouldBlock if there are none, IO.Closed, or IO.InvalidRange, also for an array of another length. *)
 PROCEDURE ReadSome*(VAR b: Buffer; storage: ARRAY OF BYTE; VAR dst: ARRAY OF BYTE;
                     start, count: INTEGER; VAR n: INTEGER): INTEGER;
 VAR part: Bytes.Range; status: INTEGER;
@@ -90,6 +108,8 @@ BEGIN
   RETURN status
 END ReadSome;
 
+(** Moves up to `count` bytes from `src` into the buffer, and sets `n` to how many. It may be fewer although more fit, where the
+    ring wraps. IO.Ok, IO.WouldBlock if it is full, IO.Closed, or IO.InvalidRange, also for an array of another length. *)
 PROCEDURE WriteSome*(VAR b: Buffer; VAR storage: ARRAY OF BYTE; src: ARRAY OF BYTE;
                      start, count: INTEGER; VAR n: INTEGER): INTEGER;
 VAR part: Bytes.Range; status: INTEGER;

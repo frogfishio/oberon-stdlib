@@ -1,4 +1,4 @@
-# Standard library · 1.0.0
+# Standard library · 1.1.0
 
 The [1.0 completion plan](STDLIB-1.0.md) records the proposed release scope, decisions and acceptance gates. This file tracks the next implementation tasks.
 
@@ -9,7 +9,113 @@ The [1.0 completion plan](STDLIB-1.0.md) records the proposed release scope, dec
 
 The [RC4 review](RC4.md) and [previous release checklist](STDLIB-1.0.md#10-release-evidence) preserve the original evidence. The owner deferred further qualification for this release.
 
-## 1.1 research
+## 1.2 · a stranger's path that stays in a folder
+
+- [ ] Add a call to Path that joins a name from outside, such as from a request, an archive or a form, to a folder of ours and refuses
+  to leave it. `Join` follows `..` out of the folder, which is right for paths of our own.
+
+  The heading to agree on:
+
+```oberon
+PROCEDURE Inside*(flavor: INTEGER; folder, name: STRING; VAR result: STRING): INTEGER;
+```
+
+  - Ok, and `result` is the folder with the name behind it, without `.` and `..`. `result` changes only on Ok and Folder.
+  - Folder, a new status, if the name means the folder itself, such as an empty one, `.` or `a/..`. `result` is the folder. A server
+    asks for it in one line and sends its start page. A program that deletes or overwrites what a stranger names must not get its
+    whole folder with Ok.
+  - Outside, a new status, if the name climbs above the folder anywhere, also when it comes back: `a/../../data/b`.
+  - AnchoredChild if the name starts at a root or names a drive. InvalidPath, InvalidFlavor, Unsupported, TooLarge and NoMemory as with
+    `Join`. A `..` in the folder itself is allowed, since the folder is ours.
+  - To decide: whether Windows also refuses names that the system reads in its own way, such as `NUL`, and names that end in a dot or
+    a blank.
+
+  What it cannot promise, because Path never looks at the disk:
+
+  - A link inside the folder can lead out of it, and `result` goes through it. Only opening the path step by step without following
+    links prevents that, which needs a call of the system that we do not have.
+  - Somebody who can write in the folder can put a link there after the check.
+  - It does not say that the file exists, or that two different names are not the same file, as with small and capital letters on a Mac.
+
+  Tests: every place for `..`, both separators under both flavors, a drive and a share as the name, 0X, a folder that is `/`, `.` or
+  `../data`, `result` unchanged after each refusal, and Folder for
+  every name that means the folder.
+
+## 1.2 · STOPGAP numbers
+
+Each number stands in LIMITS.md, and nobody recorded why it is what it is. All of these must be additions: 1.x never changes what a
+call does.
+
+- [ ] STOPGAP, away in 1.2: `MaxPlaces` = 18 in Text.Real and Text.Fmt. 1.0E-20 becomes 0 with 18 zeros behind the point, and there is
+  no way to ask for more. `MaxPlaces` and `FixedMaxBytes` are constants that programs size arrays with, so they stay and a new call
+  takes more places. The smallest REAL has 1,074.
+- [ ] STOPGAP, away in 1.2: `MaxLineBytes` = 4096 in IO.Files.Lines and IO.Memory.Lines. A longer line of data is refused. Add an
+  opening call that takes the longest line, and keep 4096 for `Open`.
+- [ ] STOPGAP, away in 1.2: blocks of 512 bytes in `ReadAll`, `Replace`, the line readers and the console, and 4096 in `Copy`. Each
+  block is a call of the system. A copy of 32 MiB on a Mac took about 680 ms with 512,
+  140 ms with 4096 and 62 ms with 32768 (28 December 2026, with other work running). Measure on Linux too, then choose one with its
+  reason. No caller sees the change.
+- [ ] `IO.Fmt.HexPrefix` ends at an offset of 2^32 - 1, and its -1 does not say why. Add a call that takes any offset and gives a status.
+
+## 1.2 · wish: a clock that runs on while the computer sleeps
+
+Nobody has promised this yet. It needs a new call in Host, so in the compiler.
+
+- [ ] `Time.Now` stands still while the computer sleeps. A program that asks whether 15 minutes are over gets the wrong answer
+  after a closed laptop: a login that should have ended still counts. `Wall` is no way out, since somebody can set it back.
+  Both systems leave the sleep out today: Linux with CLOCK_MONOTONIC, the Mac with CLOCK_UPTIME_RAW. The text of `Time` says so
+  since 1.1.0.
+  - A second clock counts it: CLOCK_BOOTTIME on Linux, and on the Mac CLOCK_MONOTONIC_RAW or mach_continuous_time. The name
+    CLOCK_MONOTONIC_RAW alone will not do for both: on Linux that clock leaves the sleep out too.
+  - `Now` keeps its meaning. A time limit for work of the computer itself is right as it is.
+  - An `Instant` of one clock must not be compared with one of the other. Decide whether the new clock gets a type of its own.
+  - A wait of the system for so many milliseconds is a separate question: look at what it does
+    during sleep before promising anything.
+
+## 1.2 · wish: who can read an open file
+
+Nobody has promised this yet. It needs support in Host.Files, so in the compiler.
+
+- [ ] A program that reads a secret, such as a key file or a file with passwords, should be able to refuse one that other users can
+  read. `IO.Files` tells the size of an open file, but not its mode or its owner. To ask about the name instead would say nothing
+  sure: a moment later another file can have that name.
+
+```oberon
+TYPE Access* = RECORD mode*, owner*: INTEGER END;
+PROCEDURE AccessOf*(VAR f: File; VAR access: Access): INTEGER;   (* in IO.Files *)
+PROCEDURE EffectiveUser*(VAR user: INTEGER): INTEGER;            (* in Process *)
+```
+
+  - `mode` has the lowest 12 bits, so 180H stands for 0600. `owner` is the number of the user.
+  - `AccessOf` asks about the open file and not its name, as `Size` does. IO.Ok, IO.Closed, or IO.Failed, with Unsupported as the reason
+    on Windows. `access` changes only on IO.Ok.
+  - `EffectiveUser` gives a status of Process, and Unsupported on Windows. `user` changes only on Ok.
+  - The text must say that an access list beyond the mode, as on a Mac or over NFS, stays unseen.
+
+## 1.2 · wish: lock an open file
+
+Nobody has promised this yet. It needs a new call in Host.Files, so in the compiler. It comes from oberon-kv.
+
+- [ ] A program that replaces a store wants to open a small file that is never deleted, lock it, check and replace the store, and
+  close it.
+  - An exclusive lock on an open `File`, in two forms: one waits until it has the lock, and one answers at once if somebody else has
+    it, with a status or a reason of its own and not a plain IO.Failed.
+  - The system frees the lock when the File is closed and when the program ends, also when it is killed. Nothing is left to clean up.
+  - Two Files that the same program opened separately exclude each other too. `flock` on Linux and the Mac does this. The older record
+    locks of `fcntl` belong to the whole process and do not. Windows has `LockFileEx`.
+  - A file system that cannot lock gives Unsupported, never a silent success.
+  - The text says that only programs that ask for the lock are kept out, and what is not promised on a network file system.
+  - A shared lock for readers is not needed yet.
+
+## 1.2 · wish: what a link names
+
+Nobody has promised this yet. It may need support in Host, so in the compiler. It comes from oberon-kv.
+
+- [ ] `IO.Directories.Inspect` says Link and nothing about the file that the link names. A second form follows links, and gives
+  Missing for a link that leads nowhere. It is not urgent: `OpenRead` refuses a named pipe, also behind a link, without waiting,
+  except on a Mac with a compiler before 1.3.0.
+
+## Later research
 
 - [ ] Evaluate [typed, generation-checked record tokens](../oberon-bench/ARENA-LOOKUP.md) after 1.0. Preserve recoverable stale-handle results and the current trapping rules for stale pointers. Keep the indexed owner tree for RC4. No new compiler dependency or syntax is approved.
 

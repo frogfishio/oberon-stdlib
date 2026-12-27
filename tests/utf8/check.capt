@@ -342,7 +342,7 @@ inside workspace: Suite::Workspace -> Result[Text] [
   try Suite::requireSources graph: graph files: #( "Text/UTF8/Decode.ob", "Text/UTF8/Encode.ob",
     "Text/UTF8/Ranges.ob", "Text/Core.ob", "Text/Search.ob", "CoreText.ob", "Text/Fields.ob",
     "Text/Replace.ob", "ScanText.ob", "Text/Conversions.ob", "ConvertText.ob", "Text/Format.ob",
-    "IO/Fmt/Decimal.ob", "Text/Codec.ob", "Values.ob", "Main.ob", "Fields.ob", "Text.ob", "Vectors.ob" ).
+    "IO/Fmt/Decimal.ob", "Text/Codec.ob", "Values.ob", "Blocks.ob", "Main.ob", "Fields.ob", "Text.ob", "Vectors.ob" ).
   (workspace compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: "passed, without a compiler" } ].
   try Suite::buildAndRun workspace: workspace flags: (List empty: Text) out: "utf8-test"
     building: 10min running: 10min.

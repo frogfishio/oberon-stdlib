@@ -1,4 +1,10 @@
 .gritpack/
 target/
+/packages/
+/gritpack.lock
 
 /.bosun/
+/observer.*
+/observations/
+/bar.json
+/.observer/

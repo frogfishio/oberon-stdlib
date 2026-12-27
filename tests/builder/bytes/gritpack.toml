@@ -1,0 +1,10 @@
+[package]
+name = "@oberon/test-bytes-builder"
+version = "0.1.0"
+dialect = "oberon/07z"
+encoding = "source/utf8"
+description = "Bytes.Builder: every call, limits, block edges, copies and growth."
+files = ["src/**"]
+
+[dependencies]
+"@oberon/stdlib" = "=1.1.0"

@@ -2,20 +2,33 @@ MODULE Net.TCP;
 IMPORT E := Host.Events, S := Net.Status;
 
 (* Narrow bridge for event adapters. Neither socket identity escapes. *)
-CONST Readable* = 1; Writable* = 2; Both* = 3;
+CONST
+  (** For `interest`: tell when there is something to read, or the end. *)
+  Readable* = 1;
+  (** For `interest`: tell when it takes bytes, or when `Connect` is done. *)
+  Writable* = 2;
+  (** For `interest`: Readable and Writable. *)
+  Both* = 3;
 
+(** Adds the connection to a set of Host.Events, which waits for many at once. `interest`: Readable, Writable or Both. `token`:
+    a number above 0 of your own that the event brings back, another one for each connection. An event only says that it is
+    worth trying: the call can still give IO.WouldBlock. *)
 PROCEDURE Watch*(VAR events: E.Handle; VAR stream: Stream; interest, token: INTEGER): INTEGER;
 BEGIN RETURN S.FromHost(E.Add(events, stream.handle, interest, token)) END Watch;
 
+(** Changes what the set waits for on this connection, or its token. *)
 PROCEDURE Modify*(VAR events: E.Handle; VAR stream: Stream; interest, token: INTEGER): INTEGER;
 BEGIN RETURN S.FromHost(E.Modify(events, stream.handle, interest, token)) END Modify;
 
+(** Takes the connection out of the set. It stays open. `Close` takes it out too. *)
 PROCEDURE Unwatch*(VAR events: E.Handle; VAR stream: Stream): INTEGER;
 BEGIN RETURN S.FromHost(E.Remove(events, stream.handle)) END Unwatch;
 
+(** Adds a listener to a set of Host.Events. An event says that `Accept` is worth trying. `token`: as for `Watch`. *)
 PROCEDURE WatchListener*(VAR events: E.Handle; VAR listener: Listener; token: INTEGER): INTEGER;
 BEGIN RETURN S.FromHost(E.Add(events, listener.handle, Readable, token)) END WatchListener;
 
+(** Takes the listener out of the set. It stays open. *)
 PROCEDURE UnwatchListener*(VAR events: E.Handle; VAR listener: Listener): INTEGER;
 BEGIN RETURN S.FromHost(E.Remove(events, listener.handle)) END UnwatchListener;
 

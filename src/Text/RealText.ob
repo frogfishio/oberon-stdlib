@@ -9,6 +9,10 @@ IMPORT R := Text.Real;
    Text.Parse's: Ok, MissingDigits, InvalidDigit and Overflow (at 0), and
    InvalidRange (-1) beyond Text.Real.MaxUnits scalars. value is written only
    on Ok. *)
+(** Reads a decimal number with an optional sign, point and exponent, such as -1.5e-3, and gives the nearest REAL. There must be
+    a digit on both sides of a point. The status is one of Text.Parse: Ok, MissingDigits, InvalidDigit, or Overflow if it is
+    beyond the largest REAL. `errorAt` is the place where it goes wrong, or -1. `value` changes only on Ok. It reads no nan and
+    no infinity. *)
 PROCEDURE ParseReal*(s: STRING; VAR value: REAL; VAR errorAt: INTEGER): INTEGER;
 VAR scan: R.Scanner; i: INTEGER;
 BEGIN
@@ -20,6 +24,8 @@ END ParseReal;
 (* The shortest spelling that ParseReal reads back to the same bits. A
    nonfinite value traps: a STRING has no refusal value. Test with
    Math.IsFinite or use Text.Real.FormatBytes, which returns -1. *)
+(** The shortest text that `ParseReal` reads back as the same REAL. **Infinity and NaN stop the program**: ask Math.IsFinite
+    before. *)
 PROCEDURE FromReal*(value: REAL): STRING;
 VAR bytes: ARRAY R.MaxBytes OF BYTE; chars: ARRAY R.MaxBytes + 1 OF CHAR; count, i: INTEGER;
 BEGIN

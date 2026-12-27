@@ -17,22 +17,29 @@ BEGIN
   RETURN order
 END CompareSpans;
 
+(** -1, 0 or 1 as `a` comes before `b`, is equal to it or comes after it. The first different byte decides. If there is none,
+    the shorter one comes first. *)
 PROCEDURE Compare*(a, b: ARRAY OF BYTE): INTEGER;
 BEGIN
   RETURN CompareSpans(a, 0, LEN(a), b, 0, LEN(b))
 END Compare;
 
+(** Whether both arrays have the same length and the same bytes. It takes the whole arrays, also what lies behind the live
+    bytes. It stops at the first difference, so do not compare secrets with it. *)
 PROCEDURE Equal*(a, b: ARRAY OF BYTE): BOOLEAN;
 BEGIN
   RETURN (LEN(a) = LEN(b)) & (Compare(a, b) = 0)
 END Equal;
 
+(** Whether `src` begins with all bytes of `prefix`. An empty prefix always fits. *)
 PROCEDURE StartsWith*(src, prefix: ARRAY OF BYTE): BOOLEAN;
 BEGIN
   RETURN (LEN(prefix) <= LEN(src))
          & (CompareSpans(src, 0, LEN(prefix), prefix, 0, LEN(prefix)) = 0)
 END StartsWith;
 
+(** Whether `src` ends with all bytes of `suffix`. An empty suffix always fits. It looks at the end of the whole array, not of
+    the live bytes. *)
 PROCEDURE EndsWith*(src, suffix: ARRAY OF BYTE): BOOLEAN;
 BEGIN
   RETURN (LEN(suffix) <= LEN(src))
@@ -48,6 +55,7 @@ BEGIN
   RETURN i
 END ScanByte;
 
+(** The first index of `value`, or -1. It searches the whole array. *)
 PROCEDURE FindByte*(src: ARRAY OF BYTE; value: BYTE): INTEGER;
 BEGIN
   RETURN ScanByte(src, 0, LEN(src), value)
@@ -135,11 +143,14 @@ BEGIN
   RETURN index
 END Locate;
 
+(** The first index where all bytes of `needle` stand, or -1. An empty needle is found at 0. The time grows with the two lengths
+    added, never multiplied. *)
 PROCEDURE Find*(src, needle: ARRAY OF BYTE): INTEGER;
 BEGIN
   RETURN Locate(src, 0, LEN(src), needle, 0, LEN(needle))
 END Find;
 
+(** Whether all bytes of `needle` stand somewhere in `src`, one after the other. *)
 PROCEDURE Contains*(src, needle: ARRAY OF BYTE): BOOLEAN;
 BEGIN
   RETURN Find(src, needle) >= 0

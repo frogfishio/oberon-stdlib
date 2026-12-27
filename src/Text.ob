@@ -1,7 +1,15 @@
+(** Works with values of type STRING: searches, cuts, joins, replaces, and turns numbers into text and back. It needs a heap.
+
+    Lengths and places count characters of Unicode, from 0, not bytes. A STRING never changes: each call gives a new one. A call
+    that can fail gives a BOOLEAN or a status, and then its results are unchanged.
+
+    To put a long text together from many pieces write s := s + (a + b). The form s := s + a + b copies the whole s for each
+    piece, so a loop of it takes quadratic time. `Join` and Text.Builder have no such trap. For text in arrays, without a heap,
+    take Text.Strings. *)
 MODULE Text;
 IMPORT Bytes, U := Text.UTF8;
 
-CONST FieldBlock = 1024;
+CONST FieldBlock = 1024; (* LIMITS.md#blocks-for-copying *)
 
 (* Transfer the sole reference so the runtime can grow the left operand. *)
 PROCEDURE TakeField(VAR value: STRING): STRING;
@@ -35,6 +43,9 @@ BEGIN
   RETURN result
 END BuildField;
 
+(** Sets `text` to a part of an array that holds UTF-8. The status is one of Text.UTF8: Ok, Malformed, NeedMore if the part ends
+    inside a character, or InvalidRange. `errorAt` is the index in `src` of the character that is wrong, and otherwise -1.
+    `text` changes only on Ok. *)
 PROCEDURE DecodeField*(src: ARRAY OF BYTE; part: Bytes.Range;
                        VAR text: STRING; VAR errorAt: INTEGER): INTEGER;
 VAR status: INTEGER;

@@ -10,7 +10,7 @@ END Find;
 PROCEDURE Decimal(s: STRING; first, limit, max: INTEGER; VAR value: INTEGER): BOOLEAN;
 VAR ok: BOOLEAN; n, d: INTEGER;
 BEGIN
-  ok := (first < limit) & (limit - first <= 5)
+  ok := (first < limit) & (limit - first <= 5) (* LIMITS.md#text-of-an-address *)
         & ((limit - first = 1) OR (s[first] # "0"));
   n := 0;
   WHILE ok & (first < limit) DO
@@ -27,9 +27,9 @@ PROCEDURE Dotted(s: STRING; first, limit, offset: INTEGER; VAR a: Address): BOOL
 VAR ok: BOOLEAN; i, stop, n: INTEGER;
 BEGIN
   ok := TRUE; i := 0;
-  WHILE ok & (i < 4) DO
+  WHILE ok & (i < 4) DO (* LIMITS.md#text-of-an-address *)
     stop := Find(s, first, limit, ".");
-    ok := ((stop = limit) = (i = 3)) & Decimal(s, first, stop, 255, n);
+    ok := ((stop = limit) = (i = 3)) & Decimal(s, first, stop, 255, n); (* LIMITS.md#text-of-an-address *)
     IF ok THEN a.octets[offset + i] := n END;
     first := stop + 1; INC(i)
   END;
@@ -39,7 +39,7 @@ END Dotted;
 PROCEDURE HexGroup(s: STRING; first, limit, offset: INTEGER; VAR a: Address): BOOLEAN;
 VAR n, d: INTEGER; ok: BOOLEAN;
 BEGIN
-  ok := (first < limit) & (limit - first <= 4); n := 0;
+  ok := (first < limit) & (limit - first <= 4); n := 0; (* LIMITS.md#text-of-an-address *)
   WHILE ok & (first < limit) DO
     d := ORD(s[first]);
     IF (d >= 48) & (d <= 57) THEN d := d - 48
@@ -66,10 +66,10 @@ BEGIN
   WHILE ok & (pos < limit) DO
     stop := Find(s, pos, limit, ":");
     IF (stop = limit) & (Find(s, pos, limit, ".") < limit) THEN
-      ok := (used <= 12) & Dotted(s, pos, limit, used, a);
+      ok := (used <= 12) & Dotted(s, pos, limit, used, a); (* LIMITS.md#text-of-an-address *)
       INC(used, 4)
     ELSE
-      ok := (used <= 14) & HexGroup(s, pos, stop, used, a);
+      ok := (used <= 14) & HexGroup(s, pos, stop, used, a); (* LIMITS.md#text-of-an-address *)
       INC(used, 2)
     END;
     pos := stop;
@@ -81,7 +81,7 @@ BEGIN
     END
   END;
   IF ok & (gap >= 0) & (used < 16) THEN
-    i := 16;
+    i := 16; (* LIMITS.md#text-of-an-address *)
     WHILE used > gap DO DEC(i); DEC(used); a.octets[i] := a.octets[used] END;
     WHILE i > gap DO DEC(i); a.octets[i] := 0 END
   ELSE ok := ok & (gap < 0) & (used = 16)
@@ -92,7 +92,7 @@ END Six;
 PROCEDURE ReadAddress(s: STRING; first, limit: INTEGER; VAR result: Address): BOOLEAN;
 VAR a: Address; ok: BOOLEAN;
 BEGIN
-  ok := (first < limit) & (limit - first <= 45);
+  ok := (first < limit) & (limit - first <= 45); (* LIMITS.md#text-of-an-address *)
   IF ok THEN
     a.v6 := Find(s, first, limit, ":") < limit;
     IF a.v6 THEN ok := Six(s, first, limit, a)
@@ -103,13 +103,16 @@ BEGIN
   RETURN ok
 END ReadAddress;
 
+(** Reads an address, such as 192.0.2.1 or 2001:db8::1. FALSE if it is none, and then `result` is unchanged. It takes no names,
+    no spaces, no zeros in front of a part of IPv4 and no zone such as %eth0. *)
 PROCEDURE Parse*(s: STRING; VAR result: Address): BOOLEAN;
 BEGIN RETURN ReadAddress(s, 0, LEN(s), result) END Parse;
 
+(** Reads an address with a port, such as 192.0.2.1:80 or [2001:db8::1]:80. FALSE if it is none, and then `result` is unchanged. *)
 PROCEDURE ParseEndpoint*(s: STRING; VAR result: Endpoint): BOOLEAN;
 VAR a: Address; ok: BOOLEAN; sep, port, n: INTEGER;
 BEGIN
-  n := LEN(s); ok := (n > 0) & (n <= 53);
+  n := LEN(s); ok := (n > 0) & (n <= 53); (* LIMITS.md#text-of-an-address *)
   IF ok THEN
     IF s[0] = "[" THEN
       sep := Find(s, 1, n, "]") + 1;
@@ -118,19 +121,21 @@ BEGIN
       sep := Find(s, 0, n, ":");
       ok := (sep < n) & ReadAddress(s, 0, sep, a) & ~a.v6
     END;
-    ok := ok & Decimal(s, sep + 1, n, 65535, port) & MakeEndpoint(a, port, result)
+    ok := ok & Decimal(s, sep + 1, n, 65535, port) & MakeEndpoint(a, port, result) (* LIMITS.md#text-of-an-address *)
   END;
   RETURN ok
 END ParseEndpoint;
 
+(** Reads a network, such as 192.0.2.0/24. Bits behind the length may be set and become 0. FALSE if it is none, and then
+    `result` is unchanged. *)
 PROCEDURE ParsePrefix*(s: STRING; VAR result: Prefix): BOOLEAN;
 VAR a: Address; n, sep, length: INTEGER; ok: BOOLEAN;
 BEGIN
-  n := LEN(s); ok := n <= 49;
+  n := LEN(s); ok := n <= 49; (* LIMITS.md#text-of-an-address *)
   IF ok THEN
     sep := Find(s, 0, n, "/");
     ok := (sep < n) & ReadAddress(s, 0, sep, a)
-          & Decimal(s, sep + 1, n, 128, length) & PrefixOf(a, length, result)
+          & Decimal(s, sep + 1, n, 128, length) & PrefixOf(a, length, result) (* LIMITS.md#text-of-an-address *)
   END;
   RETURN ok
 END ParsePrefix;

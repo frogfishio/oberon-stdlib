@@ -13,8 +13,11 @@ BEGIN
   RETURN result
 END Joined;
 
-(* Join the first count items. Sum lengths by subtraction from MaxScalars,
-   so the size check itself cannot overflow. *)
+(* Sum lengths by subtraction from MaxScalars, so the size check itself
+   cannot overflow. *)
+(** Sets `result` to the first `count` items with `separator` between them. FALSE if there are not so many items or the text
+    would be too long for any memory, and then `result` is unchanged. The time grows with the length of the result. In a loop of
+    your own s := s + separator + item copies `s` each time and is quadratic. Write s := s + (separator + item). *)
 PROCEDURE Join*(items: ARRAY OF STRING; count: INTEGER; separator: STRING;
                 VAR result: STRING): BOOLEAN;
 VAR i, room: INTEGER; ok: BOOLEAN;

@@ -24,6 +24,8 @@ BEGIN
   RETURN p
 END Find;
 
+(** Why `Next` gave FALSE: IO.End after the last entry, IO.Failed, or IO.Closed. IO.Ok means that there may be more. Ask before
+    `Close`. *)
 PROCEDURE Status*(VAR c: Cursor): INTEGER;
 VAR p: Owner; status: INTEGER;
 BEGIN
@@ -35,6 +37,7 @@ BEGIN
   RETURN status
 END Status;
 
+(** The reason for the last failure of this cursor, or None. Inactive if it is not open. *)
 PROCEDURE Reason*(VAR c: Cursor): INTEGER;
 VAR p: Owner; why: INTEGER;
 BEGIN
@@ -72,6 +75,9 @@ BEGIN
   RETURN status
 END Acquire;
 
+(** Starts to go through the entries of one directory, without those further down. IO.Ok or IO.Failed. A link as the last part
+    of `root` is refused with LinkRefused, or with NotDirectory where the system cannot tell. Give the path of the directory
+    itself, or add /. to a link that you trust. *)
 PROCEDURE Open*(VAR c: Cursor; root: STRING): INTEGER;
 VAR limits: Limits;
 BEGIN
@@ -79,9 +85,12 @@ BEGIN
   RETURN Acquire(c, root, limits, FALSE)
 END Open;
 
+(** Starts to go through a directory and those below it, within `limits`. Each directory comes before what is in it. Links are
+    listed and not followed, and as the last part of `root` a link is refused as with `Open`. IO.Ok or IO.Failed. *)
 PROCEDURE Walk*(VAR c: Cursor; root: STRING; limits: Limits): INTEGER;
 BEGIN RETURN Acquire(c, root, limits, TRUE) END Walk;
 
+(** After `Next` gave a directory: do not go into it. *)
 PROCEDURE SkipChildren*(VAR c: Cursor);
 VAR p: Owner;
 BEGIN
@@ -96,6 +105,7 @@ BEGIN
   RETURN why
 END Release;
 
+(** Ends it. IO.Ok, IO.Closed if it was not open, or IO.Failed. It is closed in each case. *)
 PROCEDURE Close*(VAR c: Cursor): INTEGER;
 VAR p, prev: Owner; why, status: INTEGER;
 BEGIN

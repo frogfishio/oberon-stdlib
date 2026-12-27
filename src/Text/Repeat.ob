@@ -13,6 +13,8 @@ BEGIN
   RETURN result
 END Copies;
 
+(** Sets `result` to `s` so many times. FALSE if `count` is negative or the text would be too long for any memory, and then
+    `result` is unchanged. *)
 PROCEDURE Repeat*(s: STRING; count: INTEGER; VAR result: STRING): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN

@@ -116,18 +116,25 @@ BEGIN
   RETURN status
 END Inspect;
 
+(** The same path in its shortest form: a/./b//../c becomes a/c. An empty path becomes a dot. Any .. above a root falls away. *)
 PROCEDURE Clean*(flavor: INTEGER; path: STRING; VAR result: STRING): INTEGER;
 BEGIN RETURN Inspect(flavor, path, Whole, result) END Clean;
 
+(** The path without its last part: /a/b becomes /a, and b becomes a dot. *)
 PROCEDURE Dir*(flavor: INTEGER; path: STRING; VAR result: STRING): INTEGER;
 BEGIN RETURN Inspect(flavor, path, Parent, result) END Dir;
 
+(** The last part: b for /a/b and for /a/b/. A root alone gives an empty text. *)
 PROCEDURE Base*(flavor: INTEGER; path: STRING; VAR result: STRING): INTEGER;
 BEGIN RETURN Inspect(flavor, path, Last, result) END Base;
 
+(** The end of the last part from its last dot on, with the dot: .gz for a.tar.gz. Empty if there is none, for a name such as
+    .profile, and for a dot at the end. *)
 PROCEDURE Extension*(flavor: INTEGER; path: STRING; VAR result: STRING): INTEGER;
 BEGIN RETURN Inspect(flavor, path, Ext, result) END Extension;
 
+(** Puts `child` behind `base`: /a and b become /a/b. AnchoredChild if `child` starts at a root or names a drive. **It does not
+    keep `child` below `base`**: /a and ../b become /b. So check a path from a stranger yourself. *)
 PROCEDURE Join*(flavor: INTEGER; base, child: STRING; VAR result: STRING): INTEGER;
 VAR a, b: Root; status: INTEGER; head: List;
 BEGIN
@@ -152,6 +159,9 @@ BEGIN
          (kind = DriveRoot) OR (kind = ShareRoot)
 END Qualified;
 
+(** The way from the directory `fromDir` to `target`: from /a/b to /a/c it is ../c. Both must start at a root that does not
+    depend on the current directory or drive, or it gives NotQualified. Names are compared letter by letter, also on Windows, so
+    C:\ and c:\ give DifferentRoot. *)
 PROCEDURE Relative*(flavor: INTEGER; fromDir, target: STRING; VAR result: STRING): INTEGER;
 VAR a, b, plain: Root; left, right: List; status: INTEGER;
 BEGIN

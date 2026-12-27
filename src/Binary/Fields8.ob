@@ -1,27 +1,39 @@
 MODULE Binary;
 IMPORT Bytes;
 
+(** Reads a number without a sign, 0 to 255 from 1 byte at `pos`, and moves `pos` behind it. FALSE if they are not all inside
+    `src`, and then nothing changes. *)
 PROCEDURE ReadU8*(src: ARRAY OF BYTE; VAR pos: INTEGER; VAR value: INTEGER): BOOLEAN;
 BEGIN RETURN ReadWord(src, pos, value, 1, FALSE, FALSE)
 END ReadU8;
 
+(** Reads a number without a sign, 0 to 255 from the first 1 byte of `remaining`, and moves `remaining` behind it. Ready,
+    NeedMore or InvalidRange. `value` and `remaining` change only on Ready. *)
 PROCEDURE TakeU8*(src: ARRAY OF BYTE; VAR remaining: Bytes.Range; VAR value: INTEGER): INTEGER;
 BEGIN RETURN TakeWord(src, remaining, value, 1, FALSE, FALSE)
 END TakeU8;
 
+(** Writes a number without a sign as 1 byte at `pos`, and moves `pos` behind it. FALSE if there is no room or `value` is not
+    from 0 to 255, and then nothing changes. *)
 PROCEDURE WriteU8*(VAR dst: ARRAY OF BYTE; VAR pos: INTEGER; value: INTEGER): BOOLEAN;
 BEGIN
-  RETURN (value >= 0) & (value <= 255) & Store(dst, pos, value, 1, FALSE)
+  RETURN (value >= 0) & (value <= 255) & Store(dst, pos, value, 1, FALSE) (* LIMITS.md#fields *)
 END WriteU8;
 
+(** Reads a number with a sign, -128 to 127 from 1 byte at `pos`, and moves `pos` behind it. FALSE if they are not all inside
+    `src`, and then nothing changes. *)
 PROCEDURE ReadI8*(src: ARRAY OF BYTE; VAR pos: INTEGER; VAR value: INTEGER): BOOLEAN;
 BEGIN RETURN ReadWord(src, pos, value, 1, FALSE, TRUE)
 END ReadI8;
 
+(** Reads a number with a sign, -128 to 127 from the first 1 byte of `remaining`, and moves `remaining` behind it. Ready,
+    NeedMore or InvalidRange. `value` and `remaining` change only on Ready. *)
 PROCEDURE TakeI8*(src: ARRAY OF BYTE; VAR remaining: Bytes.Range; VAR value: INTEGER): INTEGER;
 BEGIN RETURN TakeWord(src, remaining, value, 1, FALSE, TRUE)
 END TakeI8;
 
+(** Writes a number with a sign as 1 byte at `pos`, and moves `pos` behind it. FALSE if there is no room or `value` is not from
+    -128 to 127, and then nothing changes. *)
 PROCEDURE WriteI8*(VAR dst: ARRAY OF BYTE; VAR pos: INTEGER; value: INTEGER): BOOLEAN;
 BEGIN
   RETURN (value >= -128) & (value <= 127) & Store(dst, pos, value, 1, FALSE)
