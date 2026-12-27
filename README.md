@@ -80,6 +80,7 @@ See the [migration guide](docs/Migration.md) for 0.1.0 and all 1.0 release candi
 
 ## Install
 
+Gritpack shows you the [Oberon](https://oberonlang.org) compiler licence and asks you to accept it.
 Use Oberon 1.0.0 and Gritpack 1.2.90 or later with Taxis. Both examples use the same source package. The compiler builds the modules your program imports.
 
 ```sh
