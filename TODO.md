@@ -92,6 +92,33 @@ PROCEDURE EffectiveUser*(VAR user: INTEGER): INTEGER;            (* in Process *
   - `EffectiveUser` gives a status of Process, and Unsupported on Windows. `user` changes only on Ok.
   - The text must say that an access list beyond the mode, as on a Mac or over NFS, stays unseen.
 
+## 1.2 · wish: lock an open file
+
+Nobody has promised this yet. It needs a new call in Host.Files, so in the compiler. It comes from oberon-kv.
+
+- [ ] A program that replaces a store wants to open a small file that is never deleted, lock it, check and replace the store, and
+  close it.
+  - An exclusive lock on an open `File`, in two forms: one waits until it has the lock, and one answers at once if somebody else has
+    it, with a status or a reason of its own and not a plain IO.Failed.
+  - The system frees the lock when the File is closed and when the program ends, also when it is killed. Nothing is left to clean up.
+  - Two Files that the same program opened separately exclude each other too. `flock` on Linux and the Mac does this. The older record
+    locks of `fcntl` belong to the whole process and do not. Windows has `LockFileEx`.
+  - A file system that cannot lock gives Unsupported, never a silent success.
+  - The text says that only programs that ask for the lock are kept out, and what is not promised on a network file system.
+  - A shared lock for readers is not needed yet.
+
+## 1.2 · wish: open for reading without waiting
+
+Nobody has promised this yet. It needs support in Host.Files, so in the compiler. It comes from oberon-kv.
+
+- [ ] `OpenRead`, and so `ReadAll`, waits on a named pipe until some program writes into it. A program can ask
+  `IO.Directories.Inspect` first, but a pipe that takes the place in between still holds it up.
+  - `ReadAll` opens without waiting, asks for the kind of the open file, and refuses what is not a regular file. On Linux and the Mac
+    that is O_NONBLOCK and then `fstat`.
+  - To decide: whether `OpenRead` does the same. Somebody may read a pipe on purpose today.
+- [ ] `IO.Directories.Inspect` says Link and nothing about the file that the link names. A second form follows links, and gives
+  Missing for a link that leads nowhere. With the point above, oberon-kv no longer needs this one.
+
 ## Later research
 
 - [ ] Evaluate [typed, generation-checked record tokens](../oberon-bench/ARENA-LOOKUP.md) after 1.0. Preserve recoverable stale-handle results and the current trapping rules for stale pointers. Keep the indexed owner tree for RC4. No new compiler dependency or syntax is approved.
