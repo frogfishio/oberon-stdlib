@@ -27,8 +27,9 @@ What you set yourself is not here: the capacity of `Arena.Open`, the limit of a 
 
 ## places-behind-the-point
 - Value: 18
-- Why: nobody wrote down a reason. A REAL is exact to 15 to 17 digits, so 18 places are enough for numbers around 1, and an array
-  of 329 bytes holds every result. For a very small number they are too few: 1.0E-20 becomes 0 with 18 zeros behind the point.
+- Why: **this is a stopgap.** Nobody wrote down a reason, and more places are planned for 1.2. A REAL is exact to 15 to 17 digits,
+  so 18 places are enough for numbers around 1, and an array of 329 bytes holds every result. For a very small number they are too
+  few: 1.0E-20 becomes 0 with 18 zeros behind the point.
 - At the limit: `FixedBytes` gives -1, and `Text.Fmt` gives `InvalidPrecision`. `FormatBytes` writes any REAL in full, with an
   exponent where that is shorter.
 
@@ -44,7 +45,8 @@ What you set yourself is not here: the capacity of `Arena.Open`, the limit of a 
 ## row-of-a-hex-dump
 - Value: 4294967295, 16
 - Why: a row has 16 bytes, as with other dump programs, and its offset has eight digits, which end there.
-- At the limit: `HexPrefix` gives -1 and writes nothing. So a dump of a file cannot go beyond 4 GiB in this form.
+- At the limit: `HexPrefix` gives -1 and writes nothing. So a dump of a file cannot go beyond 4 GiB in this form. A call for
+  longer offsets is planned for 1.2.
 
 ## characters-of-a-real
 - Value: 10000000000000000, 100000000000000000
@@ -88,9 +90,9 @@ What you set yourself is not here: the capacity of `Arena.Open`, the limit of a 
 - Value: 2, 4, 8, 16, 32, 64, 128, 256, 512, 1024, 4096, 16384
 - Why: bytes and characters go through an array on the stack or in the record of a reader, block by block. A BYTES value takes a
   whole array, so the end of a part goes through arrays of 512, 256, 128 and so on down to 1 byte, each at most once. 128
-  characters of a text are at most 512 bytes. None of these sizes was measured against others. The 512 bytes of the console, of
-  reading and replacing a whole file and of the line readers, and the 4096 of `IO.Files.Copy`, mean one call of the system for
-  each block, so they matter most for large files.
+  characters of a text are at most 512 bytes. None of these sizes was measured against others. **The 512 and 4096 for files are
+  stopgaps**, to be measured for 1.2. The 512 bytes of the console, of reading and replacing a whole file and of the line readers,
+  and the 4096 of `IO.Files.Copy`, mean one call of the system for each block, so they matter most for large files.
 - At the limit: nothing happens. The next block begins.
 
 ## table-of-handles

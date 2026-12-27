@@ -8,7 +8,7 @@ CONST
   Ok* = 0;
   (** A range is not inside its bytes. The same number as in Bytes. *)
   InvalidRange* = Bytes.InvalidRange;
-  (** The bytes cannot be kept in one value. No array of today's machines is long enough for that. *)
+  (** The bytes cannot be kept in one value. This cannot happen today: a value can be as long as any array. *)
   TooLarge* = 5;
   MaxSnapshot = 9223372036854775807; (* LIMITS.md#whole-number *)
 

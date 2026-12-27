@@ -20,11 +20,13 @@ The [RC4 review](RC4.md) and [previous release checklist](STDLIB-1.0.md#10-relea
 PROCEDURE Inside*(flavor: INTEGER; folder, name: STRING; VAR result: STRING): INTEGER;
 ```
 
-  - Ok, and `result` is the folder with the name behind it, without `.` and `..`. `result` changes only on Ok.
+  - Ok, and `result` is the folder with the name behind it, without `.` and `..`. `result` changes only on Ok and Folder.
+  - Folder, a new status, if the name means the folder itself, such as an empty one, `.` or `a/..`. `result` is the folder. A server
+    asks for it in one line and sends its start page. A program that deletes or overwrites what a stranger names must not get its
+    whole folder with Ok.
   - Outside, a new status, if the name climbs above the folder anywhere, also when it comes back: `a/../../data/b`.
   - AnchoredChild if the name starts at a root or names a drive. InvalidPath, InvalidFlavor, Unsupported, TooLarge and NoMemory as with
     `Join`. A `..` in the folder itself is allowed, since the folder is ours.
-  - To decide: whether a name that means the folder itself, such as an empty one or `a/..`, is Ok or refused.
   - To decide: whether Windows also refuses names that the system reads in its own way, such as `NUL`, and names that end in a dot or
     a blank.
 
@@ -36,7 +38,22 @@ PROCEDURE Inside*(flavor: INTEGER; folder, name: STRING; VAR result: STRING): IN
   - It does not say that the file exists, or that two different names are not the same file, as with small and capital letters on a Mac.
 
   Tests: every place for `..`, both separators under both flavors, a drive and a share as the name, 0X, a folder that is `/`, `.` or
-  `../data`, and `result` unchanged after each refusal.
+  `../data`, `result` unchanged after each refusal, and Folder for
+  every name that means the folder.
+
+## 1.2 · STOPGAP numbers
+
+Each number stands in LIMITS.md, and nobody recorded why it is what it is. All of these must be additions: 1.x never changes what a
+call does.
+
+- [ ] STOPGAP, away in 1.2: `MaxPlaces` = 18 in Text.Real and Text.Fmt. 1.0E-20 becomes 0 with 18 zeros behind the point, and there is
+  no way to ask for more. `MaxPlaces` and `FixedMaxBytes` are constants that programs size arrays with, so they stay and a new call
+  takes more places. The smallest REAL has 1,074.
+- [ ] STOPGAP, away in 1.2: `MaxLineBytes` = 4096 in IO.Files.Lines and IO.Memory.Lines. A longer line of data is refused. Add an
+  opening call that takes the longest line, and keep 4096 for `Open`.
+- [ ] STOPGAP, away in 1.2: blocks of 512 bytes in `ReadAll`, `Replace`, the line readers and the console, and 4096 in `Copy`. Each
+  block is a call of the system. Measure sizes from 512 to 65536 first, then choose one with its reason. No caller sees the change.
+- [ ] `IO.Fmt.HexPrefix` ends at an offset of 2^32 - 1, and its -1 does not say why. Add a call that takes any offset and gives a status.
 
 ## Later research
 
