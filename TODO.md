@@ -9,6 +9,35 @@ The [1.0 completion plan](STDLIB-1.0.md) records the proposed release scope, dec
 
 The [RC4 review](RC4.md) and [previous release checklist](STDLIB-1.0.md#10-release-evidence) preserve the original evidence. The owner deferred further qualification for this release.
 
+## 1.2 · a stranger's path that stays in a folder
+
+- [ ] Add a call to Path that joins a name from outside, such as from a request, an archive or a form, to a folder of ours and refuses
+  to leave it. `Join` follows `..` out of the folder, which is right for paths of our own.
+
+  The heading to agree on:
+
+```oberon
+PROCEDURE Inside*(flavor: INTEGER; folder, name: STRING; VAR result: STRING): INTEGER;
+```
+
+  - Ok, and `result` is the folder with the name behind it, without `.` and `..`. `result` changes only on Ok.
+  - Outside, a new status, if the name climbs above the folder anywhere, also when it comes back: `a/../../data/b`.
+  - AnchoredChild if the name starts at a root or names a drive. InvalidPath, InvalidFlavor, Unsupported, TooLarge and NoMemory as with
+    `Join`. A `..` in the folder itself is allowed, since the folder is ours.
+  - To decide: whether a name that means the folder itself, such as an empty one or `a/..`, is Ok or refused.
+  - To decide: whether Windows also refuses names that the system reads in its own way, such as `NUL`, and names that end in a dot or
+    a blank.
+
+  What it cannot promise, because Path never looks at the disk:
+
+  - A link inside the folder can lead out of it, and `result` goes through it. Only opening the path step by step without following
+    links prevents that, which needs a call of the system that we do not have.
+  - Somebody who can write in the folder can put a link there after the check.
+  - It does not say that the file exists, or that two different names are not the same file, as with small and capital letters on a Mac.
+
+  Tests: every place for `..`, both separators under both flavors, a drive and a share as the name, 0X, a folder that is `/`, `.` or
+  `../data`, and `result` unchanged after each refusal.
+
 ## Later research
 
 - [ ] Evaluate [typed, generation-checked record tokens](../oberon-bench/ARENA-LOOKUP.md) after 1.0. Preserve recoverable stale-handle results and the current trapping rules for stale pointers. Keep the indexed owner tree for RC4. No new compiler dependency or syntax is approved.
