@@ -1,4 +1,10 @@
 MODULE Text.Builder;
+(** Collects text under a limit in UTF-8 bytes. An append fits as a whole or
+    changes nothing.
+
+    Joining without a builder: s := s + piece extends s in place, but
+    s := s + a + b copies s each time, so a loop of it is quadratic. Write
+    s := s + (a + b), or use a builder. *)
 IMPORT Text, U := Text.UTF8;
 
 TYPE Builder* = RECORD
