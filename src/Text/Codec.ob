@@ -100,6 +100,7 @@ BEGIN
   RETURN result
 END EncodePart;
 
+(** The text as UTF-8. *)
 PROCEDURE Encode*(s: STRING): BYTES;
 BEGIN
   RETURN EncodePart(s, 0, LEN(s))
@@ -179,6 +180,9 @@ BEGIN
   RETURN left
 END BuildValue;
 
+(** Sets `text` to what the bytes mean as UTF-8. The status is one of Text.UTF8: Ok, Malformed, or NeedMore if the bytes end
+    inside a character. `errorAt` is the index of the character that is wrong, or -1. `text` changes only on Ok. A byte order
+    mark at the start stays in the text. *)
 PROCEDURE Decode*(src: BYTES; VAR text: STRING; VAR errorAt: INTEGER): INTEGER;
 VAR pos, count, status: INTEGER;
 BEGIN

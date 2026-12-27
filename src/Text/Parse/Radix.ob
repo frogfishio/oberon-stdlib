@@ -102,10 +102,8 @@ BEGIN
   RETURN status
 END CharSpan;
 
-(* Signed text in base 2 .. 36, up to the first 0X or the end of src.
-   Letters of either case are digits 10 .. 35. No prefix is recognized.
-   An invalid base gives InvalidBase with errorAt -1 before any input is read.
-   On failure value is unchanged. *)
+(** Reads an INTEGER in base 2 to 36 with an optional sign. Letters of both cases are digits, and there is no prefix such as 0x.
+    Ok, MissingDigits, InvalidDigit, Overflow or InvalidBase. *)
 PROCEDURE IntegerBase*(src: ARRAY OF CHAR; base: INTEGER; VAR value, errorAt: INTEGER): INTEGER;
 VAR status: INTEGER;
 BEGIN
@@ -115,7 +113,7 @@ BEGIN
   RETURN status
 END IntegerBase;
 
-(* Every byte of src is input, including zero. *)
+(** The same as `IntegerBase` for all bytes of the array. *)
 PROCEDURE IntegerBaseBytes*(src: ARRAY OF BYTE; base: INTEGER; VAR value, errorAt: INTEGER): INTEGER;
 VAR status: INTEGER;
 BEGIN
@@ -126,6 +124,7 @@ BEGIN
 END IntegerBaseBytes;
 
 (* InvalidRange wins over InvalidBase. Positions are indices in src. *)
+(** The same as `IntegerBase` for exactly this part of the array, and InvalidRange if it is not inside the array. *)
 PROCEDURE IntegerBaseField*(src: ARRAY OF BYTE; part: Bytes.Range; base: INTEGER;
                             VAR value, errorAt: INTEGER): INTEGER;
 VAR status: INTEGER;

@@ -1,8 +1,13 @@
 MODULE Bytes;
 
-CONST Found* = 3; Missing* = 4;
+CONST
+  (** From `CutByte`: the delimiter is there. *)
+  Found* = 3;
+  (** From `CutByte`: there is no such byte in the range. *)
+  Missing* = 4;
 
-(* Invalid coordinates leave all output arguments untouched. *)
+(** Compares two parts byte by byte, as `Compare` does, and sets `order`. FALSE if a range is not inside its array, and then
+    `order` is unchanged. *)
 PROCEDURE CompareRange*(a: ARRAY OF BYTE; left: Range;
                         b: ARRAY OF BYTE; right: Range; VAR order: INTEGER): BOOLEAN;
 VAR ok: BOOLEAN;
@@ -13,6 +18,8 @@ BEGIN
   RETURN ok
 END CompareRange;
 
+(** Sets `same` to whether two parts have the same bytes. FALSE if a range is not inside its array, and then `same` is
+    unchanged. It stops at the first difference, so do not compare secrets with it. *)
 PROCEDURE EqualRange*(a: ARRAY OF BYTE; left: Range;
                       b: ARRAY OF BYTE; right: Range; VAR same: BOOLEAN): BOOLEAN;
 VAR ok: BOOLEAN; order: INTEGER;
@@ -22,6 +29,8 @@ BEGIN
   RETURN ok
 END EqualRange;
 
+(** Sets `index` to the first place of `value` in the part, counted from the start of `src`, or to -1. FALSE if the range is not
+    inside `src`, and then `index` is unchanged. *)
 PROCEDURE FindByteRange*(src: ARRAY OF BYTE; part: Range;
                          value: BYTE; VAR index: INTEGER): BOOLEAN;
 VAR ok: BOOLEAN;
@@ -31,6 +40,9 @@ BEGIN
   RETURN ok
 END FindByteRange;
 
+(** Sets `index` to the first place in `part` where the bytes `pattern` of `needle` stand, counted from the start of `src`, or
+    to -1. An empty pattern is found at the start of the part. FALSE if a range is not inside its array, and then `index` is
+    unchanged. The time grows with the two lengths added, never multiplied. *)
 PROCEDURE FindRange*(src: ARRAY OF BYTE; part: Range;
                      needle: ARRAY OF BYTE; pattern: Range; VAR index: INTEGER): BOOLEAN;
 VAR ok: BOOLEAN;
@@ -41,7 +53,9 @@ BEGIN
   RETURN ok
 END FindRange;
 
-(* Split once. Both fields keep the coordinate origin of src. *)
+(** Splits `part` at the first `delimiter`: `left` is what stands before it and `right` what stands after it. Both count from
+    the start of `src`, and either can be empty. Found, Missing if there is no delimiter, or InvalidRange. `left` and `right`
+    change only on Found. *)
 PROCEDURE CutByte*(src: ARRAY OF BYTE; part: Range; delimiter: BYTE;
                    VAR left, right: Range): INTEGER;
 VAR index, status: INTEGER;

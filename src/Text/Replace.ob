@@ -22,6 +22,8 @@ BEGIN
   RETURN left
 END ReplaceMatches;
 
+(** Sets `result` to `s` with `replacement` in every place of `old`, from the left and without overlaps. What is put in is not
+    searched again. FALSE if `old` is empty or the text would be too long for any memory, and then `result` is unchanged. *)
 PROCEDURE Replace*(s, old, replacement: STRING; VAR result: STRING): BOOLEAN;
 VAR matches, growth, cursor: INTEGER; ok: BOOLEAN; prefix: STRING;
 BEGIN

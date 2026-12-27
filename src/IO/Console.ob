@@ -1,7 +1,16 @@
+(** The three standard streams of a program: input, output, and output for errors. The statuses are those of IO.
+
+    `PrintLine` and its sisters are enough for a command. For bytes take the other calls. There is no buffer: each call writes
+    at once, so put many small pieces together before you write them. After a failure or the end of the input a stream stays
+    stopped. *)
 MODULE IO.Console;
 IMPORT IO, Bytes, T := IO.Transfer, U := Text.UTF8, H := Host.Console;
 
-CONST Stdout* = 1; Stderr* = 2;
+CONST
+  (** For `output`: the normal output. *)
+  Stdout* = 1;
+  (** For `output`: the output for errors. *)
+  Stderr* = 2;
 VAR inputStop: INTEGER; outputStop: ARRAY 3 OF INTEGER;
 
 (* A faulty provider may already have made an external change. Never retry
@@ -22,6 +31,8 @@ BEGIN
   RETURN result
 END Check;
 
+(** Reads up to `count` bytes of the input into `dst`, and sets `n` to how many. IO.Ok, IO.End, IO.WouldBlock, IO.Closed,
+    IO.Failed or IO.InvalidRange. *)
 PROCEDURE ReadSome*(VAR dst: ARRAY OF BYTE; start, count: INTEGER; VAR n: INTEGER): INTEGER;
 VAR status: INTEGER;
 BEGIN
@@ -41,6 +52,8 @@ END ReadSome;
 PROCEDURE Selected(output: INTEGER): BOOLEAN;
 BEGIN RETURN (output = Stdout) OR (output = Stderr) END Selected;
 
+(** Writes up to `count` bytes, and sets `n` to how many. IO.Ok, IO.WouldBlock, IO.NoSpace, IO.Closed, IO.InvalidRange or
+    IO.Failed, also for an `output` that is neither Stdout nor Stderr. *)
 PROCEDURE WriteSome*(output: INTEGER; src: ARRAY OF BYTE;
                      start, count: INTEGER; VAR n: INTEGER): INTEGER;
 VAR status: INTEGER;
@@ -57,6 +70,8 @@ BEGIN
   RETURN status
 END WriteSome;
 
+(** Writes this part of `src`. IO.Ok means all of it. After another status the first `sent` bytes of the part are out: go on
+    behind them. *)
 PROCEDURE WriteAllRange*(output: INTEGER; src: ARRAY OF BYTE;
                          part: Bytes.Range; VAR sent: INTEGER): INTEGER;
 VAR t: T.State; start, count, got, status: INTEGER;
@@ -95,10 +110,14 @@ BEGIN
   RETURN status
 END Emit;
 
+(** Writes a text in UTF-8 without a line end. The status says whether all of it went out. If not, a part may have. *)
 PROCEDURE Print*(value: STRING): INTEGER;
 BEGIN RETURN Emit(Stdout, value, FALSE) END Print;
+(** Writes a text in UTF-8 and a line feed. The status says whether all of it went out. If not, a part may have. *)
 PROCEDURE PrintLine*(value: STRING): INTEGER;
 BEGIN RETURN Emit(Stdout, value, TRUE) END PrintLine;
+(** Writes a text in UTF-8 and a line feed to the output for errors. The status says whether all of it went out. If not, a part
+    may have. *)
 PROCEDURE ErrorLine*(value: STRING): INTEGER;
 BEGIN RETURN Emit(Stderr, value, TRUE) END ErrorLine;
 END IO.Console.

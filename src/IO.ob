@@ -1,4 +1,28 @@
+(** The statuses that all modules for input and output share. They hold in IO.Files, IO.Lines, Net.TCP and the others, so one
+    CASE covers them. *)
 MODULE IO;
-CONST Ok* = 0; End* = 1; Truncated* = 2; WouldBlock* = 3; NoSpace* = 4;
-      Closed* = 5; Failed* = 6; InvalidRange* = 7; NoProgress* = 8; ProviderError* = 9; Busy* = 10;
+CONST
+  (** It worked. *)
+  Ok* = 0;
+  (** The input is at its end. There are no more bytes. *)
+  End* = 1;
+  (** Not everything is there: the input ended before all bytes came that were asked for, or a datagram was longer than the
+      array. *)
+  Truncated* = 2;
+  (** Nothing can be done just now, and the call does not wait. Try again later. *)
+  WouldBlock* = 3;
+  (** The array is too short for what should go into it. *)
+  NoSpace* = 4;
+  (** It is not open, or it was closed. *)
+  Closed* = 5;
+  (** The system reported a failure. Many modules have a call that says which. *)
+  Failed* = 6;
+  (** A range or another argument is not valid. This is a mistake in the program. *)
+  InvalidRange* = 7;
+  (** A source or a destination reported success, but no byte was moved. *)
+  NoProgress* = 8;
+  (** What a source, a destination or the system answered makes no sense, such as more bytes than there was room for. *)
+  ProviderError* = 9;
+  (** It is in use, or a limit of what can be open at the same time is reached. *)
+  Busy* = 10;
 END IO.

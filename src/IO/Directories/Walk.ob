@@ -52,6 +52,8 @@ BEGIN
   RETURN why
 END Candidate;
 
+(** Sets `entry` to the next one. The order is that of the system, not that of the alphabet, and . and .. are left out. FALSE at
+    the end and after a failure, which `Status` tells apart, and then `entry` is unchanged. After a failure it does not go on. *)
 PROCEDURE Next*(VAR c: Cursor; VAR entry: Entry): BOOLEAN;
 VAR p: Owner; ready, ended: BOOLEAN; name: STRING; why: INTEGER;
 BEGIN

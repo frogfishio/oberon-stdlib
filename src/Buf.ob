@@ -1,7 +1,14 @@
+(** Fills an array from the front, without a heap. You keep two variables: the array, and `used`, how many of its bytes are
+    live.
+
+    Every call that adds takes all or nothing: FALSE means that there is no room, and that neither the live bytes nor `used`
+    have changed. *)
 MODULE Buf;
 IMPORT Bytes;
 
 (* Copy checks both intervals before writing, including for a zero count. *)
+(** Adds a part of `src`. FALSE if there is no room or the part is not inside `src`, and then nothing changes. `src` must be
+    another array. *)
 PROCEDURE AppendRange*(VAR dst: ARRAY OF BYTE; VAR used: INTEGER;
                        src: ARRAY OF BYTE; part: Bytes.Range): BOOLEAN;
 VAR ok: BOOLEAN;
@@ -11,6 +18,7 @@ BEGIN
   RETURN ok
 END AppendRange;
 
+(** Adds all bytes of `src`, the whole array. FALSE if there is no room, and then nothing changes. `src` must be another array. *)
 PROCEDURE Append*(VAR dst: ARRAY OF BYTE; VAR used: INTEGER;
                   src: ARRAY OF BYTE): BOOLEAN;
 VAR part: Bytes.Range;
@@ -19,7 +27,8 @@ BEGIN
   RETURN AppendRange(dst, used, src, part)
 END Append;
 
-(* Sources may overlap each other. Keep both disjoint from dst. *)
+(** Adds two parts, one after the other, or neither: a header and its body, for example. FALSE if there is no room for both or a
+    part is not inside its array, and then nothing changes. The two sources may be the same array, but not `dst`. *)
 PROCEDURE AppendParts*(VAR dst: ARRAY OF BYTE; VAR used: INTEGER;
                        first: ARRAY OF BYTE; a: Bytes.Range;
                        second: ARRAY OF BYTE; b: Bytes.Range): BOOLEAN;
@@ -43,6 +52,7 @@ BEGIN
 END AppendParts;
 
 (* Whole inputs share the checked two-part commit path. *)
+(** Adds all bytes of `first` and then of `second`, or nothing. FALSE if there is no room for both. *)
 PROCEDURE AppendPair*(VAR dst: ARRAY OF BYTE; VAR used: INTEGER;
                       first, second: ARRAY OF BYTE): BOOLEAN;
 VAR a, b: Bytes.Range;
@@ -53,6 +63,8 @@ BEGIN
 END AppendPair;
 
 (* A snapshot owns exactly the live prefix. The caller supplies separate storage. *)
+(** Copies the first `used` bytes of `src` to the start of `dst` and gives their number. -1 if there are not so many or `dst` is
+    too short, and then nothing is copied. *)
 PROCEDURE CopyOut*(src: ARRAY OF BYTE; used: INTEGER; VAR dst: ARRAY OF BYTE): INTEGER;
 VAR count: INTEGER;
 BEGIN

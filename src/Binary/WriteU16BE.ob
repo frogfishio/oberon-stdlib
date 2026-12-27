@@ -2,6 +2,8 @@
 (* SPDX-License-Identifier: MIT *)
 
 MODULE Binary;
+(** Writes a number without a sign as 2 bytes at `pos`, the highest first, and moves `pos` behind it. FALSE if there is no room
+    or `value` is not from 0 to 65535, and then nothing changes. *)
 PROCEDURE WriteU16BE*(VAR dst: ARRAY OF BYTE; VAR pos: INTEGER; value: INTEGER): BOOLEAN;
 VAR start: INTEGER; ok: BOOLEAN;
 BEGIN

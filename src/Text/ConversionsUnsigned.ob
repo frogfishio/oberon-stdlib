@@ -3,6 +3,8 @@ MODULE Text;
    SYSTEM's word operations (DEFINITION §9.2.5) and nothing else of it. *)
 IMPORT U := Text.Unsigned, Bytes;
 
+(** Reads a number without a sign, up to 2^64 - 1, in base 2 to 36. A sign is wrong too. The status and `errorAt` are as with
+    `ParseInt`, and InvalidBase for another base. *)
 PROCEDURE ParseUIntBase*(s: STRING; base: INTEGER; VAR value: UINT64; VAR errorAt: INTEGER): INTEGER;
 (* Digits of base only: + and - are InvalidDigit. Positions count scalars in
    s. Only the last zero of a leading run is copied, so the token holds that
@@ -22,10 +24,12 @@ BEGIN
   RETURN status
 END ParseUIntBase;
 
+(** Reads a whole decimal number without a sign, up to 2^64 - 1. The status and `errorAt` are as with `ParseInt`. *)
 PROCEDURE ParseUInt*(s: STRING; VAR value: UINT64; VAR errorAt: INTEGER): INTEGER;
 BEGIN RETURN ParseUIntBase(s, 10, value, errorAt)
 END ParseUInt;
 
+(** The number in base 2 to 36, with small letters and without a prefix. **Another base stops the program.** *)
 PROCEDURE FromUIntBase*(value: UINT64; base: INTEGER): STRING;
 (* Canonical lowercase spelling. A base outside 2 .. 36 traps: a STRING has
    no refusal value. Validate dynamic bases with Text.Unsigned.FormatBytes. *)
@@ -39,6 +43,7 @@ BEGIN
   RETURN STR(chars)
 END FromUIntBase;
 
+(** The number in decimal. *)
 PROCEDURE FromUInt*(value: UINT64): STRING;
 BEGIN RETURN FromUIntBase(value, 10)
 END FromUInt;

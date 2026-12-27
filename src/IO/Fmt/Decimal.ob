@@ -1,6 +1,8 @@
 (* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
 (* SPDX-License-Identifier: MIT *)
 
+(** Numbers as text for output in bytes, in decimal and as rows of a hex dump, without a heap. For a STRING take Text and
+    Text.Fmt. *)
 MODULE IO.Fmt;
 
 (* n DIV 10 rounded toward zero, for n <= 0. *)
@@ -24,6 +26,8 @@ END DecimalDigit;
 (* Writes value as ASCII decimal at the start of dst and returns the byte count, or -1 with dst
    unchanged if dst is too small. The digits are taken from the non-positive magnitude, because
    negating the minimum INTEGER traps. *)
+(** Writes the number in decimal at the start of `dst`. Gives how many bytes it wrote, at most 20, or -1 if `dst` is too short,
+    and then `dst` is unchanged. *)
 PROCEDURE Decimal*(VAR dst: ARRAY OF BYTE; value: INTEGER): INTEGER;
 VAR rest, size, at, used: INTEGER; negative: BOOLEAN;
 BEGIN

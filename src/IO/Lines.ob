@@ -1,22 +1,53 @@
+(** Finds the lines in bytes that arrive in pieces of any size, without a heap. For a file or for BYTES, IO.Files.Lines and
+    IO.Memory.Lines are easier.
+
+    Call `Reset` once and then `Next` again and again. Each line comes together in `scratch`, so its length is the longest line.
+    LF and CRLF end a line. A CR alone belongs to it. *)
 MODULE IO.Lines;
 IMPORT Bytes;
 
-CONST Ready* = 0; TooLong* = 1; NeedInput* = 2; End* = 3;
-      InvalidRange* = 4; InvalidState* = 5; NumberOverflow* = 6;
-      Unknown* = 0; LF* = 1; CRLF* = 2; Unterminated* = 3;
-      MaxNumber = 9223372036854775807;
+CONST
+  (** `line` is the next one. *)
+  Ready* = 0;
+  (** The line does not fit in `scratch`. It comes only once, and the next call skips the rest of it. *)
+  TooLong* = 1;
+  (** Give the next piece of the input. *)
+  NeedInput* = 2;
+  (** There are no more lines. *)
+  End* = 3;
+  (** `pending` is not inside `src`. Nothing changed. *)
+  InvalidRange* = 4;
+  (** `Reset` was not called, `scratch` has another length than before, or something changed after `final` was TRUE. Nothing
+      changed. *)
+  InvalidState* = 5;
+  (** There are more lines than an INTEGER can count. *)
+  NumberOverflow* = 6;
+  (** For `ending`: the line was too long, so its end was not seen. *)
+  Unknown* = 0;
+  (** For `ending`: a line feed. *)
+  LF* = 1;
+  (** For `ending`: a carriage return and a line feed. *)
+  CRLF* = 2;
+  (** For `ending`: the input ended without a line end. *)
+  Unterminated* = 3;
+  MaxNumber = 9223372036854775807;
 
-TYPE Scanner* = RECORD
-       capacity, number, used: INTEGER;
-       heldCR, discarding, finalSeen, exhausted: BOOLEAN;
-       suffixStart, suffixCount: INTEGER
-     END;
-     Line* = RECORD
-       number*: INTEGER;
-       part*: Bytes.Range;
-       ending*: INTEGER
-     END;
+TYPE
+  (** Where `Next` is in the input. Call `Reset` first. *)
+  Scanner* = RECORD
+    capacity, number, used: INTEGER;
+    heldCR, discarding, finalSeen, exhausted: BOOLEAN;
+    suffixStart, suffixCount: INTEGER
+  END;
+  (** One line. `number`: its number, from 1. `part`: where it stands in `scratch`, without its end, valid until the next call.
+      It is empty after TooLong. `ending`: Unknown, LF, CRLF or Unterminated. *)
+  Line* = RECORD
+    number*: INTEGER;
+    part*: Bytes.Range;
+    ending*: INTEGER
+  END;
 
+(** Starts with a new input at line 1. *)
 PROCEDURE Reset*(VAR scan: Scanner);
 BEGIN
   scan.capacity := -1; scan.number := 0; scan.used := 0;
@@ -100,7 +131,11 @@ BEGIN
   RETURN status
 END Finish;
 
-(* Keep src and scratch disjoint. Only Ready and TooLong replace line. *)
+(** Looks for the next line. `pending` is the part of `src` that is not used yet, and the call moves it on.
+
+    After NeedInput read the next piece into `src`, set `pending` to it, and call again. After Ready or TooLong use `line` and
+    call again with everything as it is. Set `final` to TRUE with the last piece, or with an empty one once the input has ended,
+    and leave it so. Give the same `scratch` each time, and not the array `src`. `line` changes only with Ready and TooLong. *)
 PROCEDURE Next*(VAR scan: Scanner; src: ARRAY OF BYTE; VAR pending: Bytes.Range;
                 final: BOOLEAN; VAR scratch: ARRAY OF BYTE; VAR line: Line): INTEGER;
 VAR status: INTEGER; b: BYTE;

@@ -1,14 +1,24 @@
+(** Spans of time, clocks, and times to be done by.
+
+    Measure with `Now`, which only goes forward. `Wall` tells the time of day, which somebody can set back. A `Clock` is a value
+    of yours, so a test can use one that it moves itself. Where a call gives FALSE its result is unchanged. For calendars take
+    the library datetime. *)
 MODULE Time;
 IMPORT Host;
 
 CONST
   Max = 9223372036854775807;
   (* Largest timeout accepted by the bounded host waits. *)
+  (** The longest wait that calls with a time in milliseconds take, about 24 days. *)
   MaxWaitMillis* = 2147483647;
 TYPE
+  (** A span of time, never negative, in nanoseconds. A new one is 0. *)
   Duration* = RECORD ns: INTEGER END;
+  (** A moment of `Now`. It is only good to compare with another one of the same clock. *)
   Instant* = RECORD ns: INTEGER END;
+  (** A moment of the time of day, in nanoseconds since the start of 1970 in UTC. Before that it is negative. *)
   Timestamp* = RECORD ns: INTEGER END;
+  (** Where the time comes from. A new one is that of the system. A copy of a simulated one goes its own way. *)
   Clock* = RECORD
     simulated: BOOLEAN;
     tick: Instant;
@@ -23,27 +33,32 @@ BEGIN
   RETURN ok
 END Scale;
 
+(** Sets `d` to so many nanoseconds. FALSE if `n` is negative. *)
 PROCEDURE Nanoseconds*(n: INTEGER; VAR d: Duration): BOOLEAN;
 BEGIN RETURN Scale(n, 1, d) END Nanoseconds;
 
+(** Sets `d` to so many milliseconds. FALSE if `n` is negative or it is more than about 292 years. *)
 PROCEDURE Milliseconds*(n: INTEGER; VAR d: Duration): BOOLEAN;
 BEGIN RETURN Scale(n, 1000000, d) END Milliseconds;
 
+(** Sets `d` to so many seconds. FALSE if `n` is negative or it is more than about 292 years. *)
 PROCEDURE Seconds*(n: INTEGER; VAR d: Duration): BOOLEAN;
 BEGIN RETURN Scale(n, 1000000000, d) END Seconds;
 
+(** The span in nanoseconds. *)
 PROCEDURE InNanoseconds*(d: Duration): INTEGER;
 BEGIN RETURN d.ns END InNanoseconds;
 
+(** The span in whole milliseconds. What is left over is cut off. For a wait take `WaitMillis`. *)
 PROCEDURE InMilliseconds*(d: Duration): INTEGER;
 BEGIN RETURN d.ns DIV 1000000 END InMilliseconds;
 
+(** The span in whole seconds. What is left over is cut off. *)
 PROCEDURE InSeconds*(d: Duration): INTEGER;
 BEGIN RETURN d.ns DIV 1000000000 END InSeconds;
 
-(* Shortest whole-millisecond wait not shorter than d, capped at
-   MaxWaitMillis. A capped wait wakes early. Recompute from the deadline
-   after every wake. *)
+(** The span in milliseconds for a call that waits: rounded up, so that it does not wake too early, and at most MaxWaitMillis.
+    After a long wait look at the clock and wait again. *)
 PROCEDURE WaitMillis*(d: Duration): INTEGER;
 VAR ms: INTEGER;
 BEGIN
@@ -53,6 +68,7 @@ BEGIN
   RETURN ms
 END WaitMillis;
 
+(** Sets `sum` to both together. FALSE if it is more than about 292 years. *)
 PROCEDURE Add*(a, b: Duration; VAR sum: Duration): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN
@@ -61,6 +77,7 @@ BEGIN
   RETURN ok
 END Add;
 
+(** Sets `difference` to a - b. FALSE if `b` is longer. *)
 PROCEDURE Subtract*(a, b: Duration; VAR difference: Duration): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN
@@ -69,12 +86,15 @@ BEGIN
   RETURN ok
 END Subtract;
 
+(** Sets `stamp` to so many nanoseconds after the start of 1970 in UTC. *)
 PROCEDURE FromUnixNanos*(n: INTEGER; VAR stamp: Timestamp);
 BEGIN stamp.ns := n END FromUnixNanos;
 
+(** How many nanoseconds after the start of 1970 in UTC it is. *)
 PROCEDURE UnixNanos*(stamp: Timestamp): INTEGER;
 BEGIN RETURN stamp.ns END UnixNanos;
 
+(** Sets `d` to the time from `start` to `finish`. FALSE if `finish` comes first. *)
 PROCEDURE Elapsed*(start, finish: Instant; VAR d: Duration): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN
@@ -83,6 +103,7 @@ BEGIN
   RETURN ok
 END Elapsed;
 
+(** Sets `due` to `delay` after `start`. FALSE if that is beyond what an `Instant` can hold. *)
 PROCEDURE Deadline*(start: Instant; delay: Duration; VAR due: Instant): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN
@@ -91,33 +112,39 @@ BEGIN
   RETURN ok
 END Deadline;
 
+(** Whether `due` has come, also exactly now. *)
 PROCEDURE Expired*(now, due: Instant): BOOLEAN;
 BEGIN RETURN now.ns >= due.ns END Expired;
 
+(** Sets `d` to the time that is left until `due`, or 0 if it has come. *)
 PROCEDURE Remaining*(now, due: Instant; VAR d: Duration);
 BEGIN
   IF now.ns >= due.ns THEN d.ns := 0 ELSE d.ns := due.ns - now.ns END
 END Remaining;
 
-(* A zero-initialized clock reads the system. Simulation is local to one value. *)
+(** Lets the clock tell the time of the system, as a new one does. *)
 PROCEDURE System*(VAR clock: Clock);
 BEGIN clock.simulated := FALSE END System;
 
+(** Makes the clock stand still at `initial`, for a test. `Now` starts at 0. `Advance` and `SetWall` move it. *)
 PROCEDURE Simulate*(VAR clock: Clock; initial: Timestamp);
 BEGIN
   clock.simulated := TRUE; clock.tick.ns := 0; clock.wall := initial
 END Simulate;
 
+(** Sets `instant` to now, for measuring. *)
 PROCEDURE Now*(clock: Clock; VAR instant: Instant);
 BEGIN
   IF clock.simulated THEN instant := clock.tick ELSE instant.ns := Host.Monotonic() END
 END Now;
 
+(** Sets `stamp` to the time of day. *)
 PROCEDURE Wall*(clock: Clock; VAR stamp: Timestamp);
 BEGIN
   IF clock.simulated THEN stamp := clock.wall ELSE stamp.ns := Host.Wall() END
 END Wall;
 
+(** Sets `d` to the time since `start`, which `Now` gave with the same clock. FALSE if `start` is still to come. *)
 PROCEDURE Since*(clock: Clock; start: Instant; VAR d: Duration): BOOLEAN;
 VAR finish: Instant;
 BEGIN
@@ -125,12 +152,15 @@ BEGIN
   RETURN Elapsed(start, finish, d)
 END Since;
 
+(** Sets the time of day of a simulated clock, as if somebody had set it. `Now` does not change. FALSE if the clock is not
+    simulated. *)
 PROCEDURE SetWall*(VAR clock: Clock; stamp: Timestamp): BOOLEAN;
 BEGIN
   IF clock.simulated THEN clock.wall := stamp END;
   RETURN clock.simulated
 END SetWall;
 
+(** Moves a simulated clock forward, both `Now` and `Wall`. FALSE if the clock is not simulated or it would go too far. *)
 PROCEDURE Advance*(VAR clock: Clock; step: Duration): BOOLEAN;
 VAR ok: BOOLEAN; limit: INTEGER;
 BEGIN

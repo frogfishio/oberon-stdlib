@@ -1,10 +1,13 @@
 MODULE IO.Files;
 IMPORT IO, Bytes;
 
-TYPE CopyReport* = RECORD
-       source*, destination*: Report;
-       bytes*: INTEGER
-     END;
+TYPE
+  (** What `Copy` did. `source` and `destination`: how it went on each side. Only `destination` has a `publication`. `bytes`:
+      how many it copied, also when it failed. *)
+  CopyReport* = RECORD
+    source*, destination*: Report;
+    bytes*: INTEGER
+  END;
 
 (* Probe at the limit without computing maxBytes + 1. A read or write
    failure is captured before closing either handle can change Reason. *)
@@ -33,6 +36,10 @@ BEGIN
   RETURN status
 END Pump;
 
+(** Copies a file of at most `maxBytes` bytes. The target gets its name only when all is copied. Then it replaces a file that is
+    there, or a link itself and not what it points to. If it fails the old file stays, unless `publication` is Unknown. The new
+    file does not keep the owner, the rights or the times of the source. IO.Ok, IO.Failed or another status of IO: then `report`
+    tells what went wrong on which side. *)
 PROCEDURE Copy*(source, destination: STRING; maxBytes: INTEGER; VAR report: CopyReport): INTEGER;
 VAR input, output: File; ticket: Replacement; status, closed, cancelled: INTEGER;
     cleanup: Report; staged: BOOLEAN;

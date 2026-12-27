@@ -1,24 +1,49 @@
+(** Reads a text file in UTF-8 line by line.
+
+    `Open` it, call `NextText` until it gives FALSE, ask `Status` why, and `Close` it. Lines end with LF or CRLF, which are not
+    part of the text. *)
 MODULE IO.Files.Lines;
 IMPORT IO, F := IO.Files, L := IO.Lines, LT := IO.Lines.Text, Bytes;
 
-CONST MaxLineBytes* = 4096; ReadSize = 512;
-      Inactive* = 0; Start* = 1; Ready* = 2; TooLong* = 3; InvalidUTF8* = 4;
-      End* = 5; NumberOverflow* = 6; ReadError* = 7; WouldBlock* = 8;
+CONST
+  (** The longest line in bytes. A longer one gives TooLong. *)
+  MaxLineBytes* = 4096;
+  ReadSize = 512;
+  (** The reader is not open. *)
+  Inactive* = 0;
+  (** It is open, and `NextText` was not called yet. *)
+  Start* = 1;
+  (** `NextText` gave a line. *)
+  Ready* = 2;
+  (** This line is longer than MaxLineBytes. Call `NextText` again to go on with the next one. *)
+  TooLong* = 3;
+  (** This line is not UTF-8. Call `NextText` again to go on with the next one. *)
+  InvalidUTF8* = 4;
+  (** There are no more lines. *)
+  End* = 5;
+  (** There are more lines than an INTEGER can count. The reader does not go on. *)
+  NumberOverflow* = 6;
+  (** Reading failed. `ReadStatus` and `FileReason` say why. The reader does not go on, and what came of the last line is lost. *)
+  ReadError* = 7;
+  (** There is nothing to read just now. Call `NextText` again later. *)
+  WouldBlock* = 8;
 
 (* The entire scanner belongs to the acquisition, including read-ahead.
    A copy never contains a pointer that could become stale on close. *)
-TYPE Reader* = RECORD id, reason: INTEGER END;
-     Entry = POINTER TO State;
-     State = RECORD
-       id, status, number, at, transfer, reason, cause: INTEGER;
-       file: F.File;
-       final: BOOLEAN;
-       scan: L.Scanner;
-       pending: Bytes.Range;
-       chunk: ARRAY ReadSize OF BYTE;
-       scratch: ARRAY MaxLineBytes OF BYTE;
-       even, odd: Entry
-     END;
+TYPE
+  (** A file that is read by lines. A copy means the same open file. *)
+  Reader* = RECORD id, reason: INTEGER END;
+  Entry = POINTER TO State;
+  State = RECORD
+    id, status, number, at, transfer, reason, cause: INTEGER;
+    file: F.File;
+    final: BOOLEAN;
+    scan: L.Scanner;
+    pending: Bytes.Range;
+    chunk: ARRAY ReadSize OF BYTE;
+    scratch: ARRAY MaxLineBytes OF BYTE;
+    even, odd: Entry
+  END;
 VAR roots: ARRAY 32 OF Entry; last: INTEGER;
 
 (* Each root consumes five low identity bits. Each subsequent edge
@@ -72,6 +97,7 @@ BEGIN
   RETURN p
 END RemoveEntry;
 
+(** How the last `NextText` ended: one of the names from Inactive to WouldBlock. *)
 PROCEDURE Status*(VAR r: Reader): INTEGER;
 VAR p: Entry; status: INTEGER;
 BEGIN
@@ -80,6 +106,8 @@ BEGIN
   RETURN status
 END Status;
 
+(** The number of the last line, also of one that was too long or not UTF-8. The first is 1. It is 0 before that, and when the
+    reader is not open. *)
 PROCEDURE Number*(VAR r: Reader): INTEGER;
 VAR p: Entry; n: INTEGER;
 BEGIN
@@ -88,6 +116,7 @@ BEGIN
   RETURN n
 END Number;
 
+(** After InvalidUTF8, the byte in the line where it goes wrong, from 0. After TooLong, MaxLineBytes. Otherwise -1. *)
 PROCEDURE ErrorAt*(VAR r: Reader): INTEGER;
 VAR p: Entry; at: INTEGER;
 BEGIN
@@ -96,6 +125,7 @@ BEGIN
   RETURN at
 END ErrorAt;
 
+(** After ReadError or WouldBlock, the status of IO for it. After End it is IO.End, and otherwise IO.Ok. *)
 PROCEDURE ReadStatus*(VAR r: Reader): INTEGER;
 VAR p: Entry; status: INTEGER;
 BEGIN
@@ -104,6 +134,7 @@ BEGIN
   RETURN status
 END ReadStatus;
 
+(** Why opening, reading or closing failed, as a reason of IO.Files. *)
 PROCEDURE FileReason*(VAR r: Reader): INTEGER;
 VAR p: Entry; reason: INTEGER;
 BEGIN
@@ -115,6 +146,8 @@ BEGIN
   RETURN reason
 END FileReason;
 
+(** Opens a file for `NextText`. IO.Ok, or IO.Failed with the reason in `FileReason`. A reader that is open stays as it is and
+    gives Busy there. *)
 PROCEDURE Open*(VAR r: Reader; path: STRING): INTEGER;
 VAR p: Entry; status: INTEGER;
 BEGIN
@@ -140,6 +173,8 @@ BEGIN
   RETURN status
 END Open;
 
+(** Closes the file. IO.Ok, IO.Closed if it was not open, or IO.Failed. It is closed in each case, and `Status` and `Number` no
+    longer tell of it. *)
 PROCEDURE Close*(VAR r: Reader): INTEGER;
 VAR p: Entry; status: INTEGER;
 BEGIN
@@ -167,6 +202,8 @@ BEGIN
   END
 END Refill;
 
+(** Sets `value` to the next line. FALSE at the end, after a failure, and for a line that is too long or not UTF-8. Then `value`
+    is unchanged: ask `Status`. A line at the end without a line end counts too. *)
 PROCEDURE NextText*(VAR r: Reader; VAR value: STRING): BOOLEAN;
 VAR p: Entry; line: L.Line; event: INTEGER;
 BEGIN

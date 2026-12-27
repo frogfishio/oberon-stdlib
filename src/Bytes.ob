@@ -1,16 +1,32 @@
+(** Compares, searches and copies bytes in arrays, without a heap.
+
+    An array often has more room than bytes that count. So most calls take a `Range`: where the live bytes start, and how many
+    there are. For bytes that are to be kept as one value take Bytes.Managed, and to collect them one by one Bytes.Builder. *)
 MODULE Bytes;
 
-CONST Ready* = 0; NeedMore* = 1; InvalidRange* = 2;
+CONST
+  (** From `Take` here and in Binary: the bytes were there. *)
+  Ready* = 0;
+  (** From `Take` here and in Binary: there are fewer bytes than asked for. Read more and call again. *)
+  NeedMore* = 1;
+  (** A range is not inside its array, or a count is negative. This is a mistake in the program. *)
+  InvalidRange* = 2;
 
 (* Coordinates only. The caller supplies the backing array and its live extent. *)
-TYPE Range* = RECORD start*, count*: INTEGER END;
+TYPE
+  (** A part of an array: `count` bytes from the index `start`. It does not hold the bytes and does not know the array: you pass
+      both together. *)
+  Range* = RECORD start*, count*: INTEGER END;
 
+(** Whether `count` elements from `start` lie inside `size` elements. No number of any size makes it overflow. An empty range
+    may start at the end. *)
 PROCEDURE ValidRange*(size, start, count: INTEGER): BOOLEAN;
 BEGIN
   RETURN (size >= 0) & (start >= 0) & (start <= size)
          & (count >= 0) & (count <= size - start)
 END ValidRange;
 
+(** Sets `part` to the first `used` bytes of `src`. FALSE if there are not so many, and then `part` is unchanged. *)
 PROCEDURE Prefix*(src: ARRAY OF BYTE; used: INTEGER; VAR part: Range): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN
@@ -20,6 +36,9 @@ BEGIN
 END Prefix;
 
 (* Distinct outputs. Without an array we can check only representable bounds. *)
+(** Cuts `count` bytes off the front of `remaining` and gives them in `taken`. Nothing is copied. Ready, NeedMore if `remaining`
+    has fewer, or InvalidRange for a negative count or range. Both ranges change only on Ready. It cannot check them against the
+    array, which it does not get. Pass two different variables. *)
 PROCEDURE Take*(VAR remaining: Range; count: INTEGER; VAR taken: Range): INTEGER;
 VAR status: INTEGER;
 BEGIN

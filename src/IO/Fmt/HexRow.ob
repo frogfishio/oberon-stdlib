@@ -3,10 +3,9 @@
 
 MODULE IO.Fmt;
 
-(* Writes one hexdump row: an eight-digit offset, a colon, then " hh" for each of the first count
-   bytes of src, and a line feed. Returns the byte count, or -1 with dst unchanged when an argument
-   is out of range (offset outside 0 .. 0FFFFFFFFH, count outside 0 .. 16 or LEN(src)) or dst is
-   too small. A count of zero writes nothing and returns 0. *)
+(** Writes one row of a hex dump for the first `count` bytes of `src`: `offset` in eight digits, a colon, a space and two digits
+    for each byte, and a line feed. Gives how many bytes it wrote, 0 for a `count` of 0. It gives -1 if `offset` is not from 0
+    to 2^32 - 1, `count` is not from 0 to 16 or more than `src` has, or `dst` is too short, and then `dst` is unchanged. *)
 PROCEDURE HexPrefix*(offset: INTEGER; count: INTEGER; src: ARRAY OF BYTE; VAR dst: ARRAY OF BYTE): INTEGER;
 VAR i, at, shift, size, used: INTEGER; high, low: BYTE;
 BEGIN
@@ -36,6 +35,7 @@ BEGIN
   RETURN used
 END HexPrefix;
 
+(** The same as `HexPrefix` for all of `src`, which has at most 16 bytes. *)
 PROCEDURE HexRow*(offset: INTEGER; src: ARRAY OF BYTE; VAR dst: ARRAY OF BYTE): INTEGER;
 BEGIN
   RETURN HexPrefix(offset, LEN(src), src, dst)

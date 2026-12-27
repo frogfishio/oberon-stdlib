@@ -7,6 +7,7 @@ MODULE Text.Parse;
    Returns Ok (0), MissingDigits (1), InvalidDigit (2) or Overflow (3). On Ok, value is set and
    errorAt is -1; otherwise value is unchanged and errorAt is the index where parsing stopped.
    Decimal is base 10 of the shared CHAR reader in Radix.ob. *)
+(** Reads a decimal INTEGER with an optional sign. Ok, MissingDigits, InvalidDigit or Overflow. *)
 PROCEDURE Integer*(src: ARRAY OF CHAR; VAR value: INTEGER; VAR errorAt: INTEGER): INTEGER;
 BEGIN RETURN CharSpan(src, 10, value, errorAt)
 END Integer;

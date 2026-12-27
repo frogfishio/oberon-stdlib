@@ -1,12 +1,26 @@
+(** Sends and receives single messages over UDP and never waits.
+
+    A message arrives whole or not at all, and it can get lost, come twice or come in another order. Calls give statuses of IO,
+    or WrongFamily or TooLarge. Where a call would have to wait it gives IO.WouldBlock. *)
 MODULE Net.UDP;
 IMPORT IP := Net.IP, IO, Bytes, S := Net.Status, H := Host.UDP;
 
-CONST Busy* = IO.Busy; WrongFamily* = 11; TooLarge* = 12;
-      (* Datagram-only extensions of the checked host ABI. *)
-      HostTruncated = 2; HostTooLarge = 12;
+CONST
+  (** The socket is open already. It is IO.Busy. *)
+  Busy* = IO.Busy;
+  (** From `SendTo`: a socket for IPv4 cannot send to IPv6, or the other way round. *)
+  WrongFamily* = 11;
+  (** From `SendTo`: the message is too long for UDP or for the system. Nothing was sent. *)
+  TooLarge* = 12;
+  (* Datagram-only extensions of the checked host ABI. *)
+  HostTruncated = 2; HostTooLarge = 12;
 
-TYPE Socket* = RECORD handle: H.Handle; family: INTEGER END;
+TYPE
+  (** Sends and receives at one address of ours. A copy means the same one. *)
+  Socket* = RECORD handle: H.Handle; family: INTEGER END;
 
+(** Opens a socket at this address of ours. Port 0 lets the system choose one, which `Port` tells: take that if you are the one
+    who asks first. IO.Ok, Busy or IO.Failed. *)
 PROCEDURE Bind*(VAR socket: Socket; local: IP.Endpoint): INTEGER;
 VAR addr: IP.Address; data: IP.Octets; code, family: INTEGER;
 BEGIN
@@ -17,6 +31,7 @@ BEGIN
   RETURN code
 END Bind;
 
+(** Sets `port` to our port. IO.Ok, IO.Closed or IO.Failed. `port` changes only on IO.Ok. *)
 PROCEDURE Port*(VAR socket: Socket; VAR port: INTEGER): INTEGER;
 VAR code, value: INTEGER;
 BEGIN
@@ -27,7 +42,8 @@ BEGIN
   RETURN code
 END Port;
 
-(* One complete message or no progress. Empty sends still reach the host. *)
+(** Sends `count` bytes as one message, all of them or nothing. A message of 0 bytes is allowed. IO.Ok means that it is on its
+    way, not that it came. IO.WouldBlock, WrongFamily, TooLarge, IO.Closed, IO.Failed, or IO.InvalidRange, also for port 0. *)
 PROCEDURE SendTo*(VAR socket: Socket; peer: IP.Endpoint; src: ARRAY OF BYTE;
                   start, count: INTEGER): INTEGER;
 VAR addr: IP.Address; data: IP.Octets; code: INTEGER;
@@ -45,6 +61,9 @@ BEGIN
   RETURN code
 END SendTo;
 
+(** Takes the next message, and sets `peer` to who sent it and `n` to its bytes. IO.Ok, IO.WouldBlock if there is none,
+    IO.Closed, IO.Failed or IO.InvalidRange. After IO.Truncated the message was longer than `count`: `peer` and the first `n`
+    bytes are right, and the rest is lost. Anyone can send, so look at `peer`. *)
 PROCEDURE ReceiveFrom*(VAR socket: Socket; VAR dst: ARRAY OF BYTE;
                        start, count: INTEGER; VAR peer: IP.Endpoint; VAR n: INTEGER): INTEGER;
 VAR addr: IP.Address; data: IP.Octets; code, port, copied: INTEGER;
@@ -66,6 +85,7 @@ BEGIN
   RETURN code
 END ReceiveFrom;
 
+(** Closes the socket. IO.Ok, IO.Closed if it was not open, or IO.Failed. *)
 PROCEDURE Close*(VAR socket: Socket): INTEGER;
 BEGIN RETURN S.FromHost(H.Close(socket.handle)) END Close;
 

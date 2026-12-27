@@ -2,16 +2,21 @@ MODULE Text;
 
 (* An empty separator marks an inactive scanner. A cursor at LEN(source)
    with a live separator still owes the caller a final empty field. *)
-TYPE Scanner* = RECORD
-  source, separator: STRING;
-  cursor: INTEGER
-END;
+TYPE
+  (** Where `NextField` is in a text. `Fields` starts it. A new one has no fields. *)
+  Scanner* = RECORD
+    source, separator: STRING;
+    cursor: INTEGER
+  END;
 
+(** Forgets the text. `NextField` then gives FALSE. *)
 PROCEDURE Reset*(VAR scan: Scanner);
 BEGIN
   scan.source := ""; scan.separator := ""; scan.cursor := 0
 END Reset;
 
+(** Starts to go through the fields of `s` between separators. `NextField` gives them. FALSE if `separator` is empty, and then
+    `scan` is unchanged. It knows no quotes: a file in the CSV format needs a reader of its own. *)
 PROCEDURE Fields*(s, separator: STRING; VAR scan: Scanner): BOOLEAN;
 BEGIN
   IF LEN(separator) > 0 THEN
@@ -20,6 +25,8 @@ BEGIN
   RETURN LEN(separator) > 0
 END Fields;
 
+(** Sets `item` to the next field. FALSE after the last one, and then `item` is unchanged. Two separators beside each other have
+    an empty field between them, and so has one at an end of the text. An empty text has one empty field. *)
 PROCEDURE NextField*(VAR scan: Scanner; VAR item: STRING): BOOLEAN;
 VAR active: BOOLEAN; stop: INTEGER;
 BEGIN

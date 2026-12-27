@@ -7,6 +7,7 @@ IMPORT IO, Bytes, T := IO.Transfer;
 (* Exact transfers on an open file: the shared IO.Transfer algorithm driven by
    ReadSome and WriteSome. Host codes are translated once, inside those
    primitives. Reason(f) keeps the detail of the stop. *)
+(** Goes on with a transfer `t` that IO.Transfer began for reading into `dst`. `n` is how many bytes came in this call. *)
 PROCEDURE ReadTransfer*(VAR f: File; VAR dst: ARRAY OF BYTE;
                         VAR t: T.State; VAR n: INTEGER): INTEGER;
 VAR start, count, got, status: INTEGER;
@@ -19,6 +20,8 @@ BEGIN
   RETURN T.Finish(t, n)
 END ReadTransfer;
 
+(** Fills this part of `dst`. IO.Ok means all of it. IO.Truncated means that the file ended before, and IO.End that there was
+    not one byte. The first `n` bytes of the part are there. *)
 PROCEDURE ReadExactRange*(VAR f: File; VAR dst: ARRAY OF BYTE;
                           part: Bytes.Range; VAR n: INTEGER): INTEGER;
 VAR t: T.State; status: INTEGER;
@@ -27,6 +30,8 @@ BEGIN
   RETURN ReadTransfer(f, dst, t, n)
 END ReadExactRange;
 
+(** Fills all of `dst`. IO.Ok means all of it. IO.Truncated means that the file ended before, and IO.End that there was not one
+    byte. The first `n` bytes are there. *)
 PROCEDURE ReadExact*(VAR f: File; VAR dst: ARRAY OF BYTE; VAR n: INTEGER): INTEGER;
 VAR part: Bytes.Range;
 BEGIN
@@ -34,6 +39,7 @@ BEGIN
   RETURN ReadExactRange(f, dst, part, n)
 END ReadExact;
 
+(** Goes on with a transfer `t` that IO.Transfer began for writing from `src`. `n` is how many bytes went in this call. *)
 PROCEDURE WriteTransfer*(VAR f: File; src: ARRAY OF BYTE;
                          VAR t: T.State; VAR n: INTEGER): INTEGER;
 VAR start, count, got, status: INTEGER;
@@ -46,6 +52,8 @@ BEGIN
   RETURN T.Finish(t, n)
 END WriteTransfer;
 
+(** Writes this part of `src`. IO.Ok means all of it. After another status the first `sent` bytes of the part are written: go on
+    behind them. *)
 PROCEDURE WriteAllRange*(VAR f: File; src: ARRAY OF BYTE;
                          part: Bytes.Range; VAR sent: INTEGER): INTEGER;
 VAR t: T.State; status: INTEGER;
@@ -54,6 +62,8 @@ BEGIN
   RETURN WriteTransfer(f, src, t, sent)
 END WriteAllRange;
 
+(** Writes all of `src`. IO.Ok means all of it. After another status the first `n` bytes are written: go on behind them with
+    `WriteAllRange`. *)
 PROCEDURE WriteAll*(VAR f: File; src: ARRAY OF BYTE; VAR n: INTEGER): INTEGER;
 VAR part: Bytes.Range;
 BEGIN

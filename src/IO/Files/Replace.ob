@@ -40,6 +40,8 @@ BEGIN
   ASSERT(q.closed)
 END Retire;
 
+(** Starts new content for `path`, beside the old file. Write it to `f`, then call `FinishReplace` or `FinishDurable`, or
+    `CancelReplace` to leave the old one. IO.Ok or IO.Failed. After a failure there is nothing to finish. *)
 PROCEDURE BeginReplace*(VAR r: Replacement; VAR f: File; path: STRING;
                         VAR report: Report): INTEGER;
 VAR p: Entry; q: Pending; status: INTEGER;
@@ -122,7 +124,9 @@ BEGIN
   RETURN status
 END Finish;
 
-(* Atomic visibility only: Published is not a durability promise. *)
+(** Closes the new file and puts it in place of the old one, in one step. If any write had failed the old one stays, even if you
+    wrote the bytes again. IO.Ok, IO.Closed if nothing was begun, or another status with the reason in `report`. It does not
+    promise that the new file is still there after a power cut: `FinishDurable` does. *)
 PROCEDURE FinishReplace*(VAR r: Replacement; VAR report: Report): INTEGER;
 BEGIN RETURN Finish(r, FALSE, report) END FinishReplace;
 
@@ -138,9 +142,14 @@ BEGIN RETURN Finish(r, FALSE, report) END FinishReplace;
    Published: the new file is visible, its durability is unknown and the
    publication must not be retried. Every other outcome, Report field and
    ownership rule is that of FinishReplace. *)
+(** As `FinishReplace`, but it waits until the file and its name are on the disk. That takes longer. If you close `f` yourself,
+    call `Sync` before, or it fails. After IO.Failed with Published the new file is in place but might not be safe: do not
+    replace it again. *)
 PROCEDURE FinishDurable*(VAR r: Replacement; VAR report: Report): INTEGER;
 BEGIN RETURN Finish(r, TRUE, report) END FinishDurable;
 
+(** Gives up the new file and removes it. The old one stays. IO.Ok, IO.Closed if nothing was begun, or IO.Failed: then the
+    unfinished file may be left. *)
 PROCEDURE CancelReplace*(VAR r: Replacement; VAR report: Report): INTEGER;
 VAR q: Pending; status: INTEGER;
 BEGIN
@@ -175,6 +184,9 @@ END WritePayload;
 
 (* The staged writer records its first failure, so FinishReplace reports a
    failed payload write as primary without publishing. *)
+(** Makes `value` the whole content of the file, in one step, and makes the file if there is none. If it fails the old file
+    stays, unless `publication` is Unknown. The new file does not keep the owner and the rights of the old one. IO.Ok, or
+    another status with the reason in `report`. *)
 PROCEDURE Replace*(path: STRING; value: BYTES; VAR report: Report): INTEGER;
 VAR r: Replacement; f: File; status: INTEGER;
 BEGIN

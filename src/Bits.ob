@@ -1,10 +1,16 @@
+(** Single bits, shifts and counts in the 64 bits of an INTEGER. Bit 0 is the lowest and bit 63 the sign.
+
+    A call that takes an index or a count answers FALSE if that is out of range, and then changes nothing. *)
 MODULE Bits;
 
-CONST Width* = 64;
+CONST
+  (** The number of bits in an INTEGER. *)
+  Width* = 64;
 
 PROCEDURE Valid(index: INTEGER): BOOLEAN;
 BEGIN RETURN (index >= 0) & (index < Width) END Valid;
 
+(** Sets `present` to whether the bit is 1. FALSE if `index` is not from 0 to 63. *)
 PROCEDURE Test*(word, index: INTEGER; VAR present: BOOLEAN): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN
@@ -13,6 +19,7 @@ BEGIN
   RETURN ok
 END Test;
 
+(** Makes the bit 1. FALSE if `index` is not from 0 to 63. *)
 PROCEDURE Set*(VAR word: INTEGER; index: INTEGER): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN
@@ -21,6 +28,7 @@ BEGIN
   RETURN ok
 END Set;
 
+(** Makes the bit 0. FALSE if `index` is not from 0 to 63. *)
 PROCEDURE Clear*(VAR word: INTEGER; index: INTEGER): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN
@@ -29,6 +37,7 @@ BEGIN
   RETURN ok
 END Clear;
 
+(** Turns the bit over. FALSE if `index` is not from 0 to 63. *)
 PROCEDURE Toggle*(VAR word: INTEGER; index: INTEGER): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN
@@ -37,6 +46,8 @@ BEGIN
   RETURN ok
 END Toggle;
 
+(** Sets `result` to a word with `count` bits from bit `start` that are 1, and all others 0. A count of 0 gives 0. FALSE if they
+    do not all fit in the word. *)
 PROCEDURE Mask*(start, count: INTEGER; VAR result: INTEGER): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN
@@ -47,6 +58,7 @@ BEGIN
   RETURN ok
 END Mask;
 
+(** Moves the bits up. Zeros come in, and what goes beyond bit 63 is lost. FALSE if `count` is not from 0 to 63. *)
 PROCEDURE ShiftLeft*(word, count: INTEGER; VAR result: INTEGER): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN
@@ -56,6 +68,8 @@ BEGIN
 END ShiftLeft;
 
 (* Logical right shift. Discard the sign extension from ASR. *)
+(** Moves the bits down. Zeros come in, also for a negative word: ASR of the language keeps the sign instead. FALSE if `count`
+    is not from 0 to 63. *)
 PROCEDURE ShiftRight*(word, count: INTEGER; VAR result: INTEGER): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN
@@ -64,6 +78,7 @@ BEGIN
   RETURN ok
 END ShiftRight;
 
+(** Moves the bits up, and those that go beyond bit 63 come in again at bit 0. FALSE if `count` is not from 0 to 63. *)
 PROCEDURE RotateLeft*(word, count: INTEGER; VAR result: INTEGER): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN
@@ -72,6 +87,7 @@ BEGIN
   RETURN ok
 END RotateLeft;
 
+(** Moves the bits down, and those that go below bit 0 come in again at bit 63. FALSE if `count` is not from 0 to 63. *)
 PROCEDURE RotateRight*(word, count: INTEGER; VAR result: INTEGER): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN
@@ -80,6 +96,7 @@ BEGIN
   RETURN ok
 END RotateRight;
 
+(** How many bits are 1. *)
 PROCEDURE PopCount*(word: INTEGER): INTEGER;
 VAR n: INTEGER;
 BEGIN
@@ -93,6 +110,7 @@ BEGIN
   RETURN n
 END PopCount;
 
+(** How many zeros stand above the highest bit that is 1. 64 for the word 0. *)
 PROCEDURE LeadingZeros*(word: INTEGER): INTEGER;
 VAR n: INTEGER;
 BEGIN
@@ -104,6 +122,7 @@ BEGIN
   RETURN n
 END LeadingZeros;
 
+(** How many zeros stand below the lowest bit that is 1. 64 for the word 0. *)
 PROCEDURE TrailingZeros*(word: INTEGER): INTEGER;
 VAR n: INTEGER;
 BEGIN

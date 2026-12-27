@@ -1,35 +1,66 @@
+(** One budget of bytes for many small blocks that you free together.
+
+    `Open` an arena, take blocks with `Alloc` or `Keep`, and give everything back at once with `Release`. `Reset` empties it for
+    the next round, and `Mark` with `Rewind` takes back only what came since. A block is no pointer: after it is gone each call
+    with it gives InvalidBlock instead of touching other bytes. A call that fails changes nothing. *)
 MODULE Arena;
 IMPORT Bytes;
 
 (* A handle denotes a live owner, a block denotes a single allocation
    within that owner's current epoch. No client value holds a pointer. *)
-CONST Ok* = 0; Closed* = 1; Busy* = 2; InvalidCapacity* = 3;
-      NoSlots* = 4; IdentityExhausted* = 5; InvalidRange* = 6;
-      Full* = 7; InvalidBlock* = 8; NoMemory* = 12;
-      (* Compatibility budgets for OpenBounded only. *)
-      MaxOpen* = 128; MaxMarks* = 16; PageBytes = 4096; MaxPages = 256;
-      MaxBytes* = PageBytes * MaxPages;
-      ChunkSize = 16; MaxInt = 9223372036854775807;
-      MaxIdentity = 9223372036854775807;
+CONST
+  (** It worked. *)
+  Ok* = 0;
+  (** The handle was never opened or is released. *)
+  Closed* = 1;
+  (** From the calls that open: this handle is open already. *)
+  Busy* = 2;
+  (** The capacity is negative, or above MaxBytes with `OpenBounded`. *)
+  InvalidCapacity* = 3;
+  (** From `OpenBounded`: too many arenas are open. *)
+  NoSlots* = 4;
+  (** All numbers for handles, or for marks and resets of this arena, are used up. There are about 2^63 of them. *)
+  IdentityExhausted* = 5;
+  (** A range is not inside the block or the array, or a count is negative. *)
+  InvalidRange* = 6;
+  (** The block does not fit in what is left of the capacity. *)
+  Full* = 7;
+  (** The block is not of this arena, or `Reset` or `Rewind` took it back. *)
+  InvalidBlock* = 8;
+  (** The system gave no memory. *)
+  NoMemory* = 12;
+  (* Compatibility budgets for OpenBounded only. *)
+  (** `OpenBounded` opens no more when so many arenas are open. `Open` has no such limit. *)
+  MaxOpen* = 128;
+  (** How many marks an arena of `OpenBounded` can have at a time. *)
+  MaxMarks* = 16;
+  PageBytes = 4096; MaxPages = 256;
+  (** The largest capacity for `OpenBounded`. *)
+  MaxBytes* = PageBytes * MaxPages;
+  ChunkSize = 16; MaxInt = 9223372036854775807;
+  MaxIdentity = 9223372036854775807;
 
-TYPE Handle* = RECORD slot, id: INTEGER END;
-     (* level is the mark depth at issue, epoch the generation of that level. *)
-     Block* = RECORD id, level, epoch, start, count: INTEGER END;
-     Page = POINTER TO PageNode;
-     PageNode = RECORD data: ARRAY PageBytes OF BYTE; even, odd: Page END;
-     Levels = RECORD stamp, base: ARRAY ChunkSize OF INTEGER END;
-     Frame = POINTER TO FrameNode;
-     FrameNode = RECORD levels: Levels; even, odd: Frame END;
-     State = POINTER TO Owner;
-     Owner = RECORD
-       id, used, clean, capacity: INTEGER;
-       (* serial issues every generation and mark stamp. It only grows. *)
-       serial, depth, epoch: INTEGER;
-       bounded: BOOLEAN;
-       first: Levels; more: Frame;
-       pages: Page;
-       even, odd: State
-     END;
+TYPE
+  (** An arena. A copy means the same arena, and releasing one releases it for all. *)
+  Handle* = RECORD slot, id: INTEGER END;
+  (* level is the mark depth at issue, epoch the generation of that level. *)
+  (** Some bytes in an arena, for the calls below. It belongs to the arena that made it. A new one is not valid. *)
+  Block* = RECORD id, level, epoch, start, count: INTEGER END;
+  Page = POINTER TO PageNode;
+  PageNode = RECORD data: ARRAY PageBytes OF BYTE; even, odd: Page END;
+  Levels = RECORD stamp, base: ARRAY ChunkSize OF INTEGER END;
+  Frame = POINTER TO FrameNode;
+  FrameNode = RECORD levels: Levels; even, odd: Frame END;
+  State = POINTER TO Owner;
+  Owner = RECORD
+    id, used, clean, capacity: INTEGER;
+    (* serial issues every generation and mark stamp. It only grows. *)
+    serial, depth, epoch: INTEGER;
+    bounded: BOOLEAN;
+    first: Levels; more: Frame;
+    pages: Page;
+    even, odd: State
+  END;
 
 VAR roots: ARRAY 32 OF State; last, active: INTEGER;
 
@@ -180,12 +211,16 @@ BEGIN
   END
 RETURN status END OpenOwner;
 
+(** Opens an arena for so many bytes. It takes memory only as blocks need it. Ok, Busy, InvalidCapacity, NoMemory or
+    IdentityExhausted. Call `Release` when you are done. *)
 PROCEDURE Open*(VAR h: Handle; capacity: INTEGER): INTEGER;
 RETURN OpenOwner(h, capacity, FALSE) END Open;
 
+(** As `Open`, with fixed limits: MaxBytes, MaxOpen and MaxMarks. New programs take `Open`. *)
 PROCEDURE OpenBounded*(VAR h: Handle; capacity: INTEGER): INTEGER;
 RETURN OpenOwner(h, capacity, TRUE) END OpenBounded;
 
+(** How many bytes all blocks together can have, or -1 if the arena is closed. *)
 PROCEDURE Capacity*(h: Handle): INTEGER;
 VAR p: State; n: INTEGER;
 BEGIN
@@ -193,6 +228,7 @@ BEGIN
   IF p # NIL THEN n := p.capacity END
 RETURN n END Capacity;
 
+(** How many bytes the blocks have now, or -1 if the arena is closed. *)
 PROCEDURE Used*(h: Handle): INTEGER;
 VAR p: State; n: INTEGER;
 BEGIN
@@ -200,6 +236,7 @@ BEGIN
   IF p # NIL THEN n := p.used END
 RETURN n END Used;
 
+(** How many bytes are left, or -1 if the arena is closed. *)
 PROCEDURE Available*(h: Handle): INTEGER;
 VAR p: State; n: INTEGER;
 BEGIN
@@ -207,6 +244,7 @@ BEGIN
   IF p # NIL THEN n := p.capacity - p.used END
 RETURN n END Available;
 
+(** Takes back all blocks and marks. The memory stays for the next ones. Ok, Closed or IdentityExhausted. *)
 PROCEDURE Reset*(VAR h: Handle): INTEGER;
 VAR p: State; status: INTEGER;
 BEGIN
@@ -217,6 +255,7 @@ BEGIN
   END
 RETURN status END Reset;
 
+(** Closes the arena and gives its memory back. Its blocks are then not valid. Ok or Closed. *)
 PROCEDURE Release*(VAR h: Handle): INTEGER;
 VAR p: State; status: INTEGER;
 BEGIN
@@ -234,6 +273,7 @@ RETURN (p # NIL) & (p.id = b.id) & (b.level <= p.depth) & (Generation(p, b.level
        & Bytes.ValidRange(p.used, b.start, b.count)
 END Valid;
 
+(** How many bytes the block has, or -1 if it is not valid. *)
 PROCEDURE Length*(h: Handle; b: Block): INTEGER;
 VAR p: State; n: INTEGER;
 BEGIN
@@ -311,6 +351,7 @@ BEGIN
   IF p.used > p.clean THEN p.clean := p.used END
 END Issue;
 
+(** Copies `count` bytes of `src` into a new block. Ok, Closed, InvalidRange, Full or NoMemory. `b` changes only on Ok. *)
 PROCEDURE Keep*(VAR h: Handle; src: ARRAY OF BYTE; start, count: INTEGER;
                 VAR b: Block): INTEGER;
 VAR p: State; status: INTEGER;
@@ -324,6 +365,7 @@ BEGIN
   END
 RETURN status END Keep;
 
+(** Copies `count` bytes of `src` to `offset` in the block. Ok, Closed, InvalidBlock or InvalidRange. *)
 PROCEDURE Write*(VAR h: Handle; b: Block; offset: INTEGER;
                  src: ARRAY OF BYTE; start, count: INTEGER): INTEGER;
 VAR p: State; status: INTEGER;
@@ -339,6 +381,7 @@ RETURN status END Write;
 
 (* Fresh bytes read as zero. Only the part below clean can hold bytes
    from an earlier epoch, so only that part is cleared. *)
+(** Makes a new block of zeros. Ok, Closed, InvalidRange, Full or NoMemory. `b` changes only on Ok. *)
 PROCEDURE Alloc*(VAR h: Handle; count: INTEGER; VAR b: Block): INTEGER;
 VAR p: State; dirty, status: INTEGER;
 BEGIN
@@ -354,6 +397,7 @@ BEGIN
   END
 RETURN status END Alloc;
 
+(** Sets `count` bytes from `offset` to `value`. Ok, Closed, InvalidBlock or InvalidRange. *)
 PROCEDURE Fill*(VAR h: Handle; b: Block; offset, count: INTEGER; value: BYTE): INTEGER;
 VAR p: State; status: INTEGER;
 BEGIN
@@ -365,8 +409,8 @@ BEGIN
   END
 RETURN status END Fill;
 
-(* Both blocks belong to h. They may be the same block with overlapping
-   intervals: the result equals copying through a temporary. *)
+(** Copies bytes from one block to another of the same arena, or within one. The two ranges may overlap. Ok, Closed,
+    InvalidBlock or InvalidRange. *)
 PROCEDURE Copy*(VAR h: Handle; src: Block; offset, count: INTEGER;
                 dst: Block; dstOffset: INTEGER): INTEGER;
 VAR p: State; status: INTEGER;
@@ -380,6 +424,7 @@ BEGIN
   END
 RETURN status END Copy;
 
+(** Copies bytes of a block into an array. Ok, Closed, InvalidBlock or InvalidRange. *)
 PROCEDURE CopyOut*(h: Handle; b: Block; offset, count: INTEGER;
                    VAR dst: ARRAY OF BYTE; dstStart: INTEGER): INTEGER;
 VAR p: State; page: Page; pos, within, chunk, status: INTEGER;

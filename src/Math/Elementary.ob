@@ -210,6 +210,7 @@ BEGIN RETURN ORD(BITS(a) * BITS(b)) END And;
    floor(sqrt(m * 2^54)) * 2^(e/2 - 27) before rounding. The root has
    54 bits. A remainder of zero with an odd root is impossible because
    the radicand is divisible by 2^54, so no tie can occur. *)
+(** The square root, correctly rounded. NaN for a negative number. *)
 PROCEDURE Sqrt*(x: REAL): REAL;
 VAR y: REAL; n, m, e, q, r, t, i, pair: INTEGER;
 BEGIN
@@ -232,6 +233,7 @@ END Sqrt;
 
 (* ---- Exponential and logarithm ---- *)
 
+(** e to the power of x. Infinity where that is too large, and 0 where it is too small. *)
 PROCEDURE Exp*(x: REAL): REAL;
 VAR hi, lo, c, xx, y: REAL; k, hx, sign: INTEGER; done: BOOLEAN;
 BEGIN
@@ -264,6 +266,7 @@ BEGIN
   RETURN y
 END Exp;
 
+(** The natural logarithm, to the base e. Minus infinity for 0, and NaN for a negative number. *)
 PROCEDURE Log*(x: REAL): REAL;
 VAR f, hfsq, s, z, w, t1, t2, r, dk, y: REAL; hx, k, lx: INTEGER; done: BOOLEAN;
 BEGIN
@@ -529,6 +532,7 @@ BEGIN
   RETURN n
 END Reduce;
 
+(** The sine of an angle in radians. NaN for infinity. *)
 PROCEDURE Sin*(x: REAL): REAL;
 VAR y0, y1, s: REAL; ix, n: INTEGER;
 BEGIN
@@ -549,6 +553,7 @@ BEGIN
   RETURN s
 END Sin;
 
+(** The cosine of an angle in radians. NaN for infinity. *)
 PROCEDURE Cos*(x: REAL): REAL;
 VAR y0, y1, c: REAL; ix, n: INTEGER;
 BEGIN
@@ -569,6 +574,7 @@ BEGIN
   RETURN c
 END Cos;
 
+(** The tangent of an angle in radians. NaN for infinity. *)
 PROCEDURE Tan*(x: REAL): REAL;
 VAR y0, y1, t: REAL; ix, n: INTEGER;
 BEGIN
@@ -631,7 +637,8 @@ BEGIN
   RETURN result
 END Atan;
 
-(* The angle of the point (x, y) from the positive x axis, in [-pi, pi]. *)
+(** The angle of the point (x, y) from the positive x axis in radians, from -pi to pi. `y` comes first. The signs of both decide
+    the quadrant, also those of zeros. *)
 PROCEDURE Atan2*(y, x: REAL): REAL;
 VAR z, result: REAL; ix, iy, lx, ly, m: INTEGER;
 BEGIN
@@ -700,7 +707,8 @@ BEGIN
   RETURN kind
 END IntegerKind;
 
-(* x raised to y, following IEEE 754-2019 pow for special operands. *)
+(** x to the power of y. NaN for a negative x with a y that is not a whole number. x to the power of 0 is 1 for every x, as IEEE
+    754 says. *)
 PROCEDURE Pow*(x, y: REAL): REAL;
 VAR t1, t2, ax, z, s, t, w, u, v, y1, pl, ph, ss, sh, th, tl, sl, s2, r, zh, zl,
     dph, dpl, bp, result: REAL;

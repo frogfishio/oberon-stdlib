@@ -1,8 +1,14 @@
 (* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
 (* SPDX-License-Identifier: MIT *)
 
+(** Reads and writes arrays of bytes as if they were streams, without a heap.
+
+    `Read` and `Write` take a position of yours. `Source` and `Sink` have the calls and statuses that files have. The array
+    comes with each call. Always give the same one, and another one for `dst` or `src`. *)
 MODULE IO.Memory;
 
+(** Copies bytes from `pos` on into `dst`, as many as there are and fit, and moves `pos` behind them. Gives how many, 0 at the
+    end. It gives -1 if `pos` is not in the array, and then nothing changes. *)
 PROCEDURE Read*(src: ARRAY OF BYTE; VAR pos: INTEGER; VAR dst: ARRAY OF BYTE): INTEGER;
 VAR start, count, i: INTEGER;
 BEGIN
@@ -16,6 +22,9 @@ BEGIN
   RETURN count
 END Read;
 
+(** Copies the first `count` bytes of `src` to `pos`, or as many as fit, and moves `pos` behind them. Gives how many, 0 when it
+    is full. It gives -1 if `pos` or `count` is not valid, and then nothing changes. Only here `src` may be the same array as
+    `dst`. *)
 PROCEDURE Write*(VAR dst: ARRAY OF BYTE; VAR pos: INTEGER;
                  src: ARRAY OF BYTE; count: INTEGER): INTEGER;
 VAR start, written, i: INTEGER;

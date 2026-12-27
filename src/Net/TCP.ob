@@ -1,40 +1,67 @@
+(** Connections over TCP, as server and as client, that never wait.
+
+    Each call comes back at once. Where it would have to wait it gives IO.WouldBlock: wait with `Watch` and the events of the
+    system, and call again. Calls give statuses of IO. Call `Close` for each connection, also for one that failed. Names of
+    computers are not looked up. *)
 MODULE Net.TCP;
 IMPORT IP := Net.IP, N := Host.Net, IO, Bytes, S := Net.Status;
 
-CONST Busy* = IO.Busy;
+CONST
+  (** The variable has a connection already, or the connection is not in a state for this call. It is IO.Busy. *)
+  Busy* = IO.Busy;
 
-TYPE Listener* = RECORD handle: N.Handle END;
-     Stream* = RECORD handle: N.Handle END;
+TYPE
+  (** Takes connections on a port. A copy means the same one. *)
+  Listener* = RECORD handle: N.Handle END;
+  (** A connection. A copy means the same one. Before you use it for another one, call `Close`. *)
+  Stream* = RECORD handle: N.Handle END;
 
+(** Starts to take connections at this address. Port 0 lets the system choose one, which `Port` tells. `backlog`: how many may
+    wait for `Accept`, above 0. IO.Ok, Busy, IO.InvalidRange or IO.Failed, as when the port is taken. *)
 PROCEDURE Listen*(VAR listener: Listener; local: IP.Endpoint; backlog: INTEGER): INTEGER;
 BEGIN RETURN S.FromHost(N.Listen(listener.handle, IP.FormatEndpoint(local), backlog)) END Listen;
 
-(* Each process owns a separate listener and accept queue. *)
+(** As `Listen`, but several processes of one user may listen at the same address and port on Linux, each with a queue of its
+    own. All of them must call this one. *)
 PROCEDURE ListenShared*(VAR listener: Listener; local: IP.Endpoint; backlog: INTEGER): INTEGER;
 BEGIN RETURN S.FromHost(N.ListenShared(listener.handle, IP.FormatEndpoint(local), backlog)) END ListenShared;
 
+(** Sets `port` to the port that it listens at. IO.Ok, IO.Closed or IO.Failed. Use `port` only on IO.Ok. *)
 PROCEDURE Port*(VAR listener: Listener; VAR port: INTEGER): INTEGER;
 BEGIN RETURN S.FromHost(N.Port(listener.handle, port)) END Port;
 
+(** Takes the next connection that waits. IO.Ok, IO.WouldBlock if there is none, Busy if `stream` has one already, IO.Closed or
+    IO.Failed. *)
 PROCEDURE Accept*(VAR listener: Listener; VAR stream: Stream): INTEGER;
 BEGIN RETURN S.FromHost(N.Accept(stream.handle, listener.handle)) END Accept;
 
+(** Stops taking connections. Those that `Accept` gave go on. IO.Ok, IO.Closed if it was not open, or IO.Failed. *)
 PROCEDURE CloseListener*(VAR listener: Listener): INTEGER;
 BEGIN RETURN S.FromHost(N.Close(listener.handle)) END CloseListener;
 
-(* WouldBlock owns a pending stream. Wait for writability before Finish. *)
+(** Begins a connection. IO.Ok means that it stands. After IO.WouldBlock it is on its way: wait until you can write, call
+    `Finish`, and do not call this one again. It is yours then too, and needs a `Close` in the end. Busy if `stream` has one
+    already, or IO.Failed. *)
 PROCEDURE Connect*(VAR stream: Stream; remote: IP.Endpoint): INTEGER;
 BEGIN RETURN S.FromHost(N.Connect(stream.handle, IP.FormatEndpoint(remote))) END Connect;
 
+(** Tells whether the connection that `Connect` began stands. IO.Ok, IO.WouldBlock if it is still on its way, or IO.Failed if it
+    did not come about: then call `Close`. *)
 PROCEDURE Finish*(VAR stream: Stream): INTEGER;
 BEGIN RETURN S.FromHost(N.Finish(stream.handle)) END Finish;
 
+(** TRUE sends each write at once. FALSE, as at first, lets the system hold small ones back for a moment to join them. IO.Ok,
+    Busy before the connection stands, IO.Closed or IO.Failed. *)
 PROCEDURE SetNoDelay*(VAR stream: Stream; enabled: BOOLEAN): INTEGER;
 BEGIN RETURN S.FromHost(N.SetNoDelay(stream.handle, enabled)) END SetNoDelay;
 
+(** Sets `port` to the port on our side. IO.Ok, IO.Closed or IO.Failed. Use `port` only on IO.Ok. *)
 PROCEDURE LocalPort*(VAR stream: Stream; VAR port: INTEGER): INTEGER;
 BEGIN RETURN S.FromHost(N.Port(stream.handle, port)) END LocalPort;
 
+(** Reads up to `count` bytes that have come, and sets `n` to how many. What the other side wrote in one call can come in pieces
+    or joined with the next. IO.Ok, IO.WouldBlock if there is nothing yet, IO.End if the other side has finished writing,
+    IO.Closed, IO.Failed or IO.InvalidRange. *)
 PROCEDURE ReadSome*(VAR stream: Stream; VAR dst: ARRAY OF BYTE;
                     start, count: INTEGER; VAR n: INTEGER): INTEGER;
 VAR code: INTEGER;
@@ -48,6 +75,9 @@ BEGIN
   RETURN code
 END ReadSome;
 
+(** Hands up to `count` bytes to the system, and sets `n` to how many it took: go on behind them. IO.Ok does not mean that the
+    other side has them. IO.WouldBlock if it takes none just now, IO.Closed, also if the other side is gone, IO.Failed or
+    IO.InvalidRange. *)
 PROCEDURE WriteSome*(VAR stream: Stream; src: ARRAY OF BYTE;
                      start, count: INTEGER; VAR n: INTEGER): INTEGER;
 VAR code: INTEGER;
@@ -61,9 +91,11 @@ BEGIN
   RETURN code
 END WriteSome;
 
+(** Tells the other side that no more bytes come. You can still read. IO.Ok, Busy, IO.Closed or IO.Failed. *)
 PROCEDURE ShutdownWrite*(VAR stream: Stream): INTEGER;
 BEGIN RETURN S.FromHost(N.ShutdownWrite(stream.handle)) END ShutdownWrite;
 
+(** Ends the connection, also one that is on its way or failed. IO.Ok, IO.Closed if it was not open, or IO.Failed. *)
 PROCEDURE Close*(VAR stream: Stream): INTEGER;
 BEGIN RETURN S.FromHost(N.Close(stream.handle)) END Close;
 

@@ -1,16 +1,59 @@
+(** Starts other programs and waits for their end.
+
+    There is no shell: the program is a path, no search in PATH takes place, and arguments arrive exactly as you give them. For
+    each Ok of `Start` call `Wait` until it gives Ok, also after `Kill`. Otherwise the system keeps the ended program until ours
+    ends. *)
 MODULE Process.Children;
 IMPORT H := Host.Children, Time;
 
-CONST Ok* = 0; Missing* = 1; Pending* = 2; Invalid* = 3; Busy* = 4;
-      Inactive* = 5; Failed* = 6; Denied* = 7; Unexecutable* = 8;
-      TooLarge* = 9; Exhausted* = 10; Unsupported* = 11;
-      None* = 0; Exited* = 1; Signalled* = 2; Unknown* = 3;
-      Inherit* = 0; Discard* = 1;
-TYPE Child* = RECORD id: INTEGER END;
-     Outcome* = RECORD kind, code: INTEGER END;
-     Setup* = RECORD input*, output*, error*: INTEGER END;
-     Entry = POINTER TO State;
-     State = RECORD id: INTEGER; handle: H.Handle; next: Entry END;
+CONST
+  (** It worked. *)
+  Ok* = 0;
+  (** There is no such program. *)
+  Missing* = 1;
+  (** From `Wait`: it still runs. *)
+  Pending* = 2;
+  (** An argument is wrong: an empty path, a 0X in a text, a count that does not fit, a variable without = or twice, or a time
+      out of range. *)
+  Invalid* = 3;
+  (** The variable has a program that `Wait` has not collected yet. *)
+  Busy* = 4;
+  (** There is no program: none was started, or `Wait` has collected it. *)
+  Inactive* = 5;
+  (** The system failed. *)
+  Failed* = 6;
+  (** The system does not allow it to run, or it is no program. *)
+  Denied* = 7;
+  (** The system cannot run a file of this format. *)
+  Unexecutable* = 8;
+  (** The arguments and the environment are longer than the system takes. *)
+  TooLarge* = 9;
+  (** There are too many programs, or too little memory. It may work later. *)
+  Exhausted* = 10;
+  (** This system cannot do it. *)
+  Unsupported* = 11;
+  (** From `Kind`: `Wait` has not set this outcome. *)
+  None* = 0;
+  (** From `Kind`: the program ended by itself, and `Code` is its result. *)
+  Exited* = 1;
+  (** From `Kind`: a signal ended it, and `Code` is the number of the signal. *)
+  Signalled* = 2;
+  (** From `Kind`: it ended, and the system did not keep how. Treat it as a failure. *)
+  Unknown* = 3;
+  (** For a field of `Setup`: the program uses the same stream as ours. *)
+  Inherit* = 0;
+  (** For a field of `Setup`: the input is empty, or the output is thrown away. *)
+  Discard* = 1;
+TYPE
+  (** A program that was started. A copy means the same one. *)
+  Child* = RECORD id: INTEGER END;
+  (** How a program ended. Ask `Succeeded`, `Kind` and `Code`. *)
+  Outcome* = RECORD kind, code: INTEGER END;
+  (** Where `input`, `output` and `error` of the program go: Inherit, as at first, or Discard. To read its output let it write
+      to a file. *)
+  Setup* = RECORD input*, output*, error*: INTEGER END;
+  Entry = POINTER TO State;
+  State = RECORD id: INTEGER; handle: H.Handle; next: Entry END;
 (* Only the registry owns pointers. Copies carry a never-reissued identity.
    A non-consuming poll cannot implement Active: it could reap an exit. *)
 VAR head: Entry; last: INTEGER;
@@ -22,6 +65,7 @@ BEGIN
   WHILE (p # NIL) & (p.id # child.id) DO p := p.next END
 RETURN p END Find;
 
+(** Whether `Wait` still has to collect it. It says nothing about whether it still runs. *)
 PROCEDURE Active*(VAR child: Child): BOOLEAN;
 RETURN Find(child) # NIL END Active;
 
@@ -58,6 +102,11 @@ BEGIN
   END
 RETURN ok END Valid;
 
+(** Starts a program with an environment and streams of your choice. `program`: its path. `args`: the first `count` are its
+    arguments. `env`: the first `variables` are its whole environment, each as NAME=value. It gets nothing of ours by itself.
+
+    Ok, Busy, Invalid, Missing, Denied, Unexecutable, TooLarge, Exhausted, Unsupported or Failed. After any but Ok nothing was
+    started and `child` is unchanged. *)
 PROCEDURE StartWith*(VAR child: Child; program: STRING; args: ARRAY OF STRING;
                      count: INTEGER; env: ARRAY OF STRING; variables: INTEGER;
                      setup: Setup): INTEGER;
@@ -80,6 +129,7 @@ BEGIN
   END
 RETURN status END StartWith;
 
+(** As `StartWith`, with our streams and an **empty environment**: also PATH and HOME are not there. *)
 PROCEDURE Start*(VAR child: Child; program: STRING; args: ARRAY OF STRING;
                  count: INTEGER): INTEGER;
 VAR setup: Setup; empty: ARRAY 1 OF STRING;
@@ -87,6 +137,9 @@ BEGIN
   RETURN StartWith(child, program, args, count, empty, 0, setup)
 END Start;
 
+(** Waits for the end, at most so many milliseconds. 0 only looks. Ok sets `outcome` and ends the use of `child`. After Pending
+    it still runs. After any but Ok `child` and `outcome` are unchanged. Inactive, Invalid if the time is negative or above
+    MaxWaitMillis of Time, or Failed. *)
 PROCEDURE Wait*(VAR child: Child; timeoutMillis: INTEGER; VAR outcome: Outcome): INTEGER;
 VAR p, prev: Entry; status, kind, code: INTEGER;
 BEGIN
@@ -105,6 +158,7 @@ BEGIN
   END
 RETURN status END Wait;
 
+(** Asks the program to stop, which it can refuse. Then `Wait` for it. Ok, Inactive, Unsupported or Failed. *)
 PROCEDURE Terminate*(VAR child: Child): INTEGER;
 VAR p: Entry; status: INTEGER;
 BEGIN
@@ -112,6 +166,7 @@ BEGIN
   IF p # NIL THEN status := H.Terminate(p.handle) END
 RETURN status END Terminate;
 
+(** Stops the program at once. Then `Wait` for it. Programs that it started itself go on. Ok, Inactive, Unsupported or Failed. *)
 PROCEDURE Kill*(VAR child: Child): INTEGER;
 VAR p: Entry; status: INTEGER;
 BEGIN
@@ -119,9 +174,12 @@ BEGIN
   IF p # NIL THEN status := H.Kill(p.handle) END
 RETURN status END Kill;
 
+(** None, Exited, Signalled or Unknown. *)
 PROCEDURE Kind*(outcome: Outcome): INTEGER;
 RETURN outcome.kind END Kind;
 
+(** The result of the program after Exited, the number of the signal after Signalled, and otherwise -1. On Linux a result has
+    only 8 bits, so 256 becomes 0. *)
 PROCEDURE Code*(outcome: Outcome): INTEGER;
 VAR result: INTEGER;
 BEGIN
@@ -129,6 +187,7 @@ BEGIN
   IF outcome.kind # None THEN result := outcome.code END
 RETURN result END Code;
 
+(** Whether it ended by itself with the result 0. *)
 PROCEDURE Succeeded*(outcome: Outcome): BOOLEAN;
 RETURN (outcome.kind = Exited) & (outcome.code = 0) END Succeeded;
 END Process.Children.

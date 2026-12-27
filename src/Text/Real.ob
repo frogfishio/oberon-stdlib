@@ -1,6 +1,9 @@
 (* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
 (* SPDX-License-Identifier: MIT *)
 
+(** Reads and writes numbers of type REAL as text in arrays, without a heap. Reading gives the nearest REAL, and writing the
+    shortest text that reads back the same. The statuses are those of Text.Parse. For a STRING take `ParseReal` and `FromReal`
+    of Text. *)
 MODULE Text.Real;
 (* Binary64 REAL <-> locale-independent decimal text. See CONVERSIONS-REAL.md.
 
@@ -16,8 +19,11 @@ MODULE Text.Real;
 IMPORT Bytes, P := Text.Parse;
 
 CONST
+  (** The most bytes that `FormatBytes` writes. *)
   MaxBytes* = 24;         (* longest shortest spelling: -2.2250738585072014e-308 *)
+  (** The most bytes that `FixedBytes` writes. *)
   FixedMaxBytes* = 329;   (* -max finite at MaxPlaces: sign, 309 digits, point, 18 *)
+  (** The most places that `FixedBytes` takes. *)
   MaxPlaces* = 18;
   (* A Scanner consumes at most MaxUnits units, and only units whose index
      origin + fed is representable; the unit that would cross either bound
@@ -26,6 +32,7 @@ CONST
      point offset and the exponent sum are exact INTEGERs, and a saturated
      exponent (>= ExpCap) decides Overflow or zero exactly, because
      |point| <= MaxUnits = ExpCap DIV 10 (CONVERSIONS-REAL.md). *)
+  (** The most characters of one number. More give InvalidRange. *)
   MaxUnits* = 10000000000000000;   (* 10^16 *)
   MaxInt = 9223372036854775807;    (* MAX(INTEGER) *)
 
@@ -54,6 +61,7 @@ TYPE
      scalar value in practice); every unit outside the ASCII grammar is
      invalid. room = MAX(INTEGER) - origin: an offset fed is a representable
      position exactly when fed <= room. *)
+  (** Reads a number that arrives character by character. `Start` begins one. *)
   Scanner* = RECORD
     origin, fed, room, phase, status, errorAt: INTEGER;
     negative, expNegative, sticky: BOOLEAN;
@@ -286,6 +294,8 @@ END Stop;
 
 (* Reset s for a token whose first unit is at origin. Every earlier state
    is discarded. A negative origin latches InvalidRange (errorAt -1). *)
+(** Begins a new number. `origin` is the place of its first character, from which `errorAt` counts. A negative one gives
+    InvalidRange in `Finish`. *)
 PROCEDURE Start*(VAR s: Scanner; origin: INTEGER);
 BEGIN
   s.origin := origin; s.fed := 0; s.phase := Begin;
@@ -309,6 +319,8 @@ END Keep;
    (errorAt -1) is latched before the unit is classified, and nothing is
    consumed. Returns FALSE once a failure is latched; later units are then
    ignored. *)
+(** Takes the next character, as its number. FALSE if it cannot belong to the number, or something before it was wrong already.
+    `Finish` says what it was. *)
 PROCEDURE Feed*(VAR s: Scanner; unit: INTEGER): BOOLEAN;
 VAR digit, sign: BOOLEAN;
 BEGIN
@@ -383,6 +395,9 @@ END Convert;
    end origin + fed; when that end is not representable the result is
    InvalidRange (-1). Finish does not change s, so it is repeatable and gives
    the same result until the next Feed or Start. *)
+(** Sets `value` to the number of all characters so far. Ok, MissingDigits, InvalidDigit, Overflow beyond the largest REAL, or
+    InvalidRange. `errorAt` is the place where it goes wrong, or -1. `value` changes only on Ok. A number that is too small
+    becomes 0. You can ask again, and also go on with `Feed` after it. *)
 PROCEDURE Finish*(VAR s: Scanner; VAR value: REAL; VAR errorAt: INTEGER): INTEGER;
 VAR status, x: INTEGER; r: REAL;
 BEGIN
@@ -409,8 +424,9 @@ BEGIN
   RETURN status
 END Finish;
 
-(* One real token in exactly the selected bytes. InvalidRange (errorAt -1)
-   for invalid coordinates. Positions are indices in src. *)
+(** Reads a decimal number with an optional sign, point and exponent from exactly this part of the array. Ok, MissingDigits,
+    InvalidDigit, Overflow or InvalidRange. `errorAt` is the index in `src` where it goes wrong, or -1. `value` changes only on
+    Ok. *)
 PROCEDURE ParseField*(src: ARRAY OF BYTE; part: Bytes.Range;
                       VAR value: REAL; VAR errorAt: INTEGER): INTEGER;
 VAR s: Scanner; i, limit, status: INTEGER;
@@ -484,6 +500,9 @@ END Shortest;
    and returns its length (at most MaxBytes), with no terminator. Fixed
    notation for decimal exponents -4 .. 15, otherwise d.ddde-x. A nonfinite
    value or a short dst returns -1 with dst unchanged. *)
+(** Writes the shortest text that reads back as the same REAL, without a 0X: such as 0.1, 100.0 or, for very large and very
+    small numbers, one with an exponent. Gives how many bytes it wrote, or -1 if the value is infinite or NaN or `dst` is too
+    short, and then `dst` is unchanged. *)
 PROCEDURE FormatBytes*(VAR dst: ARRAY OF BYTE; value: REAL): INTEGER;
 VAR digits: ARRAY 17 OF BYTE; out: ARRAY MaxBytes OF BYTE;
     q, n, k, x, i, size, used: INTEGER;
@@ -537,6 +556,10 @@ END FormatBytes;
    when places > 0. No exponent. Returns the length, at most FixedMaxBytes,
    or -1 with dst unchanged for a nonfinite value, places outside
    0 .. MaxPlaces or a short dst. *)
+(** Writes the number with exactly so many places behind the point, without a 0X and never with an exponent. It rounds to the
+    nearest, and what is exactly in the middle to the even digit. A minus sign stays also when the result is -0.00. Gives how
+    many bytes it wrote, or -1 if the value is infinite or NaN, `places` is not from 0 to MaxPlaces, or `dst` is too short, and
+    then `dst` is unchanged. *)
 PROCEDURE FixedBytes*(VAR dst: ARRAY OF BYTE; value: REAL; places: INTEGER): INTEGER;
 VAR a: Big; rev: ARRAY FixedMaxBytes + 9 OF BYTE; out: ARRAY FixedMaxBytes OF BYTE;
     m, e, nd, r, j, i, size, used: INTEGER; up: BOOLEAN;

@@ -1,12 +1,19 @@
+(** Finds the lines in pieces of UTF-8 and gives them as STRING. It is IO.Lines with one step more, and its statuses hold here
+    too. *)
 MODULE IO.Lines.Text;
 IMPORT Bytes, Text, U := Text.UTF8, L := IO.Lines;
 
 (* Managed decoding over the heap-free byte scanner. A separate module, so
    that clients of IO.Lines alone can be built with --heap none. *)
-CONST InvalidUTF8* = 7;
+CONST
+  (** The line is not UTF-8. The next call goes on with the next line. *)
+  InvalidUTF8* = 7;
 
 (* One framing step. Only L.Ready changes value. The byte scanner owns
    delimiter handling, line numbers, pending suffixes and discard state. *)
+(** Looks for the next line as `Next` of IO.Lines does, and sets `value` to it. The status is one of IO.Lines, or InvalidUTF8.
+    `errorAt` is then the byte in the line where it goes wrong, after TooLong the length of `scratch`, and otherwise -1. `value`
+    changes only with Ready of IO.Lines. *)
 PROCEDURE NextText*(VAR scan: L.Scanner; src: ARRAY OF BYTE; VAR pending: Bytes.Range;
                     final: BOOLEAN; VAR scratch: ARRAY OF BYTE; VAR line: L.Line;
                     VAR value: STRING; VAR errorAt: INTEGER): INTEGER;

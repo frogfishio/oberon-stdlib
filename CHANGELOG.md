@@ -15,6 +15,8 @@ Version 1.x never removes a name and never changes what one does. See
 - `Path` cuts its parts with `Text.Substr`.
 - The documents say that a link cannot be opened as a directory, and what to
   open instead.
+- `oberon doc` explains every module, constant, type and procedure: what a call
+  does, what each status means, and what is unchanged after a failure.
 - `Text.Builder` and `Text.Join` say how to join in a loop without copying the
   text each time.
 

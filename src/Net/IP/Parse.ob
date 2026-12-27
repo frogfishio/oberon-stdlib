@@ -103,9 +103,12 @@ BEGIN
   RETURN ok
 END ReadAddress;
 
+(** Reads an address, such as 192.0.2.1 or 2001:db8::1. FALSE if it is none, and then `result` is unchanged. It takes no names,
+    no spaces, no zeros in front of a part of IPv4 and no zone such as %eth0. *)
 PROCEDURE Parse*(s: STRING; VAR result: Address): BOOLEAN;
 BEGIN RETURN ReadAddress(s, 0, LEN(s), result) END Parse;
 
+(** Reads an address with a port, such as 192.0.2.1:80 or [2001:db8::1]:80. FALSE if it is none, and then `result` is unchanged. *)
 PROCEDURE ParseEndpoint*(s: STRING; VAR result: Endpoint): BOOLEAN;
 VAR a: Address; ok: BOOLEAN; sep, port, n: INTEGER;
 BEGIN
@@ -123,6 +126,8 @@ BEGIN
   RETURN ok
 END ParseEndpoint;
 
+(** Reads a network, such as 192.0.2.0/24. Bits behind the length may be set and become 0. FALSE if it is none, and then
+    `result` is unchanged. *)
 PROCEDURE ParsePrefix*(s: STRING; VAR result: Prefix): BOOLEAN;
 VAR a: Address; n, sep, length: INTEGER; ok: BOOLEAN;
 BEGIN

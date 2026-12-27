@@ -1,9 +1,9 @@
-MODULE Bytes.Builder;
 (** Collects bytes, one after the other, and hands them over as one value.
 
     A new builder is empty and ready; it needs no call before its first Put.
     Every Put costs the same however much has been collected. For a few finished
     values the plain + is quicker. *)
+MODULE Bytes.Builder;
 IMPORT Bytes, Managed := Bytes.Managed, UTF8 := Text.UTF8;
 
 CONST BlockSize = 512;   (* LIMITS.md, Bytes.Builder *)

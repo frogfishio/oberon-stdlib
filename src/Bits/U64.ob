@@ -1,3 +1,7 @@
+(** Numbers from 0 to 2^64 - 1, the type UINT64, without SYSTEM in your program.
+
+    `Add` and its sisters answer FALSE if the exact result does not fit, and then `result` is unchanged. The Wrap calls keep the
+    lower 64 bits and never fail, as hashes and checksums need it. To print or read such a number take Text.Unsigned. *)
 MODULE Bits.U64;
 
 (* Native unsigned 64-bit words without importing SYSTEM in the caller.
@@ -7,33 +11,35 @@ MODULE Bits.U64;
 IMPORT SYSTEM;
 
 CONST
+  (** The largest value, 2^64 - 1. *)
   Max* = SYSTEM.VAL(UINT64, -1);
   Zero = SYSTEM.VAL(UINT64, 0);
   One = SYSTEM.VAL(UINT64, 1);
   High = SYSTEM.VAL(UINT64, 9223372036854775807);
 
-(* The same 64 bits as an INTEGER word, for use with Bits. *)
+(** The same 64 bits as an INTEGER, for the calls of Bits. A value of 2^63 or more becomes negative. *)
 PROCEDURE ToWord*(value: UINT64): INTEGER;
 BEGIN RETURN SYSTEM.VAL(INTEGER, value) END ToWord;
 
-(* The same 64 bits as an unsigned value. FromWord(-1) = Max. *)
+(** The same 64 bits without a sign: FromWord(-1) is Max. *)
 PROCEDURE FromWord*(word: INTEGER): UINT64;
 BEGIN RETURN SYSTEM.VAL(UINT64, word) END FromWord;
 
-(* Value conversion. Fails for a negative INTEGER. *)
+(** Sets `value` to the number `x`. FALSE if it is negative, and then `value` is unchanged. *)
 PROCEDURE FromInteger*(x: INTEGER; VAR value: UINT64): BOOLEAN;
 BEGIN
   IF x >= 0 THEN value := SYSTEM.VAL(UINT64, x) END;
   RETURN x >= 0
 END FromInteger;
 
-(* Value conversion. Fails above 2^63 - 1. *)
+(** Sets `x` to the number `value`. FALSE if it is above 2^63 - 1, and then `x` is unchanged. *)
 PROCEDURE ToInteger*(value: UINT64; VAR x: INTEGER): BOOLEAN;
 BEGIN
   IF value <= High THEN x := SYSTEM.VAL(INTEGER, value) END;
   RETURN value <= High
 END ToInteger;
 
+(** a + b. FALSE if it is above Max, and then `result` is unchanged. *)
 PROCEDURE Add*(a, b: UINT64; VAR result: UINT64): BOOLEAN;
 VAR sum: UINT64; ok: BOOLEAN;
 BEGIN
@@ -42,12 +48,14 @@ BEGIN
   RETURN ok
 END Add;
 
+(** a - b. FALSE if b is larger than a, and then `result` is unchanged. *)
 PROCEDURE Subtract*(a, b: UINT64; VAR result: UINT64): BOOLEAN;
 BEGIN
   IF a >= b THEN result := SYSTEM.SUB64(a, b) END;
   RETURN a >= b
 END Subtract;
 
+(** a * b. FALSE if it is above Max, and then `result` is unchanged. *)
 PROCEDURE Multiply*(a, b: UINT64; VAR result: UINT64): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN
@@ -76,12 +84,14 @@ BEGIN
   RETURN q
 END Quotient;
 
+(** a divided by b, rounded down. FALSE if b is 0, and then `result` is unchanged. *)
 PROCEDURE Divide*(a, b: UINT64; VAR result: UINT64): BOOLEAN;
 BEGIN
   IF b # Zero THEN result := Quotient(a, b) END;
   RETURN b # Zero
 END Divide;
 
+(** What is left of a when it is divided by b. FALSE if b is 0, and then `result` is unchanged. *)
 PROCEDURE Modulo*(a, b: UINT64; VAR result: UINT64): BOOLEAN;
 BEGIN
   IF b # Zero THEN result := SYSTEM.SUB64(a, SYSTEM.MUL64(Quotient(a, b), b)) END;
@@ -89,16 +99,19 @@ BEGIN
 END Modulo;
 
 (* Modular arithmetic: the exact result reduced modulo 2^64. *)
+(** The lower 64 bits of a + b. *)
 PROCEDURE WrapAdd*(a, b: UINT64): UINT64;
 BEGIN RETURN SYSTEM.ADD64(a, b) END WrapAdd;
 
+(** The lower 64 bits of a - b: WrapSubtract(0, 1) is Max. *)
 PROCEDURE WrapSubtract*(a, b: UINT64): UINT64;
 BEGIN RETURN SYSTEM.SUB64(a, b) END WrapSubtract;
 
+(** The lower 64 bits of a * b. `MultiplyHigh` gives the upper ones. *)
 PROCEDURE WrapMultiply*(a, b: UINT64): UINT64;
 BEGIN RETURN SYSTEM.MUL64(a, b) END WrapMultiply;
 
-(* The upper 64 bits of the full 128-bit product. *)
+(** The upper 64 bits of a * b, whose product has 128. *)
 PROCEDURE MultiplyHigh*(a, b: UINT64): UINT64;
 BEGIN RETURN SYSTEM.MULHI64(a, b) END MultiplyHigh;
 

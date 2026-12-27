@@ -1,3 +1,11 @@
+(** Reads and writes numbers of fixed width, and varints, in arrays of bytes, without a heap.
+
+    The names say it all: U or I for without or with a sign, the number of bits, and BE or LE for the highest or the lowest byte
+    first. Networks and most file formats use BE.
+
+    `Read` takes a position in an array that is complete. `Take` takes a range and tells apart an end that is missing, so it is
+    for bytes that still arrive. `Write` checks the value and the room. When a call fails, nothing changes: neither the position
+    nor the value nor the array. *)
 MODULE Binary;
 IMPORT Bytes;
 

@@ -36,12 +36,14 @@ BEGIN
   RETURN status
 END BooleanSpan;
 
+(** Reads true or false, in small letters, from all bytes of the array. Ok or InvalidBoolean. *)
 PROCEDURE BooleanBytes*(src: ARRAY OF BYTE; VAR value: BOOLEAN; VAR errorAt: INTEGER): INTEGER;
 BEGIN
   RETURN BooleanSpan(src, 0, LEN(src), value, errorAt)
 END BooleanBytes;
 
 (* Only the CHAR form treats zero as a terminator. *)
+(** Reads true or false, in small letters. Ok or InvalidBoolean. *)
 PROCEDURE Boolean*(src: ARRAY OF CHAR; VAR value: BOOLEAN; VAR errorAt: INTEGER): INTEGER;
 VAR i, status: INTEGER; truth: BOOLEAN;
 BEGIN

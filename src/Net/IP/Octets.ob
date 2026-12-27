@@ -1,14 +1,18 @@
 MODULE Net.IP;
 
 (* A network-order address, padded with zeroes after the four IPv4 bytes. *)
-TYPE Octets* = ARRAY 16 OF BYTE;
+TYPE
+  (** The bytes of an address in the order in which they are sent. IPv4 has the first four, and the rest are 0. *)
+  Octets* = ARRAY 16 OF BYTE;
 
+(** Sets `data` to the bytes of the address. *)
 PROCEDURE ToOctets*(a: Address; VAR data: Octets);
 VAR i: INTEGER;
 BEGIN
   FOR i := 0 TO 15 DO data[i] := a.octets[i] END
 END ToOctets;
 
+(** Makes an address from its first 4 or 16 bytes. FALSE if `family` is neither IPv4 nor IPv6, and then `a` is unchanged. *)
 PROCEDURE FromOctets*(family: INTEGER; data: Octets; VAR a: Address): BOOLEAN;
 VAR i, size: INTEGER; temp: Address; ok: BOOLEAN;
 BEGIN

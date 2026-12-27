@@ -1,3 +1,17 @@
+(** Copies from any source to any target through one array of yours, and can pause and go on. It makes no calls itself: `Next`
+    says what to do.
+
+      status := Relay.Copy(r, LEN(buf));
+      Relay.Resume(r, LEN(buf), 100);
+      WHILE Relay.Next(r, direction, start, count) DO
+        IF direction = Transfer.Read THEN status := ReadSome(source, buf, start, count, n)
+        ELSE status := WriteSome(target, buf, start, count, n)
+        END;
+        Relay.Step(r, status, n)
+      END;
+      status := Relay.Finish(r, n)
+
+    Leave the array alone between rounds: it holds bytes that are read and not yet written. The statuses are those of IO. *)
 MODULE IO.Relay;
 IMPORT IO, T := IO.Transfer, Bytes;
 
@@ -5,18 +19,23 @@ IMPORT IO, T := IO.Transfer, Bytes;
    pending, [start, start + pending) in that array is the only live range.
    done counts bytes accepted by the sink, or consumed by Discard. *)
 CONST Stream = 1; Exact = 2; Skip = 3; Maximum = 9223372036854775807;
-TYPE State* = RECORD
-  mode, size, target, done, start, pending: INTEGER;
-  base, left, offered, status: INTEGER;
-  active, refused: BOOLEAN
-END;
+TYPE
+  (** How far a copy is. `Copy`, `CopyN` or `Discard` starts one. *)
+  State* = RECORD
+    mode, size, target, done, start, pending: INTEGER;
+    base, left, offered, status: INTEGER;
+    active, refused: BOOLEAN
+  END;
 
+(** Whether it is not finished and another round can go on. *)
 PROCEDURE Active*(r: State): BOOLEAN;
 BEGIN RETURN r.active END Active;
 
+(** How many bytes the target took, or how many `Discard` threw away. *)
 PROCEDURE Done*(r: State): INTEGER;
 BEGIN RETURN r.done END Done;
 
+(** Sets `part` to the bytes in the array that are read and not yet written. *)
 PROCEDURE Rest*(r: State; VAR part: Bytes.Range);
 BEGIN part.start := r.start; part.count := r.pending END Rest;
 
@@ -32,15 +51,24 @@ BEGIN
   END
 RETURN status END Begin;
 
+(** Starts to copy everything until the source ends. `size` is the length of the array. IO.Ok, IO.InvalidRange if it is not
+    above 0, or IO.Busy if `r` is not finished, and then nothing changes. *)
 PROCEDURE Copy*(VAR r: State; size: INTEGER): INTEGER;
 BEGIN RETURN Begin(r, Stream, size, Maximum) END Copy;
 
+(** Starts to copy exactly `count` bytes. `size` is the length of the array. If the source ends before, `Finish` gives
+    IO.Truncated, or IO.End without one byte. IO.Ok, IO.InvalidRange, or IO.Busy if `r` is not finished, and then nothing
+    changes. *)
 PROCEDURE CopyN*(VAR r: State; size, count: INTEGER): INTEGER;
 BEGIN RETURN Begin(r, Exact, size, count) END CopyN;
 
+(** Starts to read `count` bytes and throw them away. It ends as `CopyN` does. IO.Ok, IO.InvalidRange, or IO.Busy if `r` is not
+    finished, and then nothing changes. *)
 PROCEDURE Discard*(VAR r: State; size, count: INTEGER): INTEGER;
 BEGIN RETURN Begin(r, Skip, size, count) END Discard;
 
+(** Starts a round of at most `calls` calls, the first or one after a pause. If `size` is not the same as at the start, or
+    `calls` is not above 0, the round does nothing and `Finish` gives IO.InvalidRange. *)
 PROCEDURE Resume*(VAR r: State; size, calls: INTEGER);
 BEGIN
   r.base := r.done; r.offered := 0; r.left := 0;
@@ -50,6 +78,8 @@ END Resume;
 
 (* One offer per provider call. A short read switches to output immediately.
    A short write advances only the start of the live range. *)
+(** TRUE if a call must be made now: `direction` is Read or Write of IO.Transfer, for `count` bytes from `start` in the array.
+    Make it and hand its result to `Step`. FALSE ends the round. *)
 PROCEDURE Next*(VAR r: State; VAR direction, start, count: INTEGER): BOOLEAN;
 VAR more: BOOLEAN;
 BEGIN
@@ -64,6 +94,7 @@ BEGIN
   END
 RETURN more END Next;
 
+(** Takes the result of the call that `Next` asked for. *)
 PROCEDURE Step*(VAR r: State; status, n: INTEGER);
 VAR direction: INTEGER;
 BEGIN
@@ -94,6 +125,9 @@ BEGIN
   END
 END Step;
 
+(** Ends the round and sets `n` to the bytes that it brought to the target. IO.Ok means that the whole copy is done. IO.Busy
+    means that the calls of this round are used up, or that one side said so. IO.WouldBlock and IO.NoSpace are pauses too: go on
+    later with `Resume`. *)
 PROCEDURE Finish*(VAR r: State; VAR n: INTEGER): INTEGER;
 VAR status: INTEGER;
 BEGIN
@@ -104,6 +138,7 @@ BEGIN
   END
 RETURN status END Finish;
 
+(** Gives it up. `Finish` then gives IO.Closed. FALSE if it was finished already. *)
 PROCEDURE Cancel*(VAR r: State): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN

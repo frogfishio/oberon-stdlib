@@ -70,6 +70,7 @@ BEGIN
   END
 END WriteAddress;
 
+(** The address as text, in the shortest usual form, with small letters: 192.0.2.1 or 2001:db8::1. *)
 PROCEDURE Format*(a: Address): STRING;
 VAR b: Buffer;
 BEGIN
@@ -77,6 +78,7 @@ BEGIN
   RETURN STR(b.data)
 END Format;
 
+(** The address and the port as text: 192.0.2.1:80 or [2001:db8::1]:80. *)
 PROCEDURE FormatEndpoint*(e: Endpoint): STRING;
 VAR b: Buffer;
 BEGIN
@@ -87,6 +89,7 @@ BEGIN
   RETURN STR(b.data)
 END FormatEndpoint;
 
+(** The network as text: 192.0.2.0/24. *)
 PROCEDURE FormatPrefix*(p: Prefix): STRING;
 VAR b: Buffer;
 BEGIN

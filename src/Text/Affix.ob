@@ -3,6 +3,8 @@ MODULE Text;
 (* Literal scalar affixes. No normalization or grapheme boundary check, so
    removing "e" from "e" + U+0301 leaves the combining mark. Each result is
    assigned after the last read of s, so rest may name the same variable. *)
+(** Sets `rest` to what comes after `prefix`. FALSE if `s` does not begin with it, and then `rest` is unchanged. `rest` may be
+    the variable that you pass as `s`. *)
 PROCEDURE RemovePrefix*(s, prefix: STRING; VAR rest: STRING): BOOLEAN;
 VAR found: BOOLEAN;
 BEGIN
@@ -11,6 +13,8 @@ BEGIN
   RETURN found
 END RemovePrefix;
 
+(** Sets `rest` to what comes before `suffix`. FALSE if `s` does not end with it, and then `rest` is unchanged. `rest` may be
+    the variable that you pass as `s`. *)
 PROCEDURE RemoveSuffix*(s, suffix: STRING; VAR rest: STRING): BOOLEAN;
 VAR found: BOOLEAN;
 BEGIN

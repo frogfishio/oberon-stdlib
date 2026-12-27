@@ -1,6 +1,18 @@
 (* SPDX-FileCopyrightText: Copyright (C) Alexander R. Croft *)
 (* SPDX-License-Identifier: MIT *)
 
+(** Moves an exact number of bytes with calls that may move fewer, and can pause and go on. The other modules use it for
+    `ReadExact` and `WriteAll`. You need it to go on after a pause, to limit the number of calls, or for a source or target of
+    your own:
+
+      Transfer.Resume(t, Transfer.Read, LEN(dst));
+      WHILE Transfer.Next(t, start, count) DO
+        status := ReadSome(source, dst, start, count, got);
+        Transfer.Step(t, status, got)
+      END;
+      status := Transfer.Finish(t, n)
+
+    It holds only places and counts, never an array. The statuses are those of IO. *)
 MODULE IO.Transfer;
 IMPORT IO, Bytes;
 
@@ -18,18 +30,25 @@ IMPORT IO, Bytes;
    procedure, so no borrowed view outlives a call. All statuses are IO
    statuses. Directions are local to this module. *)
 
-CONST None = 0; Read* = 1; Write* = 2;
-      Unlimited = 9223372036854775807;
+CONST
+  None = 0;
+  (** For `direction`: bytes come into the array. *)
+  Read* = 1;
+  (** For `direction`: bytes go out of the array. *)
+  Write* = 2;
+  Unlimited = 9223372036854775807;
 
-TYPE State* = RECORD
-  direction, size, start, count: INTEGER;  (* the validated request *)
-  done: INTEGER;      (* confirmed progress over every round *)
-  base: INTEGER;      (* done when the current round began *)
-  limit, left: INTEGER;  (* provider calls per round, and left in this one *)
-  want: INTEGER;      (* count offered by the last Next, 0 when none *)
-  status: INTEGER;    (* Ok, a resumable suspension or a latched stop *)
-  round: INTEGER      (* Ok, or InvalidRange for a refused Resume *)
-END;
+TYPE
+  (** How far a transfer is. `Begin` starts one. *)
+  State* = RECORD
+    direction, size, start, count: INTEGER;  (* the validated request *)
+    done: INTEGER;      (* confirmed progress over every round *)
+    base: INTEGER;      (* done when the current round began *)
+    limit, left: INTEGER;  (* provider calls per round, and left in this one *)
+    want: INTEGER;      (* count offered by the last Next, 0 when none *)
+    status: INTEGER;    (* Ok, a resumable suspension or a latched stop *)
+    round: INTEGER      (* Ok, or InvalidRange for a refused Resume *)
+  END;
 
 (* A suspension leaves the suffix intact and the provider may later succeed. *)
 PROCEDURE Suspended(status: INTEGER): BOOLEAN;
@@ -38,6 +57,8 @@ BEGIN
          OR (status = IO.Busy) OR (status = IO.InvalidRange)
 END Suspended;
 
+(** Starts a transfer for this part of an array of `size` elements. IO.Ok, or IO.InvalidRange if the part is not inside the
+    array or `direction` is neither Read nor Write. *)
 PROCEDURE Begin*(VAR t: State; direction, size: INTEGER; part: Bytes.Range): INTEGER;
 VAR result: INTEGER;
 BEGIN
@@ -54,7 +75,8 @@ BEGIN
   RETURN result
 END Begin;
 
-(* Bound the provider calls of each later round. FALSE leaves t unchanged. *)
+(** Lets each round make at most so many calls, so that one transfer cannot keep the program busy. `Begin` takes the limit away
+    again. FALSE if `calls` is not above 0, and then nothing changes. *)
 PROCEDURE Limit*(VAR t: State; calls: INTEGER): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN
@@ -63,8 +85,8 @@ BEGIN
   RETURN ok
 END Limit;
 
-(* Start a round on the array the request was validated against. A refused
-   round reports InvalidRange and leaves the transfer as it was. *)
+(** Starts a round, the first or one after a pause. Give the direction and the length of the same array as to `Begin`. Otherwise
+    the round does nothing and `Finish` gives IO.InvalidRange. *)
 PROCEDURE Resume*(VAR t: State; direction, size: INTEGER);
 BEGIN
   t.base := t.done; t.left := t.limit; t.want := 0;
@@ -76,7 +98,8 @@ BEGIN
   END
 END Resume;
 
-(* Offer the untransferred suffix. Never offers an accepted byte again. *)
+(** TRUE if a call must be made now, for `count` bytes from `start` in the array. Make it and hand its result to `Step`. FALSE
+    ends the round. *)
 PROCEDURE Next*(VAR t: State; VAR start, count: INTEGER): BOOLEAN;
 VAR more: BOOLEAN;
 BEGIN
@@ -88,6 +111,8 @@ BEGIN
 END Next;
 
 (* Validate one response to a positive read or write offer. Shared with IO.Relay. *)
+(** Checks what a call for `offered` bytes gave back. It gives `status`, IO.NoProgress for IO.Ok without a byte, or
+    IO.ProviderError for what a call must not give, such as more bytes than offered. `Step` uses it, so you rarely need it. *)
 PROCEDURE Outcome*(direction, offered, status, n: INTEGER): INTEGER;
 VAR allowed: BOOLEAN; result: INTEGER;
 BEGIN
@@ -112,6 +137,7 @@ END Outcome;
    validated count advances. A Step without an offered request is a contract
    fault: it latches ProviderError over Ok or a suspension, because a
    suspension is resumable rather than a stop. A latched stop is kept. *)
+(** Takes the result of the call that `Next` asked for. Without such a call the transfer ends with IO.ProviderError. *)
 PROCEDURE Step*(VAR t: State; status, n: INTEGER);
 BEGIN
   IF t.want = 0 THEN
@@ -128,6 +154,9 @@ END Step;
    used its call limit, or the provider reported Busy with budget left.
    Neither the status nor n identifies the cause. A pump that needs it keeps
    the last provider result. *)
+(** Ends the round and sets `n` to the bytes that it moved. IO.Ok means that the whole transfer is done. IO.Busy means that the
+    calls of this round are used up, or that the other side said so. IO.WouldBlock and IO.NoSpace are pauses too: go on later
+    with `Resume`. IO.Truncated means that the input ended too early, and IO.End that it ended before the first byte. *)
 PROCEDURE Finish*(VAR t: State; VAR n: INTEGER): INTEGER;
 VAR result: INTEGER;
 BEGIN
@@ -145,8 +174,8 @@ BEGIN
   RETURN result
 END Finish;
 
-(* Abandon the suffix of an unfinished transfer. Later rounds report Closed
-   without a provider call. Confirmed progress and Rest stay readable. *)
+(** Gives up the rest. Later rounds give IO.Closed. FALSE if there is nothing to give up. `Done` and `Rest` still tell how far
+    it came. *)
 PROCEDURE Cancel*(VAR t: State): BOOLEAN;
 VAR cancelled: BOOLEAN;
 BEGIN
@@ -156,18 +185,18 @@ BEGIN
   RETURN cancelled
 END Cancel;
 
-(* TRUE while a later round can still make progress. *)
+(** Whether there are bytes left and another round can move them. *)
 PROCEDURE Active*(t: State): BOOLEAN;
 BEGIN
   RETURN (t.direction # None) & (t.done < t.count)
          & ((t.status = IO.Ok) OR Suspended(t.status))
 END Active;
 
-(* Confirmed progress over all rounds. *)
+(** How many bytes all rounds moved. *)
 PROCEDURE Done*(t: State): INTEGER;
 BEGIN RETURN t.done END Done;
 
-(* The untransferred suffix in the coordinates of the original array. *)
+(** Sets `part` to what is left, as a part of the whole array. *)
 PROCEDURE Rest*(t: State; VAR part: Bytes.Range);
 BEGIN
   part.start := t.start + t.done; part.count := t.count - t.done

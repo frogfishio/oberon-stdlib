@@ -33,6 +33,8 @@ BEGIN p.reason := reason; RETURN Verdict(reason) END Settle;
    is a hint: another writer can change it at once, so ReadAll keeps
    deciding from transfers. It makes no change to Position. Failures:
    Unsupported for a file that is not regular, TooLarge, Other. *)
+(** Sets `bytes` to the size of the open file. Another program can change it at any time. IO.Ok, IO.Closed or IO.Failed. `bytes`
+    changes only on IO.Ok. *)
 PROCEDURE Size*(VAR f: File; VAR bytes: INTEGER): INTEGER;
 VAR p: Entry; n, status: INTEGER;
 BEGIN
@@ -54,6 +56,9 @@ END Size;
    InvalidLimit for a negative offset and WrongMode on an append handle,
    both before the host is called, then TooLarge or Other. A failure keeps
    the offset and Position. *)
+(** Goes to this place, counted in bytes from the start. A place behind the end is allowed: reading there gives IO.End, and
+    writing leaves a gap of zeros. After IO.End it lets you read again. IO.Ok, IO.Closed, or IO.Failed, such as with WrongMode
+    after `OpenAppend`, and then the place stays. *)
 PROCEDURE Seek*(VAR f: File; offset: INTEGER): INTEGER;
 VAR p: Entry; status: INTEGER;
 BEGIN
@@ -79,6 +84,8 @@ END Seek;
    Local refusals leave the stage unchanged. Failures: InvalidLimit for a negative length and
    WrongMode, both before the host is called, then Denied, StorageFull,
    TooLarge or Other. *)
+(** Cuts the file to this length, or makes it longer with zeros. The place for the next bytes does not move. IO.Ok, IO.Closed,
+    or IO.Failed, such as with WrongMode after `OpenRead` and `OpenAppend`. *)
 PROCEDURE Truncate*(VAR f: File; length: INTEGER): INTEGER;
 VAR p: Entry; status: INTEGER;
 BEGIN
@@ -103,6 +110,9 @@ END Truncate;
    publish without another sync, until the next write or Truncate. The first
    failed Sync of a staged writer prevents its durable publication for good,
    even if a later Sync succeeds. *)
+(** Asks the system to put all that was written on the disk, and waits for it, so that it is still there after a power cut.
+    IO.Ok, IO.Closed or IO.Failed. After a failure nobody knows what is on the disk, and a later success does not change that.
+    For a new file its name must get there as well: `FinishDurable` does both. *)
 PROCEDURE Sync*(VAR f: File): INTEGER;
 VAR p: Entry; reason, status: INTEGER;
 BEGIN
@@ -127,6 +137,8 @@ END Sync;
    nothing is ever removed recursively. why is None on IO.Ok. Failures:
    InvalidPath (empty, NUL, a trailing separator or a final . or ..),
    Missing, Denied, IsDirectory, Other. *)
+(** Removes a file. A link is removed itself and not what it points to. A directory gives IsDirectory: take `Remove` of
+    IO.Directories. IO.Ok or IO.Failed with the reason in `why`. *)
 PROCEDURE Remove*(path: STRING; VAR why: INTEGER): INTEGER;
 BEGIN
   IF ValidPath(path) THEN why := Why(H.Remove(path)) ELSE why := InvalidPath END;
@@ -143,6 +155,9 @@ END Remove;
    a copy is left to the caller. why is None on IO.Ok. Failures:
    InvalidPath, Missing, Exists, Denied, IsDirectory, CrossDevice,
    Unsupported, Other. *)
+(** Gives a file a new name, in one step. With `replace` it takes the place of a file that is there. Without, it fails with
+    Exists, or with Unsupported where the file system cannot promise that. Links are renamed themselves. IO.Ok, or IO.Failed
+    with the reason in `why`. *)
 PROCEDURE Rename*(from, to: STRING; replace: BOOLEAN; VAR why: INTEGER): INTEGER;
 BEGIN
   IF ValidPath(from) & ValidPath(to) THEN why := Why(H.Rename(from, to, replace))

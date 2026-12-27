@@ -1,12 +1,44 @@
 MODULE IO.Files;
 IMPORT IO, M := Bytes.Managed;
 
-CONST Validate* = 1; Open* = 2; Read* = 3; Closing* = 4; Write* = 5; Publish* = 6; Decode* = 7;
-      Cleanup* = 8; Durability* = 9; InvalidUTF8* = 14;
-      NotApplicable* = 0; NotPublished* = 1; Published* = 2; Unknown* = 3;
-TYPE Report* = RECORD
-       stage*, reason*, closeReason*, cleanupReason*, publication*, errorAt*: INTEGER
-     END;
+CONST
+  (** For `stage`: the arguments were wrong, and nothing was opened. *)
+  Validate* = 1;
+  (** For `stage`: opening the file, or making the new one. *)
+  Open* = 2;
+  (** For `stage`: reading. *)
+  Read* = 3;
+  (** For `stage`: closing the file. *)
+  Closing* = 4;
+  (** For `stage`: writing the new content. *)
+  Write* = 5;
+  (** For `stage`: putting the new file in its place. *)
+  Publish* = 6;
+  (** For `stage`: reading the bytes as UTF-8. *)
+  Decode* = 7;
+  (** For `stage`: removing the unfinished new file. *)
+  Cleanup* = 8;
+  (** For `stage`: getting it on the disk. With Published the new file is in its place, but might not outlive a power cut. *)
+  Durability* = 9;
+  (** From `ReadText`: the file is not UTF-8. *)
+  InvalidUTF8* = 14;
+  (** For `publication`: this call puts no file in place. *)
+  NotApplicable* = 0;
+  (** For `publication`: the old file is still in its place. *)
+  NotPublished* = 1;
+  (** For `publication`: the new file is in its place. *)
+  Published* = 2;
+  (** For `publication`: the system did not say which file is in its place. Look before you try again. *)
+  Unknown* = 3;
+TYPE
+  (** What went wrong with a whole file, and what became of it. Each call sets all of it.
+
+      `stage` and `reason`: the step that failed first and why, or None. `closeReason` and `cleanupReason`: why closing, or
+      removing the unfinished file, failed as well. `publication`: which file is in place now, one of NotApplicable,
+      NotPublished, Published and Unknown. `errorAt`: from `ReadText`, the byte where the file is not UTF-8, and otherwise -1. *)
+  Report* = RECORD
+    stage*, reason*, closeReason*, cleanupReason*, publication*, errorAt*: INTEGER
+  END;
 
 PROCEDURE Take(VAR data: BYTES): BYTES;
 VAR result, empty: BYTES;
@@ -54,6 +86,8 @@ BEGIN
   RETURN status
 END Collect;
 
+(** Sets `value` to the whole file. A file with more than `maxBytes` bytes fails with TooLarge, so a wrong path cannot fill the
+    memory. `value` changes only on IO.Ok. Otherwise `report` tells why. *)
 PROCEDURE ReadAll*(path: STRING; maxBytes: INTEGER; VAR value: BYTES;
                    VAR report: Report): INTEGER;
 VAR f: File; data: BYTES; status, closed: INTEGER;

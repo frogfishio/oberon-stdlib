@@ -3,6 +3,8 @@ IMPORT Bytes;
 
 
 (* Only the live interval is readable. Commit both outputs together on success. *)
+(** Reads a number without a sign, 0 to 4294967295 from the first 4 bytes of `remaining`, the highest first, and moves
+    `remaining` behind it. Ready, NeedMore or InvalidRange. `value` and `remaining` change only on Ready. *)
 PROCEDURE TakeU32BE*(src: ARRAY OF BYTE; VAR remaining: Bytes.Range;
                      VAR value: INTEGER): INTEGER;
 VAR status, pos: INTEGER;

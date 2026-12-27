@@ -1,7 +1,12 @@
 MODULE Binary;
 IMPORT Bytes, SYSTEM;
 
-CONST Overflow* = 3; NonCanonical* = 4;
+CONST
+  (** From `TakeVarU64` and `TakeVarI64`: the number does not fit in 64 bits. *)
+  Overflow* = 3;
+  (** From `TakeVarU64` and `TakeVarI64`: the number has zeros at its end that it does not need. It could be written shorter, so
+      two inputs would mean the same. *)
+  NonCanonical* = 4;
 
 (* INTEGER carries raw bits here. Mask off sign extension after ASR. *)
 PROCEDURE DropGroup(word: INTEGER): INTEGER;
@@ -20,10 +25,12 @@ BEGIN
 RETURN size
 END EncodedSize;
 
+(** How many bytes `WriteVarU64` takes for this value, from 1 to 10. *)
 PROCEDURE VarU64Size*(value: UINT64): INTEGER;
 BEGIN RETURN EncodedSize(SYSTEM.VAL(INTEGER, value))
 END VarU64Size;
 
+(** How many bytes `WriteVarI64` takes for this value, from 1 to 10. *)
 PROCEDURE VarI64Size*(value: INTEGER): INTEGER;
 BEGIN RETURN EncodedSize(ZigZag(value))
 END VarI64Size;
@@ -43,10 +50,14 @@ BEGIN
 RETURN ok
 END WriteGroups;
 
+(** Writes a varint at `pos` and moves `pos` behind it: seven bits in each byte, the lowest first, as in LEB128 and Protocol
+    Buffers. Small numbers take one byte. FALSE if there is no room, and then nothing changes. *)
 PROCEDURE WriteVarU64*(VAR dst: ARRAY OF BYTE; VAR pos: INTEGER; value: UINT64): BOOLEAN;
 BEGIN RETURN WriteGroups(dst, pos, SYSTEM.VAL(INTEGER, value))
 END WriteVarU64;
 
+(** The same with a sign, by ZigZag: 0, -1, 1, -2 become 0, 1, 2, 3, so small negative numbers are short too. That is sint64 of
+    Protocol Buffers, not its int64. FALSE if there is no room, and then nothing changes. *)
 PROCEDURE WriteVarI64*(VAR dst: ARRAY OF BYTE; VAR pos: INTEGER; value: INTEGER): BOOLEAN;
 BEGIN RETURN WriteGroups(dst, pos, ZigZag(value))
 END WriteVarI64;
@@ -75,6 +86,8 @@ BEGIN
 RETURN status
 END TakeGroups;
 
+(** Reads a varint from the front of `remaining`. Ready, NeedMore, Overflow, NonCanonical or InvalidRange. `value` and
+    `remaining` change only on Ready. *)
 PROCEDURE TakeVarU64*(src: ARRAY OF BYTE; VAR remaining: Bytes.Range; VAR value: UINT64): INTEGER;
 VAR word, status: INTEGER;
 BEGIN
@@ -83,6 +96,8 @@ BEGIN
 RETURN status
 END TakeVarU64;
 
+(** Reads what `WriteVarI64` writes from the front of `remaining`. Ready, NeedMore, Overflow, NonCanonical or InvalidRange.
+    `value` and `remaining` change only on Ready. *)
 PROCEDURE TakeVarI64*(src: ARRAY OF BYTE; VAR remaining: Bytes.Range; VAR value: INTEGER): INTEGER;
 VAR word, status, half: INTEGER;
 BEGIN

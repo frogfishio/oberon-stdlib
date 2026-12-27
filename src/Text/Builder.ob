@@ -1,43 +1,50 @@
-MODULE Text.Builder;
-(** Collects text under a limit in UTF-8 bytes. An append fits as a whole or
-    changes nothing.
+(** Collects text under a limit in UTF-8 bytes. Each call that adds takes its piece as a whole or not at all.
 
-    Joining without a builder: s := s + piece extends s in place, but
-    s := s + a + b copies s each time, so a loop of it is quadratic. Write
-    s := s + (a + b), or use a builder. *)
+    Without a builder: s := s + piece extends s in place, but s := s + a + b copies s each time, so a loop of it is quadratic.
+    Write s := s + (a + b), or use a builder. *)
+MODULE Text.Builder;
 IMPORT Text, U := Text.UTF8;
 
-TYPE Builder* = RECORD
-  text: STRING;
-  used, limit: INTEGER
-END;
+TYPE
+  (** The text so far and its limit. A new one has the limit 0 and takes nothing: call `Init` first. A copy goes its own way. *)
+  Builder* = RECORD
+    text: STRING;
+    used, limit: INTEGER
+  END;
 
+(** Forgets the text. The limit stays. *)
 PROCEDURE Reset*(VAR b: Builder);
 BEGIN
   b.text := ""; b.used := 0
 END Reset;
 
+(** Starts empty, with a limit of so many bytes in UTF-8. FALSE if `maxBytes` is negative, and then `b` is unchanged. *)
 PROCEDURE Init*(VAR b: Builder; maxBytes: INTEGER): BOOLEAN;
 BEGIN
   IF maxBytes >= 0 THEN Reset(b); b.limit := maxBytes END;
   RETURN maxBytes >= 0
 END Init;
 
+(** How many characters it has. *)
 PROCEDURE Length*(VAR b: Builder): INTEGER;
 BEGIN
   RETURN LEN(b.text)
 END Length;
 
+(** How many bytes it has in UTF-8, which is what the limit counts. *)
 PROCEDURE UTF8Length*(VAR b: Builder): INTEGER;
 BEGIN
   RETURN b.used
 END UTF8Length;
 
+(** How many bytes in UTF-8 still fit. *)
 PROCEDURE Available*(VAR b: Builder): INTEGER;
 BEGIN
   RETURN b.limit - b.used
 END Available;
 
+(** The text so far. The builder keeps it, so you can go on. As long as you keep the text, the next call that adds has to copy
+    it once. *)
 PROCEDURE Snapshot*(VAR b: Builder): STRING;
 BEGIN
   RETURN b.text
@@ -75,6 +82,7 @@ BEGIN
   RETURN used
 END Measure;
 
+(** Adds a text. FALSE if it does not fit, and then nothing changes. *)
 PROCEDURE Append*(VAR b: Builder; s: STRING): BOOLEAN;
 VAR width: INTEGER;
 BEGIN
@@ -83,6 +91,7 @@ BEGIN
   RETURN width >= 0
 END Append;
 
+(** Adds one character. FALSE if it does not fit, and then nothing changes. *)
 PROCEDURE AppendChar*(VAR b: Builder; ch: CHAR): BOOLEAN;
 VAR width: INTEGER; ok: BOOLEAN;
 BEGIN
@@ -100,16 +109,19 @@ BEGIN
   RETURN ok
 END AppendASCII;
 
+(** Adds a number in decimal. FALSE if it does not fit, and then nothing changes. *)
 PROCEDURE AppendInt*(VAR b: Builder; value: INTEGER): BOOLEAN;
 BEGIN
   RETURN AppendASCII(b, Text.FromInt(value))
 END AppendInt;
 
+(** Adds true or false. FALSE if it does not fit, and then nothing changes. *)
 PROCEDURE AppendBool*(VAR b: Builder; value: BOOLEAN): BOOLEAN;
 BEGIN
   RETURN AppendASCII(b, Text.FromBool(value))
 END AppendBool;
 
+(** Adds a text and a line feed. FALSE if they do not both fit, and then nothing changes. *)
 PROCEDURE AppendLine*(VAR b: Builder; s: STRING): BOOLEAN;
 VAR room, width: INTEGER;
 BEGIN

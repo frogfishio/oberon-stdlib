@@ -1,6 +1,8 @@
 MODULE Text.UTF8;
 IMPORT Bytes;
 
+(** Checks a part of the array. Ok, NeedMore if it ends inside a character, Malformed or InvalidRange. `errorAt` is the index in
+    `src` of the first character that is wrong, or -1. *)
 PROCEDURE Validate*(src: ARRAY OF BYTE; part: Bytes.Range;
                     VAR errorAt: INTEGER): INTEGER;
 VAR count, status: INTEGER;
@@ -12,6 +14,8 @@ BEGIN
   RETURN status
 END Validate;
 
+(** Reads the next character from the front of `remaining`. Ok, Done if there are no bytes left, NeedMore, Malformed or
+    InvalidRange. `scalar` and `remaining` change only on Ok, so after Malformed skip a byte yourself. *)
 PROCEDURE Next*(src: ARRAY OF BYTE; VAR remaining: Bytes.Range;
                 VAR scalar: INTEGER): INTEGER;
 VAR size, status: INTEGER;

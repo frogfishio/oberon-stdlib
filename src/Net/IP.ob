@@ -1,11 +1,21 @@
+(** Addresses of the Internet as numbers, with ports and with networks: reads, writes and compares them. It looks up no names
+    and opens no connection. *)
 MODULE Net.IP;
 
-CONST IPv4* = 4; IPv6* = 6;
+CONST
+  (** For `family`: an address of 4 bytes. *)
+  IPv4* = 4;
+  (** For `family`: an address of 16 bytes. *)
+  IPv6* = 6;
 TYPE
+  (** An address of either family. A new one is 0.0.0.0. *)
   Address* = RECORD v6: BOOLEAN; octets: ARRAY 16 OF BYTE END;
+  (** An address with a port. A new one is 0.0.0.0:0. *)
   Endpoint* = RECORD addr: Address; port: INTEGER END;
+  (** A network: an address and how many of its first bits count. A new one is 0.0.0.0/0, which has every IPv4 address in it. *)
   Prefix* = RECORD network: Address; length: INTEGER END;
 
+(** IPv4 or IPv6. *)
 PROCEDURE Family*(a: Address): INTEGER;
 VAR family: INTEGER;
 BEGIN
@@ -13,6 +23,8 @@ BEGIN
   RETURN family
 END Family;
 
+(** Whether both are the same address. An IPv4 address is never equal to an IPv6 address, also not to the one that stands for
+    it, ::ffff:1.2.3.4. *)
 PROCEDURE Equal*(a, b: Address): BOOLEAN;
 VAR i: INTEGER;
 BEGIN
@@ -21,6 +33,7 @@ BEGIN
   RETURN (a.v6 = b.v6) & (i = 16)
 END Equal;
 
+(** Puts an address and a port together. FALSE if the port is not from 0 to 65535, and then `result` is unchanged. *)
 PROCEDURE MakeEndpoint*(a: Address; port: INTEGER; VAR result: Endpoint): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN
@@ -29,19 +42,25 @@ BEGIN
   RETURN ok
 END MakeEndpoint;
 
+(** Sets `a` to its address. *)
 PROCEDURE EndpointAddress*(e: Endpoint; VAR a: Address);
 BEGIN a := e.addr END EndpointAddress;
 
+(** Its port. *)
 PROCEDURE Port*(e: Endpoint): INTEGER;
 BEGIN RETURN e.port END Port;
 
+(** Sets `a` to the first address of the network. *)
 PROCEDURE Network*(p: Prefix; VAR a: Address);
 BEGIN a := p.network END Network;
 
+(** How many bits count. *)
 PROCEDURE PrefixLength*(p: Prefix): INTEGER;
 BEGIN RETURN p.length END PrefixLength;
 
 (* Octets are in network order. Leave only the high bits of a partial byte. *)
+(** Sets `result` to the network of `a` with so many bits. The other bits become 0. FALSE if `length` is not from 0 to 32, or
+    128 for IPv6, and then `result` is unchanged. *)
 PROCEDURE PrefixOf*(a: Address; length: INTEGER; VAR result: Prefix): BOOLEAN;
 VAR ok: BOOLEAN; i, n: INTEGER;
 BEGIN
@@ -58,6 +77,8 @@ BEGIN
   RETURN ok
 END PrefixOf;
 
+(** Whether the address is in this network. An address of the other family never is, also not ::ffff:1.2.3.4 in a network of
+    IPv4. *)
 PROCEDURE Contains*(p: Prefix; a: Address): BOOLEAN;
 VAR candidate: Prefix;
 BEGIN

@@ -1,40 +1,58 @@
 MODULE Binary;
 IMPORT Bytes;
 
+(** Reads a number without a sign, 0 to 65535 from 2 bytes at `pos`, the lowest first, and moves `pos` behind it. FALSE if they
+    are not all inside `src`, and then nothing changes. *)
 PROCEDURE ReadU16LE*(src: ARRAY OF BYTE; VAR pos: INTEGER; VAR value: INTEGER): BOOLEAN;
 BEGIN RETURN ReadWord(src, pos, value, 2, TRUE, FALSE)
 END ReadU16LE;
 
+(** Reads a number without a sign, 0 to 65535 from the first 2 bytes of `remaining`, the lowest first, and moves `remaining`
+    behind it. Ready, NeedMore or InvalidRange. `value` and `remaining` change only on Ready. *)
 PROCEDURE TakeU16LE*(src: ARRAY OF BYTE; VAR remaining: Bytes.Range; VAR value: INTEGER): INTEGER;
 BEGIN RETURN TakeWord(src, remaining, value, 2, TRUE, FALSE)
 END TakeU16LE;
 
+(** Writes a number without a sign as 2 bytes at `pos`, the lowest first, and moves `pos` behind it. FALSE if there is no room
+    or `value` is not from 0 to 65535, and then nothing changes. *)
 PROCEDURE WriteU16LE*(VAR dst: ARRAY OF BYTE; VAR pos: INTEGER; value: INTEGER): BOOLEAN;
 BEGIN
   RETURN (value >= 0) & (value <= 65535) & Store(dst, pos, value, 2, TRUE)
 END WriteU16LE;
 
+(** Reads a number with a sign, -32768 to 32767 from 2 bytes at `pos`, the highest first, and moves `pos` behind it. FALSE if
+    they are not all inside `src`, and then nothing changes. *)
 PROCEDURE ReadI16BE*(src: ARRAY OF BYTE; VAR pos: INTEGER; VAR value: INTEGER): BOOLEAN;
 BEGIN RETURN ReadWord(src, pos, value, 2, FALSE, TRUE)
 END ReadI16BE;
 
+(** Reads a number with a sign, -32768 to 32767 from the first 2 bytes of `remaining`, the highest first, and moves `remaining`
+    behind it. Ready, NeedMore or InvalidRange. `value` and `remaining` change only on Ready. *)
 PROCEDURE TakeI16BE*(src: ARRAY OF BYTE; VAR remaining: Bytes.Range; VAR value: INTEGER): INTEGER;
 BEGIN RETURN TakeWord(src, remaining, value, 2, FALSE, TRUE)
 END TakeI16BE;
 
+(** Writes a number with a sign as 2 bytes at `pos`, the highest first, and moves `pos` behind it. FALSE if there is no room or
+    `value` is not from -32768 to 32767, and then nothing changes. *)
 PROCEDURE WriteI16BE*(VAR dst: ARRAY OF BYTE; VAR pos: INTEGER; value: INTEGER): BOOLEAN;
 BEGIN
   RETURN (value >= -32768) & (value <= 32767) & Store(dst, pos, value, 2, FALSE)
 END WriteI16BE;
 
+(** Reads a number with a sign, -32768 to 32767 from 2 bytes at `pos`, the lowest first, and moves `pos` behind it. FALSE if
+    they are not all inside `src`, and then nothing changes. *)
 PROCEDURE ReadI16LE*(src: ARRAY OF BYTE; VAR pos: INTEGER; VAR value: INTEGER): BOOLEAN;
 BEGIN RETURN ReadWord(src, pos, value, 2, TRUE, TRUE)
 END ReadI16LE;
 
+(** Reads a number with a sign, -32768 to 32767 from the first 2 bytes of `remaining`, the lowest first, and moves `remaining`
+    behind it. Ready, NeedMore or InvalidRange. `value` and `remaining` change only on Ready. *)
 PROCEDURE TakeI16LE*(src: ARRAY OF BYTE; VAR remaining: Bytes.Range; VAR value: INTEGER): INTEGER;
 BEGIN RETURN TakeWord(src, remaining, value, 2, TRUE, TRUE)
 END TakeI16LE;
 
+(** Writes a number with a sign as 2 bytes at `pos`, the lowest first, and moves `pos` behind it. FALSE if there is no room or
+    `value` is not from -32768 to 32767, and then nothing changes. *)
 PROCEDURE WriteI16LE*(VAR dst: ARRAY OF BYTE; VAR pos: INTEGER; value: INTEGER): BOOLEAN;
 BEGIN
   RETURN (value >= -32768) & (value <= 32767) & Store(dst, pos, value, 2, TRUE)

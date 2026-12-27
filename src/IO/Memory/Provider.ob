@@ -7,10 +7,13 @@ IMPORT IO, Bytes, T := IO.Transfer;
 (* Stream cursors over caller-owned arrays. The array is an argument of every
    call and is never stored. Keep it distinct from the transfer array.
    A Source serves storage[0, live). A Sink accepts into storage[0, limit). *)
-TYPE Source* = RECORD live, position: INTEGER END;
-     Sink* = RECORD limit, used: INTEGER END;
+TYPE
+  (** Reads from an array. `InitSource` starts it. A new one is at its end. *)
+  Source* = RECORD live, position: INTEGER END;
+  (** Writes into an array. `InitSink` starts it. A new one is full. *)
+  Sink* = RECORD limit, used: INTEGER END;
 
-(* FALSE for a negative extent leaves the cursor unchanged. *)
+(** Reads the first `live` bytes of the array from now on. FALSE if `live` is negative, and then nothing changes. *)
 PROCEDURE InitSource*(VAR s: Source; live: INTEGER): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN
@@ -19,6 +22,7 @@ BEGIN
   RETURN ok
 END InitSource;
 
+(** Writes into the first `limit` elements of the array from now on. FALSE if `limit` is negative, and then nothing changes. *)
 PROCEDURE InitSink*(VAR k: Sink; limit: INTEGER): BOOLEAN;
 VAR ok: BOOLEAN;
 BEGIN
@@ -27,13 +31,16 @@ BEGIN
   RETURN ok
 END InitSink;
 
+(** How many bytes were read. *)
 PROCEDURE Offset*(s: Source): INTEGER;
 BEGIN RETURN s.position END Offset;
 
+(** How many bytes were written. *)
 PROCEDURE Used*(k: Sink): INTEGER;
 BEGIN RETURN k.used END Used;
 
-(* End once the live extent is exhausted. *)
+(** Copies up to `count` bytes into `dst`, and sets `n` to how many. IO.Ok, IO.End, or IO.InvalidRange, also if `storage` is
+    shorter than `InitSource` was told. *)
 PROCEDURE ReadSome*(VAR s: Source; storage: ARRAY OF BYTE; VAR dst: ARRAY OF BYTE;
                     start, count: INTEGER; VAR n: INTEGER): INTEGER;
 VAR status: INTEGER;
@@ -51,7 +58,8 @@ BEGIN
   RETURN status
 END ReadSome;
 
-(* Short writes commit. A full sink gives NoSpace on the next positive request. *)
+(** Copies up to `count` bytes into `storage`, and sets `n` to how many. If not all fit, those that do are written, and the next
+    call gives IO.NoSpace. IO.Ok, IO.NoSpace, or IO.InvalidRange, also if `storage` is shorter than `InitSink` was told. *)
 PROCEDURE WriteSome*(VAR k: Sink; VAR storage: ARRAY OF BYTE; src: ARRAY OF BYTE;
                      start, count: INTEGER; VAR n: INTEGER): INTEGER;
 VAR status: INTEGER;
@@ -70,6 +78,7 @@ BEGIN
 END WriteSome;
 
 (* Exact transfers: the shared IO.Transfer algorithm driven by ReadSome. *)
+(** Goes on with a transfer `t` that IO.Transfer began for reading into `dst`. `n` is how many bytes came in this call. *)
 PROCEDURE ReadTransfer*(VAR s: Source; storage: ARRAY OF BYTE; VAR dst: ARRAY OF BYTE;
                         VAR t: T.State; VAR n: INTEGER): INTEGER;
 VAR start, count, got, status: INTEGER;
@@ -82,6 +91,8 @@ BEGIN
   RETURN T.Finish(t, n)
 END ReadTransfer;
 
+(** Fills this part of `dst`. IO.Ok means all of it. IO.Truncated means that the bytes ended before, and IO.End that there was
+    not one. The first `n` bytes of the part are there. *)
 PROCEDURE ReadExactRange*(VAR s: Source; storage: ARRAY OF BYTE; VAR dst: ARRAY OF BYTE;
                           part: Bytes.Range; VAR n: INTEGER): INTEGER;
 VAR t: T.State; status: INTEGER;
@@ -90,6 +101,8 @@ BEGIN
   RETURN ReadTransfer(s, storage, dst, t, n)
 END ReadExactRange;
 
+(** Fills all of `dst`. IO.Ok means all of it. IO.Truncated means that the bytes ended before, and IO.End that there was not
+    one. The first `n` bytes are there. *)
 PROCEDURE ReadExact*(VAR s: Source; storage: ARRAY OF BYTE; VAR dst: ARRAY OF BYTE;
                      VAR n: INTEGER): INTEGER;
 VAR part: Bytes.Range;
@@ -98,6 +111,7 @@ BEGIN
   RETURN ReadExactRange(s, storage, dst, part, n)
 END ReadExact;
 
+(** Goes on with a transfer `t` that IO.Transfer began for writing from `src`. `n` is how many bytes went in this call. *)
 PROCEDURE WriteTransfer*(VAR k: Sink; VAR storage: ARRAY OF BYTE; src: ARRAY OF BYTE;
                          VAR t: T.State; VAR n: INTEGER): INTEGER;
 VAR start, count, got, status: INTEGER;
@@ -110,6 +124,7 @@ BEGIN
   RETURN T.Finish(t, n)
 END WriteTransfer;
 
+(** Writes this part of `src`. IO.Ok means all of it. After IO.NoSpace the first `n` bytes of the part are written. *)
 PROCEDURE WriteAllRange*(VAR k: Sink; VAR storage: ARRAY OF BYTE; src: ARRAY OF BYTE;
                          part: Bytes.Range; VAR n: INTEGER): INTEGER;
 VAR t: T.State; status: INTEGER;
@@ -118,6 +133,7 @@ BEGIN
   RETURN WriteTransfer(k, storage, src, t, n)
 END WriteAllRange;
 
+(** Writes all of `src`. IO.Ok means all of it. After IO.NoSpace the first `n` bytes are written. *)
 PROCEDURE WriteAll*(VAR k: Sink; VAR storage: ARRAY OF BYTE; src: ARRAY OF BYTE;
                     VAR n: INTEGER): INTEGER;
 VAR part: Bytes.Range;

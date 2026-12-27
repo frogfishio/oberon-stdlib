@@ -1,7 +1,24 @@
+(** Checks, reads and writes UTF-8 in arrays, one character at a time and without a heap. It takes only what the standard
+    allows: no character that is written longer than needed, and no halves of a pair from UTF-16. For whole values take `Encode`
+    and `Decode` of Text. *)
 MODULE Text.UTF8;
 
-CONST Ok* = 0; Done* = 1; NeedMore* = 2; Malformed* = 3;
-      InvalidRange* = 4; InvalidScalar* = 5; NoSpace* = 6;
+CONST
+  (** It worked. *)
+  Ok* = 0;
+  (** From `Next`: there are no more bytes. *)
+  Done* = 1;
+  (** The bytes end inside a character. If more bytes can come, read them and call again. At the end of the input it is a
+      mistake in it. *)
+  NeedMore* = 2;
+  (** The bytes are not UTF-8. *)
+  Malformed* = 3;
+  (** The range or the position is not inside the array. This is a mistake in the program. *)
+  InvalidRange* = 4;
+  (** From `Encode`: this number is no character of Unicode. *)
+  InvalidScalar* = 5;
+  (** From `Encode`: the character does not fit in what is left of the array. *)
+  NoSpace* = 6;
 
 (* start and limit delimit a checked interval. Only Ok publishes a scalar.
    Restrict the second byte before waiting for the rest of the sequence. *)
@@ -54,6 +71,7 @@ BEGIN
   RETURN status
 END Scan;
 
+(** How many characters the array has, or -1 if it is not all UTF-8. *)
 PROCEDURE Count*(src: ARRAY OF BYTE): INTEGER;
 VAR count, errorAt, status: INTEGER;
 BEGIN
@@ -62,6 +80,7 @@ BEGIN
   RETURN count
 END Count;
 
+(** Whether all of the array is UTF-8. *)
 PROCEDURE Valid*(src: ARRAY OF BYTE): BOOLEAN;
 BEGIN
   RETURN Count(src) >= 0

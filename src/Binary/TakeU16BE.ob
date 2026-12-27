@@ -1,9 +1,17 @@
 MODULE Binary;
 IMPORT Bytes;
 
-CONST Ready* = 0; NeedMore* = 1; InvalidRange* = 2;
+CONST
+  (** From the `Take` calls: `value` has the number, and `remaining` starts behind it. *)
+  Ready* = 0;
+  (** From the `Take` calls: the number is not complete. Read more bytes and call again. *)
+  NeedMore* = 1;
+  (** From the `Take` calls: `remaining` is not inside `src`. This is a mistake in the program. *)
+  InvalidRange* = 2;
 
 (* Only the live interval is readable. Commit both outputs together on success. *)
+(** Reads a number without a sign, 0 to 65535 from the first 2 bytes of `remaining`, the highest first, and moves `remaining`
+    behind it. Ready, NeedMore or InvalidRange. `value` and `remaining` change only on Ready. *)
 PROCEDURE TakeU16BE*(src: ARRAY OF BYTE; VAR remaining: Bytes.Range;
                      VAR value: INTEGER): INTEGER;
 VAR status, pos: INTEGER;

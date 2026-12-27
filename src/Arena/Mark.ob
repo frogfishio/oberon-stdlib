@@ -15,10 +15,17 @@ MODULE Arena;
    the same for level 0. Generations at levels <= k never change, so blocks
    issued before the mark remain valid, and their extents end at or below
    the restored used count. *)
-CONST InvalidMark* = 9; TooDeep* = 10;
+CONST
+  (** The mark is not of this arena, or was already taken back. *)
+  InvalidMark* = 9;
+  (** An arena of `OpenBounded` has MaxMarks marks. *)
+  TooDeep* = 10;
 
-TYPE Marker* = RECORD id, level, stamp: INTEGER END;
+TYPE
+  (** A place to go back to with `Rewind`. *)
+  Marker* = RECORD id, level, stamp: INTEGER END;
 
+(** Remembers how full the arena is. Marks nest. Ok, Closed, TooDeep, NoMemory or IdentityExhausted. `m` changes only on Ok. *)
 PROCEDURE Mark*(VAR h: Handle; VAR m: Marker): INTEGER;
 VAR p: State; f: Frame; k, status: INTEGER;
 BEGIN
@@ -43,6 +50,7 @@ BEGIN
   END
 RETURN status END Mark;
 
+(** Takes back all blocks and marks since `m`, and `m` with them. Older blocks stay valid. Ok, Closed or InvalidMark. *)
 PROCEDURE Rewind*(VAR h: Handle; m: Marker): INTEGER;
 VAR p: State; f: Frame; status: INTEGER;
 BEGIN
