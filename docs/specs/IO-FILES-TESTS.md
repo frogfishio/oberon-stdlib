@@ -37,7 +37,7 @@ passed the suite as it was then. It runs now with `test/run.sh`:
 
 ```sh
 test/run.sh memory statuses
-test/run.sh disk
+test/run.sh disk bytes publication
 ```
 
 The host `memory` gives the scripted Host.Files. The host `disk` uses that of the compiler. Please keep `disk` in compiler regression coverage. It ran with

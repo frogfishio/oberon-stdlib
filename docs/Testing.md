@@ -9,25 +9,33 @@ to the library itself.
 so far run on macOS:
 
 ```sh
-test/run.sh              # everything
-test/run.sh -O memory    # one host, with options for oberon
+test/run.sh                    # every part, about three minutes
+test/run.sh disk               # one part
+test/run.sh -O memory          # with options for oberon
+test/run.sh --filter TestCopy  # only the unit tests with this in their name
+test/run.sh --list             # the names of the parts
 ```
 
-It needs the `oberon` compiler with its Gritpack and a POSIX shell. Exit status
-0 means that all tests passed.
+It needs the `oberon` compiler with its Gritpack and a POSIX shell, and Captain
+0.6.0 or later for the last three parts. Exit status 0 means that all tests
+passed. A part takes about a minute or less, `each` somewhat more.
 
-| Host | What the library runs on |
+| Part | What it does |
 |---|---|
 | `memory` | `test/memory/Host`: `Host.Files` and `Host.Directories` in Oberon, over a tree in memory. A test tells them to move few bytes, to run out of space, to fail or to break their contract, and counts the calls. |
 | `statuses` | the same tests, while the statuses in `IO` have other numbers. A number of the host that the library passes on as its own fails here. |
 | `script` | `test/script/Host`: a `Host.Directories` that gives fixed answers |
+| `each` | the tests of `memory` and `script` again, each in a process of its own |
 | `disk` | the real file system: the tests that hold on any host, and two processes that replace a file while a third reads it |
+| `bytes` | the tests of `disk` on files that Captain made. Afterwards Captain compares every byte that the library wrote. |
+| `publication` | Captain watches from outside how the library replaces a file: the offsets of its descriptors, a directory that moves away, a foreign file in the place of the unfinished one, and a second device |
+| `transfer` | Captain makes the vectors of [IO-TRANSFER-TESTS](specs/IO-TRANSFER-TESTS.md) and builds a client from them |
 
 A module in Oberon can have several parts. `src/IO/Files.ob` is the library,
 and `test/IO/Files.ob` is a second part of the same module `IO.Files`: it sees
 the private names, so it can check them without exporting any. Tests are
 exported procedures `Test...` in a module whose name ends in `Test`, and
-`oberon test` runs each in a process of its own.
+`oberon test`, in the part `each`, runs each in a process of its own.
 
 Parts belong together only inside one package, and the published package holds
 `src` alone. So `run.sh` copies `src` and the parts of `test` into a temporary

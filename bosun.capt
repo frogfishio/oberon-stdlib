@@ -13,14 +13,13 @@ use Bosun::Tasks.
 ;; The suites whose check.capt exports `entry`: "models", or "native" for those
 ;; with at least one native entry.
 suites having: Text -> List[Text] [
-  (having = "models") ifTrue: [ ret #( "text", "arena", "arena-mark", "search", "parse", "parse-unsigned", "parse-unsigned-text", "real", "fmt", "utf8", "lines", "ranges", "time", "heap-free", "host-free", "provided-modules", "process", "transfer", "console" ) ].
-  ret #( "text", "search", "builder", "arena", "arena-mark", "binary", "bits", "parse", "parse-unsigned", "parse-unsigned-text", "real", "math", "fmt", "utf8", "lines", "ranges", "time", "heap-free", "new-refusal", "random", "path", "host-free", "provided-modules", "process", "relay", "ip", "tcp", "udp", "buffered", "transfer", "files", "console" ).
+  (having = "models") ifTrue: [ ret #( "text", "arena", "arena-mark", "search", "parse", "parse-unsigned", "parse-unsigned-text", "real", "fmt", "utf8", "lines", "ranges", "time", "heap-free", "host-free", "provided-modules", "process", "console" ) ].
+  ret #( "text", "search", "builder", "arena", "arena-mark", "binary", "bits", "parse", "parse-unsigned", "parse-unsigned-text", "real", "math", "fmt", "utf8", "lines", "ranges", "time", "heap-free", "new-refusal", "random", "path", "host-free", "provided-modules", "process", "relay", "ip", "tcp", "udp", "buffered", "console" ).
 ].
 
 ;; The native entries of a suite: "native", and its other profiles.
 entries suite: Text -> List[Text] [
   (suite = "udp") ifTrue: [ ret #( "native", "host" ) ].
-  (suite = "files") ifTrue: [ ret #( "publication" ) ].
   (suite = "console") ifTrue: [ ret #( "native", "provided" ) ].
   ret #( "native" ).
 ].
@@ -43,11 +42,9 @@ budget suite: Text -> Duration [
 ].
 
 ;; Directories an entry writes outside its scratch directory, each granted
-;; with --allow-write: console's provided entry sends output to /dev/full, and
-;; files' publication entry needs a temporary folder on another device.
+;; with --allow-write: console's provided entry sends output to /dev/full.
 writes suite: Text entry: Text -> List[Text] [
   ((suite = "console") & (entry = "provided")) ifTrue: [ ret #( "/dev/full" ) ].
-  ((suite = "files") & (entry = "publication")) ifTrue: [ ret #( "/dev/shm" ) ].
   ret (List empty: Text).
 ].
 
@@ -164,6 +161,7 @@ version -> Text [
 export test debug: Text release: Text gritpack: Text scratch: Text -> Text [
   all := suites having: "native".
   all forEach: [ :suite | qualify suite: suite debug: debug release: release gritpack: gritpack scratch: scratch ].
+  unitTests.
   statuses debug: debug release: release gritpack: gritpack scratch: scratch.
   ret "test".
 ].
@@ -399,14 +397,20 @@ export buffered debug: Text release: Text gritpack: Text scratch: Text -> Text [
   ret qualify suite: "buffered" debug: debug release: release gritpack: gritpack scratch: scratch.
 ].
 
-;; Transfer: vectors and replay.
-export transfer debug: Text release: Text gritpack: Text scratch: Text -> Text [
-  ret qualify suite: "transfer" debug: debug release: release gritpack: gritpack scratch: scratch.
+;; Files, directories and transfers: every part of test/run.sh, with the
+;; oberon, gritpack and captain that are on the PATH.
+unitTests -> Text [
+  none := List empty: Text.
+  run named: "unit tests" program: "sh" args: #( "test/run.sh" )
+    inherit: #( "GRITPACK_HOME" ) pendingExit: #( 3 ) unjudgedExit: #( 2 ) after: none timeout: 60min.
+  run named: "unit tests -O" program: "sh" args: #( "test/run.sh", "-O", "memory", "statuses", "script", "disk", "bytes", "publication" )
+    inherit: #( "GRITPACK_HOME" ) pendingExit: #( 3 ) unjudgedExit: #( 2 ) after: none timeout: 60min.
+  ret "unit tests".
 ].
 
-;; Files: the publication review.
-export files debug: Text release: Text gritpack: Text scratch: Text -> Text [
-  ret qualify suite: "files" debug: debug release: release gritpack: gritpack scratch: scratch.
+export unit -> Text [
+  unitTests.
+  ret "unit".
 ].
 
 ;; Console: reference model and scripted run; provided profile.

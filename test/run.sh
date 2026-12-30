@@ -1,33 +1,61 @@
 #!/bin/sh
-# Runs the unit tests of test/ with the installed Oberon.
+# Runs the tests of files, directories and transfers with the installed Oberon.
 #
-#   test/run.sh            all four hosts, unoptimized
-#   test/run.sh -O memory  one host, with options for oberon
+#   test/run.sh                    every part, one after the other
+#   test/run.sh disk               one part; several names run several
+#   test/run.sh -O memory          with options for oberon: -O, --heap native
+#   test/run.sh --filter TestCopy  only the unit tests with this in their name
+#   test/run.sh --list             the names of the parts
 #
-#   memory  test/memory/Host replaces Host.Files and Host.Directories by a file
-#           system in memory that fails when a test asks for it
-#   statuses  the same, while the statuses in IO have other numbers: a number of the
-#           host that the library passes on as its own fails here
-#   script  test/script/Host replaces Host.Directories by fixed answers
-#   disk    the tests that hold on any host, on the real file system
+# Each part takes less than a minute, `each` one to two, and leaves nothing
+# behind.
+#
+#   memory    test/memory/Host replaces Host.Files and Host.Directories by a file
+#             system in memory that fails when a test asks for it
+#   statuses  the same, while the statuses in IO have other numbers: a number of
+#             the host that the library passes on as its own fails here
+#   script    test/script/Host replaces Host.Directories by fixed answers
+#   each      the tests of memory and script again, each in a process of its own
+#   disk      the tests that hold on any host, on the real file system, and two
+#             processes that replace a file while a third one reads it
+#   bytes     the same tests on files that Captain made; afterwards Captain
+#             compares every byte that the library wrote
+#   publication  Captain watches how a file is replaced: descriptors, moved
+#             directories, foreign files and a second device
+#   transfer  Captain makes the vectors for IO.Transfer from its specification
+#
+# The last three need Captain, 0.6.0 or later. On macOS publication makes the
+# second device from a small disk image and removes it again.
 #
 # A module in src and its part in test are one module only inside one package,
 # and the published package holds src alone. So each run copies both into a
 # package of its own in a temporary directory, and removes it afterwards.
 set -eu
 root=$(cd "$(dirname "$0")/.." && pwd)
-options= hosts=
+parts="memory statuses script each disk bytes publication transfer"
+options= hosts= filter=
 while [ $# -gt 0 ]; do
   case $1 in
-    memory|statuses|script|disk) hosts="$hosts $1" ;;
+    memory|statuses|script|each|disk|bytes|publication|transfer) hosts="$hosts $1" ;;
+    --list) echo "$parts" | tr ' ' '\n'; exit 0 ;;
+    --filter) filter=$2; shift ;;
     --heap) options="$options $1 $2"; shift ;;
-    *) options="$options $1" ;;
+    -*) options="$options $1" ;;
+    *) echo "test/run.sh: no part is called $1; there are $parts" >&2; exit 2 ;;
   esac
   shift
 done
-[ -n "$hosts" ] || hosts="memory statuses script disk"
-work=$(mktemp -d "${TMPDIR:-/tmp}/oberon-unit.XXXXXX")
-trap 'chmod -R u+w "$work"; rm -rf "$work"' EXIT
+[ -z "$filter" ] || hosts=" each"
+[ -n "$hosts" ] || hosts=$parts
+work=$(cd "${TMPDIR:-/tmp}" && mktemp -d "$PWD/oberon-unit.XXXXXX")
+other=
+finish() {
+  if [ -s "$work/look/io/pid" ]; then kill "$(cat "$work/look/io/pid")" 2>/dev/null || :; fi
+  case $other in "") ;; "$work"/*) hdiutil detach -quiet "$other" || : ;; *) rm -rf "$other" ;; esac
+  other=
+  chmod -R u+w "$work"; rm -rf "$work"
+}
+trap finish EXIT
 trap 'exit 1' HUP INT TERM
 
 fail() { echo "test/run.sh: $*" >&2; exit 1; }
@@ -58,6 +86,10 @@ package() {
     sed -e 's/Replay\([;.]\)/MemoryReplay\1/' -e 's/IO\.Files\.Lines/IO.Memory.Lines/' \
       "$root/test/IO/Replay.ob" > "$p/tests/MemoryReplay.ob"
   fi
+  manifest "$1"
+}
+
+manifest() {
   cat > "$p/gritpack.toml" <<END
 [package]
 name = "@oberon/stdlib-unit-$1"
@@ -125,17 +157,69 @@ disk() {
   cd "$root"
 }
 
+# captain CHECK ENTRY ARGUMENTS: run an entry of tests/CHECK/check.capt. It
+# has passed only if it says so.
+check() {
+  suite=$1 entry=$2; shift 2
+  [ -f "$work/$suite.capb" ] ||
+    captain build "$root/tests/$suite/check.capt" -I "$root/tests/plain" -o "$work/$suite.capb" >"$work/log" 2>&1 || { cat "$work/log" >&2; fail "tests/$suite/check.capt"; }
+  captain run "$work/$suite.capb" "$entry" "$@" --allow-write "$work" --log "$work/captain.log" >"$work/log" 2>&1 || { cat "$work/log" >&2; fail "$suite, $entry"; }
+  said=$(sed -n 's/^"passed: \(.*\)"$/\1/p' "$work/log")
+  [ -n "$said" ] || { cat "$work/log" >&2; fail "$suite, $entry"; }
+  echo "ok  $entry: $said"
+}
+
+bytes() {
+  # shellcheck disable=SC2086
+  oberon build $options --heap-stats --quiet -o "$work/program" "$work/disk"
+  mkdir "$work/look"
+  check files bytes program="$work/program" work="$work/look"
+}
+
+publication() {
+  p=$work/publication
+  mkdir -p "$p/tests" "$work/look"
+  cp -R "$root/src" "$p/src"; cp "$root/tests/files/src/Main.ob" "$p/tests/Main.ob"
+  manifest publication
+  # shellcheck disable=SC2086
+  oberon build $options --heap-stats --quiet -o "$work/program" "$p"
+  if [ -d /dev/shm ]; then other=$(mktemp -d /dev/shm/oberon-unit.XXXXXX)
+  else
+    hdiutil create -quiet -size 8m -fs HFS+ -volname oberon-unit "$work/image"
+    mkdir "$work/other"
+    hdiutil attach -quiet -nobrowse -mountpoint "$work/other" "$work/image.dmg"
+    other=$work/other
+  fi
+  check files publication program="$work/program" work="$work/look" other="$other"
+  case $other in "$work"/*) hdiutil detach -quiet "$other" ;; *) rm -rf "$other" ;; esac
+  other=
+}
+
+# one HOST: all its tests in one process, which must free every record.
+one() {
+  # shellcheck disable=SC2086
+  oberon run $options --heap-stats "$work/$1" 2> "$work/log" || { cat "$work/log" >&2; fail "$1"; }
+  clean "$work/log"
+  echo "ok  $1, and no record left"
+}
+
 for host in $hosts; do
   echo "== $host$options"
-  package "$host"
-  if [ "$host" = disk ]; then disk
-  else
-    # shellcheck disable=SC2086
-    oberon test $options "$work/$host"
-    # shellcheck disable=SC2086
-    oberon run $options --heap-stats "$work/$host" 2> "$work/log" || { cat "$work/log" >&2; fail "$host in one process"; }
-    clean "$work/log"
-    echo "ok  $host in one process, no record left"
-  fi
+  case $host in
+    memory|statuses|script) package "$host"; one "$host" ;;
+    each)
+      for h in memory script; do
+        package "$h"
+        # shellcheck disable=SC2086
+        if [ -z "$filter" ]; then oberon test $options "$work/$h"
+        elif oberon test --list --filter "$filter" "$work/$h" 2>/dev/null | grep -q .; then oberon test $options --filter "$filter" "$work/$h"
+        else echo "--  no such test in $h"
+        fi
+      done ;;
+    disk) package disk; disk ;;
+    bytes) package disk; bytes ;;
+    publication) publication ;;
+    transfer) check transfer native stdlib="$root" scratch="$work" gritpack="$(command -v gritpack)" compiler="$(command -v oberon)" ;;
+  esac
   chmod -R u+w "$work"; rm -rf "${work:?}"/*
 done

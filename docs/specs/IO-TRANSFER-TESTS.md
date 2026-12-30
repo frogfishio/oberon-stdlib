@@ -3,7 +3,7 @@
 [Transfer contract](IO-TRANSFER.md) · [IO acceptance tests](IO-TESTS.md) · Suite: tests/transfer
 
 The expected values in this file come from the spec tables, not from IO.Transfer.
-The check in `tests/transfer/check.capt` encodes [IO-TESTS](IO-TESTS.md) tables E and P, the extra rows X and
+`test/run.sh transfer` runs it. The check in `tests/transfer/check.capt` encodes [IO-TESTS](IO-TESTS.md) tables E and P, the extra rows X and
 the bounds rows R01, R02 and R04. It first checks its own transfer model against
 those literal rows. It then generates one Oberon source line per vector, so a
 failed native assertion names its vector. The harness derives every expected
