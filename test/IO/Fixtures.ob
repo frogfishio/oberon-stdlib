@@ -37,9 +37,38 @@ BEGIN
   END
 END Many;
 
+PROCEDURE Digit(c: CHAR): INTEGER;
+VAR value: INTEGER;
+BEGIN
+  IF (c >= "0") & (c <= "9") THEN value := ORD(c) - ORD("0")
+  ELSE ASSERT((c >= "A") & (c <= "F")); value := ORD(c) - ORD("A") + 10
+  END;
+  RETURN value
+END Digit;
+
+(* "00 FF" as bytes. The tag ::hex needs a compiler after 1.2.0. *)
+PROCEDURE Hex*(text: STRING): BYTES;
+VAR data: BYTES; one: ARRAY 1 OF BYTE; i: INTEGER;
+BEGIN
+  ASSERT(LEN(text) MOD 3 = 2);
+  FOR i := 0 TO LEN(text) - 2 BY 3 DO
+    ASSERT((i = 0) OR (text[i - 1] = " "));
+    one[0] := Digit(text[i]) * 16 + Digit(text[i + 1]); data := data + BYTES(one)
+  END;
+  RETURN data
+END Hex;
+
+PROCEDURE Put(VAR h: H.Handle; data: BYTES; count: INTEGER);
+VAR i: INTEGER;
+BEGIN FOR i := 0 TO count - 1 DO Many(h, data[i], 1) END END Put;
+
 PROCEDURE Make(path: STRING; data: ARRAY OF BYTE);
 VAR h: H.Handle;
 BEGIN Fresh(h, path); Add(h, data, LEN(data)); ASSERT(H.Close(h) = 0) END Make;
+
+PROCEDURE MakeHex(path, text: STRING);
+VAR h: H.Handle; data: BYTES;
+BEGIN data := Hex(text); Fresh(h, path); Put(h, data, LEN(data)); ASSERT(H.Close(h) = 0) END MakeHex;
 
 PROCEDURE Blank(path: STRING);
 VAR h: H.Handle;
@@ -57,10 +86,10 @@ BEGIN
 END Patterned;
 
 PROCEDURE Frame(path: STRING; count, copies: INTEGER);
-VAR h: H.Handle; whole: ARRAY 5 OF BYTE; i: INTEGER;
+VAR h: H.Handle; whole: BYTES; i: INTEGER;
 BEGIN
-  whole := "00 03 41 42 43"::hex; Fresh(h, path);
-  FOR i := 1 TO copies DO Add(h, whole, count) END;
+  whole := Hex("00 03 41 42 43"); Fresh(h, path);
+  FOR i := 1 TO copies DO Put(h, whole, count) END;
   ASSERT(H.Close(h) = 0)
 END Frame;
 
@@ -70,9 +99,9 @@ VAR h: H.Handle; i: INTEGER; stream: ARRAY 10 OF BYTE;
 BEGIN
   Make("abc", "abc"::bytes); Blank("empty"); Make("other", "z"::bytes); Make("three", "a\nb\nc\n"::bytes);
   Make("café config", "name=café\r\nport=443"::bytes);
-  Make("invalid", "61 E2 82 0A FF 0A 7A 0A"::hex); Make("binary", "00 FF 0D 0A"::hex);
-  Fresh(h, "cross"); Many(h, 120, 511); Add(h, "F0 9F 99 82"::hex, 4); ASSERT(H.Close(h) = 0);
-  Fresh(h, "unfinished"); Many(h, 120, 511); Add(h, "F0 9F 99"::hex, 3); ASSERT(H.Close(h) = 0);
+  MakeHex("invalid", "61 E2 82 0A FF 0A 7A 0A"); MakeHex("binary", "00 FF 0D 0A");
+  Fresh(h, "cross"); Many(h, 120, 511); Put(h, Hex("F0 9F 99 82"), 4); ASSERT(H.Close(h) = 0);
+  Fresh(h, "unfinished"); Many(h, 120, 511); Put(h, Hex("F0 9F 99"), 3); ASSERT(H.Close(h) = 0);
   Fresh(h, "exact"); Many(h, 97, 512); Many(h, 98, 512); Many(h, 99, 1); ASSERT(H.Close(h) = 0);
   Fresh(h, "split"); Many(h, 120, 511); Add(h, "\r\ny"::bytes, 3); ASSERT(H.Close(h) = 0);
   (* CR after 4095 bytes ends a block of 512. One byte too many on line
@@ -80,7 +109,7 @@ BEGIN
   Fresh(h, "limits");
   FOR i := 4095 TO 4097 DO Many(h, 120, i); Add(h, "\r\n"::bytes, 2) END;
   Many(h, 121, 4096); ASSERT(H.Close(h) = 0);
-  Fresh(h, "huge"); Add(h, "a\n"::bytes, 2); Many(h, 120, 1000000); Add(h, "0A FF 0A 62 0A"::hex, 5);
+  Fresh(h, "huge"); Add(h, "a\n"::bytes, 2); Many(h, 120, 1000000); Put(h, Hex("0A FF 0A 62 0A"), 5);
   ASSERT(H.Close(h) = 0);
   Patterned(0); Patterned(1); Patterned(511); Patterned(512); Patterned(513);
   Patterned(4095); Patterned(4096); Patterned(4097);

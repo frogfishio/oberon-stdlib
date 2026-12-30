@@ -113,7 +113,7 @@ PROCEDURE Untouched;
 BEGIN
   Contents("abc", Text.Encode("abc")); Contents("empty", Text.Encode("")); Contents("other", Text.Encode("z"));
   Contents("three", Text.Encode("a\nb\nc\n")); Contents("café config", Text.Encode("name=café\r\nport=443"));
-  Contents("binary", BYTES("00 FF 0D 0A"::hex)); Contents("invalid", BYTES("61 E2 82 0A FF 0A 7A 0A"::hex));
+  Contents("binary", Fixtures.Hex("00 FF 0D 0A")); Contents("invalid", Fixtures.Hex("61 E2 82 0A FF 0A 7A 0A"));
   ReadMatrix; LineCases
 END Untouched;
 
@@ -132,7 +132,7 @@ END ReplaceTarget;
 (* All of it in one directory, on any host. The fixtures must be there. *)
 PROCEDURE Portable*;
 BEGIN
-  PrivateCases; Registry; CopyCases; Contents("copied", BYTES("00 FF 0D 0A"::hex));
+  PrivateCases; Registry; CopyCases; Contents("copied", Fixtures.Hex("00 FF 0D 0A"));
   ASSERT(KindOf("copy-link") = 1); Contents("abc", Text.Encode("abc"));
   Modes; Sizes; StaleFiles; StaleLines; Positions; Staged; Busy;
   Contents("stale-old", Text.Encode("")); Contents("stale-new", Text.Encode("n"));

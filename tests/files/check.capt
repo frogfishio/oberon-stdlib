@@ -1,7 +1,7 @@
 ;; IO.Files seen from outside: what no Oberon program can say about itself.
 ;; test/run.sh builds the programs and starts this one.
 ;;
-;;   bytes program: P work: W
+;;   bytes program: P work: W held: H
 ;;       Makes the files that the tests read, starts the tests of test/ in
 ;;       them (test/disk/Main.ob), and then compares every byte that the
 ;;       library wrote. The library neither makes a file here nor checks one.
@@ -10,7 +10,8 @@
 ;;       offsets of its open files from the system, moves a directory away,
 ;;       puts a foreign file in the place of the unfinished one, gives that a
 ;;       second name, and has it rename to another device. O is a directory on
-;;       that device.
+;;       that device; if it is on the same one, the rename does not run and the
+;;       result says so.
 ;;
 ;; W and O must be empty directories, absolute and without links in their path.
 ;; It runs with Captain 0.6.0 and later: see tests/plain.
@@ -109,15 +110,15 @@ exactly names: List[Text] wanted: List[Text] what: Text -> Text [
     else: ((what append: " holds ") append: (names join: ", ")).
 ].
 
-export bytes program: Text work: Text -> Text [
+export bytes program: Text work: Text held: Text -> Text [
   tree := work append: "/files".
   x := Plain::shell lines: "umask 022; mkdir \"$1\"; cd \"$1\"; mkdir collision leak orphans opfaults ops ops/dir ops/sealed; mkfifo pipe; ln -s abc link; ln -s abc copy-link; for n in link hop over; do ln -s keep ops/$n; done; ln -s nowhere ops/dangling"
     args: #( tree ).
   before := given set: "".
   before forEach: [ :f | x := Plain::write file: ((tree append: "/") append: (f name)) bytes: (f bytes) work: work ].
   x := Plain::write file: (tree append: "/target") bytes: (Plain::bytes text: "old") work: work.
-  x := Plain::shell lines: "cd \"$1\"; chmod 500 ops/sealed; umask 022; \"$2\" given 2> \"$3/said\" || { cat \"$3/said\" >&2; exit 1; }; chmod 700 ops/sealed; grep -q 'live_records=0$' \"$3/said\" || { cat \"$3/said\" >&2; exit 1; }"
-    args: #( tree, program, work ).
+  x := Plain::shell lines: "cd \"$1\"; chmod 500 ops/sealed; umask 022; if [ $4 = yes ]; then exec 9<>pipe; fi; \"$2\" given 2> \"$3/said\" || { cat \"$3/said\" >&2; exit 1; }; chmod 700 ops/sealed; grep -q 'live_records=0$' \"$3/said\" || { cat \"$3/said\" >&2; exit 1; }"
+    args: #( tree, program, work, held ).
   names := #( "collision", "leak", "orphans", "opfaults", "ops", "ops/dir", "ops/sealed", "pipe", "link", "ops/hopped" ).
   before forEach: [ :f |
     x := Plain::holds file: ((tree append: "/") append: (f name)) bytes: (f bytes).
@@ -156,7 +157,7 @@ go io: Text -> Text [ ret Plain::shell lines: "printf + > \"$1/in\"" args: #( io
 ;; macOS tells it with lsof, where the second descriptor, by which the library
 ;; knows its unfinished file again, is one for reading.
 position io: Text file: Text access: Text expected: i32 -> Text [
-  linux := "for d in /proc/$pid/fd/*; do if [ \"$d\" -ef \"$2\" ]; then i=/proc/$pid/fdinfo/${d##*/}; f=$(awk '/^flags/{print $2}' $i); [ $(( 0$f & 010000000 )) != 0 ] || awk '/^pos/{print $2}' $i; fi; done".
+  linux := "for d in /proc/$pid/fd/*; do if [ \"$d\" -ef \"$2\" ]; then i=/proc/$pid/fdinfo/${d##*/}; f=$(awk '/^flags/{print $2}' $i); m=r; [ $(( 0$f & 3 )) = 0 ] || m=w; [ $(( 0$f & 010000000 )) != 0 ] || [ $m != $3 ] || awk '/^pos/{print $2}' $i; fi; done".
   mac := "lsof -a -p $pid -o -o0 -F ao \"$2\" | awk -v want=\"a$3\" '/^a/{have=$0} /^o0t/{if (have == want) print substr($0, 4)}'".
   lines := ((("pid=$(cat \"$1/pid\"); if [ -d /proc/self/fdinfo ]; then " append: linux) append: "; else ") append: mac) append: "; fi".
   seen := (((Plain::shell lines: lines args: #( io, file, access )) trimmed) replace: "\n" with: ", ").
@@ -178,8 +179,11 @@ export publication program: Text work: Text other: Text -> Text [
   payload := Plain::series n: 16387 times: 17 plus: 9.
   ;; 1048589 bytes, more than a buffer and no multiple of one.
   body := (Plain::repeat bytes: (Plain::series n: 256 times: 1 plus: 0) times: 4096) append: (Plain::bytes text: "thirteenbytes").
-  x := Plain::shell lines: "umask 022; mkdir \"$1\" \"$2\"; cd \"$1\"; [ \"$(df -P . | awk 'END{print $1}')\" != \"$(df -P \"$3\" | awk 'END{print $1}')\" ] || { echo 'both directories are on one device' >&2; exit 1; }; ln -s \"$3/source\" source; ln -s \"$3\" shm; mkdir denied links swap parent; for n in denied/out links/out swap/out old target zero keep append; do printf old > $n; done; : > empty; ln -s ../old parent/out; chmod 500 denied; printf cross > \"$3/cross\""
+  ;; A device by its name and its place: two of the kind tmpfs have one name.
+  far := ((Plain::shell lines: "here=$(df -P \"$1\" | awk 'END{print $1, $NF}'); there=$(df -P \"$2\" | awk 'END{print $1, $NF}'); if [ \"$here\" = \"$there\" ]; then echo no; else echo yes; fi" args: #( work, other )) trimmed) = "yes".
+  x := Plain::shell lines: "umask 022; mkdir \"$1\" \"$2\"; cd \"$1\"; ln -s \"$3/source\" source; ln -s \"$3\" shm; mkdir denied links swap parent; for n in denied/out links/out swap/out old target zero keep append; do printf old > $n; done; : > empty; ln -s ../old parent/out; chmod 500 denied"
     args: #( w, io, other ).
+  far ifTrue: [ x := put file: (other append: "/cross") text: "cross" ].
   x := Plain::write file: (other append: "/source") bytes: body work: work.
   x := start work: w program: program io: io.
   x := pause io: io labels: "offsets".
@@ -228,11 +232,17 @@ export publication program: Text work: Text other: Text -> Text [
   x := Plain::holds file: (w append: "/append") bytes: (Plain::bytes text: "oldld").
   x := Plain::holds file: (w append: "/target") bytes: body.
   x := Plain::holds file: (other append: "/source") bytes: body.
-  x := Plain::holds file: (other append: "/cross") bytes: (Plain::bytes text: "cross").
+  ;; The program says that it has tried the renames, which it does if cross is there.
+  all := "offsets closed swap/out links/out install ".
+  far ifTrue: [ all := all append: "crossed " ].
+  x := Plain::need that: ((Plain::shell lines: "tr '\\n' ' ' < \"$1/out\"" args: #( io )) = all) else: "the program has not come to all its labels".
+  far ifTrue: [ x := Plain::holds file: (other append: "/cross") bytes: (Plain::bytes text: "cross") ].
   x := Plain::shell lines: "[ -L \"$1/shm\" ]" args: #( w ).
   names := #( "source", "shm", "denied", "denied/out", "links", "links/out", "swap", "swap/out", "parent", "parent/out",
     "directory", "directory/child", "old", "target", "zero", "keep", "append", "empty", "moved", "moved/out", "saved", "extra" ).
   names := (names push: (replaced replace: (w append: "/") with: "")) push: (linked replace: (w append: "/") with: "").
   x := exactly names: (tree work: w) wanted: names what: "the directory".
-  ret "passed: offsets, a moved directory, a swapped file, a second name, a copy from and a rename to another device".
+  same := "passed: offsets, a moved directory, a swapped file, a second name".
+  far ifTrue: [ ret same append: ", a copy from and a rename to another device" ].
+  ret same append: " NOT RUN: a copy from and a rename to another device, for there is no second device".
 ].

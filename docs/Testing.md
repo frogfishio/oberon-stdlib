@@ -18,7 +18,8 @@ test/run.sh --list             # the names of the parts
 
 It needs the `oberon` compiler with its Gritpack and a POSIX shell, and Captain
 0.6.0 or later for the last three parts. Exit status 0 means that all tests
-passed. A part takes about a minute or less, `each` somewhat more.
+passed. What cannot run on your computer is named at the end and has not passed.
+A part takes about a minute or less, `each` somewhat more.
 
 | Part | What it does |
 |---|---|

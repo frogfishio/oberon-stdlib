@@ -1,6 +1,10 @@
 #!/bin/sh
 # Runs the tests of files, directories and transfers with the installed Oberon.
 #
+# Needs Oberon 1.2.0 or later with its gritpack, and a POSIX shell. The last three
+# parts need Captain too, 0.6.0 or later. It runs on macOS and Linux as an
+# ordinary user, never as root: root may read and write what a test closes.
+#
 #   test/run.sh                    every part, one after the other
 #   test/run.sh disk               one part; several names run several
 #   test/run.sh -O memory          with options for oberon: -O, --heap native
@@ -24,8 +28,16 @@
 #             directories, foreign files and a second device
 #   transfer  Captain makes the vectors for IO.Transfer from its specification
 #
-# The last three need Captain, 0.6.0 or later. On macOS publication makes the
-# second device from a small disk image and removes it again.
+# What cannot run here says so on a line that starts with "--", and the last lines
+# repeat it: such a check has not passed. Exit status 0: all that ran has passed.
+# 1: something failed. 2: no such part. 3: nothing failed, but a whole part did
+# not run, because there is no Captain.
+#
+# publication needs a second device for a copy and a rename: /dev/shm on Linux, and
+# on macOS a small disk image that it makes and removes. Without one the rest of it
+# runs. A name that is not UTF-8 is impossible on most file systems of macOS. And
+# on macOS a program made with a compiler before 1.3.0 waits in the open of a named
+# pipe, so there run.sh holds the pipe open for it.
 #
 # A module in src and its part in test are one module only inside one package,
 # and the published package holds src alone. So each run copies both into a
@@ -47,6 +59,7 @@ while [ $# -gt 0 ]; do
 done
 [ -z "$filter" ] || hosts=" each"
 [ -n "$hosts" ] || hosts=$parts
+[ "$(id -u)" != 0 ] || { echo "test/run.sh: not as root: root may write what a test closes" >&2; exit 2; }
 work=$(cd "${TMPDIR:-/tmp}" && mktemp -d "$PWD/oberon-unit.XXXXXX")
 other=
 finish() {
@@ -59,6 +72,18 @@ trap finish EXIT
 trap 'exit 1' HUP INT TERM
 
 fail() { echo "test/run.sh: $*" >&2; exit 1; }
+
+# Something that cannot run here. It counts as not run.
+missed=
+miss() { echo "--  $1"; missed="$missed--  $1
+"; }
+whole=0
+
+# Only for a compiler that needs it: elsewhere a program that waits in the open of
+# a named pipe is a failure, and must not be hidden.
+held=no
+case $(uname -s),$(oberon --version) in Darwin,"oberon 1."[0-2].*) held=yes ;; esac
+holding() { if [ $held = yes ]; then "$@" 9<>pipe; else "$@"; fi; }
 
 # Ok stays 0. The others go from 991 on.
 renumber() {
@@ -120,7 +145,7 @@ disk() {
   oberon build $options --heap-stats -o "$program" "$work/disk"
   mkdir "$work/files" "$work/directories" "$work/race"
   cd "$work/files"; special_files
-  "$program" files 2> "$work/log" || { cat "$work/log" >&2; fail "files on disk"; }
+  holding "$program" files 2> "$work/log" || { cat "$work/log" >&2; fail "files on disk"; }
   clean "$work/log"
   [ "$(readlink ops/hopped)" = keep ] || fail "ops/hopped is not the link that moved"
   [ -z "$(find . -name '.ob-stage*' -o -name '.oberon*')" ] || fail "an unfinished file is left"
@@ -128,15 +153,16 @@ disk() {
   [ -z "$open" ] || fail "readable by others: $open"
   echo "ok  disk files"
   cd "$work/directories"; special_directories
-  "$program" directories 2> "$work/log" || { cat "$work/log" >&2; fail "directories on disk"; }
+  holding "$program" directories 2> "$work/log" || { cat "$work/log" >&2; fail "directories on disk"; }
   clean "$work/log"
   [ "$(readlink tree/src/back)" = .. ] || fail "tree/src/back changed"
   echo "ok  disk directories"
   mkdir bad
-  if : 2>/dev/null > "bad/$(printf 'bad\377')"; then
+  # In a shell of its own: dash ends where a redirection of : fails.
+  if ( : > "bad/$(printf 'bad\377')" ) 2>/dev/null; then
     "$program" unreadable 2> "$work/log" || { cat "$work/log" >&2; fail "a name that is not UTF-8"; }
     echo "ok  disk unreadable name"
-  else echo "--  disk unreadable name: this file system refuses such a name"
+  else miss "disk, a name that is not UTF-8: this file system refuses such a name"
   fi
   cd "$work/race"
   head -c 4096 /dev/zero | tr '\0' x > target
@@ -157,23 +183,30 @@ disk() {
   cd "$root"
 }
 
+# Captain 1 starts programs only with a permission that 0.6.0 does not know.
+may=
+if command -v captain >/dev/null; then
+  case $(captain --help 2>&1) in *--allow-exec*) may=--allow-exec ;; esac
+fi
+
 # captain CHECK ENTRY ARGUMENTS: run an entry of tests/CHECK/check.capt. It
 # has passed only if it says so.
 check() {
   suite=$1 entry=$2; shift 2
   [ -f "$work/$suite.capb" ] ||
     captain build "$root/tests/$suite/check.capt" -I "$root/tests/plain" -o "$work/$suite.capb" >"$work/log" 2>&1 || { cat "$work/log" >&2; fail "tests/$suite/check.capt"; }
-  captain run "$work/$suite.capb" "$entry" "$@" --allow-write "$work" --log "$work/captain.log" >"$work/log" 2>&1 || { cat "$work/log" >&2; fail "$suite, $entry"; }
+  captain run "$work/$suite.capb" "$entry" "$@" $may --allow-write "$work" --log "$work/captain.log" >"$work/log" 2>&1 || { cat "$work/log" >&2; fail "$suite, $entry"; }
   said=$(sed -n 's/^"passed: \(.*\)"$/\1/p' "$work/log")
   [ -n "$said" ] || { cat "$work/log" >&2; fail "$suite, $entry"; }
-  echo "ok  $entry: $said"
+  echo "ok  $suite, $entry: ${said%% NOT RUN: *}"
+  case $said in *" NOT RUN: "*) miss "$suite, $entry: ${said#* NOT RUN: }" ;; esac
 }
 
 bytes() {
   # shellcheck disable=SC2086
   oberon build $options --heap-stats --quiet -o "$work/program" "$work/disk"
   mkdir "$work/look"
-  check files bytes program="$work/program" work="$work/look"
+  check files bytes program="$work/program" work="$work/look" held=$held
 }
 
 # image ARGUMENTS: hdiutil, for a minute at most. It has been seen to wait forever
@@ -195,15 +228,16 @@ publication() {
   manifest publication
   # shellcheck disable=SC2086
   oberon build $options --heap-stats --quiet -o "$work/program" "$p"
-  if [ -d /dev/shm ]; then other=$(mktemp -d /dev/shm/oberon-unit.XXXXXX)
-  else
+  if [ -d /dev/shm ] && [ -w /dev/shm ]; then other=$(mktemp -d /dev/shm/oberon-unit.XXXXXX)
+  elif command -v hdiutil >/dev/null; then
     image create -quiet -size 8m -fs HFS+ -volname oberon-unit "$work/image"
     mkdir "$work/other"
     image attach -quiet -nobrowse -mountpoint "$work/other" "$work/image.dmg"
     other=$work/other
+  else mkdir "$work/none"
   fi
-  check files publication program="$work/program" work="$work/look" other="$other"
-  case $other in "$work"/*) hdiutil detach -quiet "$other" ;; *) rm -rf "$other" ;; esac
+  check files publication program="$work/program" work="$work/look" other="${other:-$work/none}"
+  case $other in "") ;; "$work"/*) hdiutil detach -quiet "$other" ;; *) rm -rf "$other" ;; esac
   other=
 }
 
@@ -217,6 +251,9 @@ one() {
 
 for host in $hosts; do
   echo "== $host$options"
+  case $host in bytes|publication|transfer)
+    command -v captain >/dev/null || { miss "$host: there is no captain on PATH"; whole=3; continue; } ;;
+  esac
   case $host in
     memory|statuses|script) package "$host"; one "$host" ;;
     each)
@@ -235,3 +272,5 @@ for host in $hosts; do
   esac
   chmod -R u+w "$work"; rm -rf "${work:?}"/*
 done
+[ -z "$missed" ] || printf '== not run here\n%s' "$missed"
+exit $whole
