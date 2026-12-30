@@ -50,6 +50,9 @@ BEGIN
   ASSERT((D.Ensure("gone",why) = IO.Failed) & (why = D.Missing) & (H.Inspected() = 1));
   ASSERT((D.Inspect("large",info,why) = IO.Failed) & (why = D.TooLarge));
   ASSERT((D.Inspect("denied",info,why) = IO.Failed) & (why = D.Denied));
+  ASSERT((D.Inspect("kind 0",info,why) = IO.Failed) & (why = D.HostError));
+  ASSERT((D.Inspect("kind 5",info,why) = IO.Failed) & (why = D.HostError));
+  ASSERT((D.Inspect("size -1",info,why) = IO.Failed) & (why = D.TooLarge));
   ASSERT((info.kind = 123) & (info.size = 77) & info.hasSize);
   present := TRUE;
   ASSERT((D.CheckExists("denied",present,why) = IO.Failed) & present & (why = D.Denied));
@@ -62,6 +65,9 @@ BEGIN
     H.Configure(i); Limits(l,8,100,256);
     IF i = 7 THEN why := D.Denied ELSE why := D.HostError END;
     Count("tree",l,FALSE,0,why)
+  END;
+  FOR i := 10 TO 11 DO
+    H.Configure(i); Limits(l,8,100,256); Count("tree",l,FALSE,0,D.HostError)
   END;
   H.Configure(8); ToLeaf(c,e);
   ASSERT((D.Close(c) = IO.Failed) & (D.Reason(c) = D.Denied));

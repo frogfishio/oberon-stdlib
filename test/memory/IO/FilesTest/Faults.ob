@@ -255,6 +255,12 @@ BEGIN
   ASSERT(F.Copy("abc", "copied", 3, r) = IO.Failed);
   ASSERT((r.source.closeReason # F.None) & (r.destination.closeReason # F.None));
   ASSERT((r.destination.publication = F.NotPublished) & (H.Calls(6) = 0));
+  (* The disk is full after two bytes: the failed write is the reason, not the cancel *)
+  H.Config(0, FALSE, FALSE); H.Writes(0, 2, 0);
+  ASSERT(F.Copy("abc", "copied", 3, r) = IO.NoSpace); ASSERT(r.bytes = 2);
+  ASSERT((r.destination.stage = F.Write) & (r.destination.reason = F.StorageFull));
+  ASSERT((r.destination.publication = F.NotPublished) & (r.source.stage = F.None));
+  H.Writes(0, -1, 0);
   H.Config(0, FALSE, FALSE)
 END CopyFailures;
 

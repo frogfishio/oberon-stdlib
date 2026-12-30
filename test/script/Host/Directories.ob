@@ -55,7 +55,11 @@ PROCEDURE Inspect*(path: STRING; VAR kind, size: INTEGER): INTEGER;
 VAR why: INTEGER;
 BEGIN
   INC(inspected); kind := 1; size := 1;
-  IF path = "denied" THEN why := 5 ELSIF path = "large" THEN why := 10 ELSE why := 3 END;
+  IF path = "denied" THEN why := 5 ELSIF path = "large" THEN why := 10
+  ELSIF path = "kind 0" THEN why := 0; kind := 0 ELSIF path = "kind 5" THEN why := 0; kind := 5
+  ELSIF path = "size -1" THEN why := 0; size := -1
+  ELSE why := 3
+  END;
   RETURN why
 END Inspect;
 
@@ -130,6 +134,7 @@ VAR why: INTEGER;
 BEGIN
   INC(inspected); why := 0;
   IF fault = 7 THEN why := 5
+  ELSIF fault = 10 THEN kind := 0 ELSIF fault = 11 THEN kind := 5
   ELSIF h.child # 0 THEN kind := 2
   ELSIF ((h.node = 1) & (h.pos = 7)) OR ((h.node = 2) & (h.pos = 5)) THEN kind := 3
   ELSE kind := 1
