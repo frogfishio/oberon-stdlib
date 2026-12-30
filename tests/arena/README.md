@@ -71,4 +71,4 @@ Each step reports the compiler's SHA-256 and builds a disposable Gritpack worksp
 - A 400-operation replay, generated from seeded samples (seed reported), checked against an independent model of the contract and compiled as Model.ob.
 - `frame/Main.ob` reserves, initializes and fills a reply frame (F1–F4).
 
-The full contract, costs and measurements are in [ARENA.md](../../../oberon-ecosystem/specifications/ARENA.md).
+The full contract and the costs are in [ARENA.md](../../../oberon-ecosystem/specifications/ARENA.md).

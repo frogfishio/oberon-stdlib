@@ -75,15 +75,8 @@ passed P01–P40. The client checked 2,072 generated paths and 5,184 ordered
 pairs across four qualified anchors. A disposable build limited output to
 four scalars to test exact fit, cancellation and rollback.
 
-| Components in Clean | Process elapsed | Peak charged heap bytes | Allocations |
-|---:|---:|---:|---:|
-| 1,000 | 4 ms | 261,360 | 12,074 |
-| 10,000 | 21 ms | 2,475,728 | 120,090 |
-| 100,000 | 252 ms | 23,801,680 | 1,200,108 |
-
-Each row is one native process including input construction, startup and
-assertions. All reported zero live records. These are observations, not
-performance thresholds.
+Clean also passed with 1,000, 10,000 and 100,000 components, with zero live
+records at the end.
 
 P41 is partial. Two working directories with C and C.UTF-8 passed the same
 POSIX and Windows cases. Adding `--trace /tmp/path.trace` on Linux recorded

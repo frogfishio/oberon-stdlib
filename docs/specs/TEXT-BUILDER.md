@@ -144,7 +144,7 @@ The reference runtime can reuse a unique left operand. With a saved snapshot
 or builder copy the next write may instead copy the prefix. On this target
 length queries and Snapshot are constant time. A sequence of appends with
 one final snapshot takes amortized linear work in the payload plus the call
-count. This cost depends on runtime behavior. Recheck the [growth measurements](TEXT-BUILDER-TESTS.md#native-evidence)
+count. This cost depends on runtime behavior. Recheck the [growth](TEXT-BUILDER-TESTS.md#native-evidence)
 when changing compiler or runtime. The logical UTF-8 limit is independent
 of physical allocation sizes.
 

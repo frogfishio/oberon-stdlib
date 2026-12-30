@@ -76,23 +76,9 @@ direct access to the text field. Matrix.ob compared 16 steps at every limit
 0 through 64 with independent expected fragments and byte charges. Each
 step checked both lengths, room, contents and the previous snapshot.
 
-For B26 a temporary link-time observer counted runtime scalar reads, joins
-and allocator calls during the append loop. It wrapped malloc, calloc,
-realloc, free, rt_at and rt_concat. The input literal was evaluated on
-each iteration. Peak is live usable allocator bytes including the test's
-baseline, excluding allocator metadata and any transient internal realloc
-storage. Requested bytes are cumulative, including full realloc requests.
-The move bound sums the smaller of old usable size and new request on
-reallocations that changed address. It is an upper bound on relocation
-copies, separate from the one scalar contributed by each join.
+B26 is open. Its earlier counts came from an observer linked in from outside,
+and only counts from programs that are Oberon alone are given here.
 
-| Appends | Scalar reads | Joins | Allocator requests incl. resize | Resizes | Requested bytes | Move bound in bytes | Peak live bytes |
-|---:|---:|---:|---:|---:|---:|---:|---:|
-| 1,000 | 1,000 | 999 | 3,007 | 8 | 104,120 | 24 | 4,432 |
-| 10,000 | 10,000 | 9,999 | 30,011 | 12 | 1,091,000 | 24 | 65,872 |
-| 100,000 | 100,000 | 99,999 | 300,014 | 15 | 10,648,504 | 466,944 | 528,696 |
-
-Snapshot added zero allocator requests, reads and joins in each run.
 The reference runtime extends a unique scalar vector geometrically.
 The sum of prior capacities is bounded by a constant multiple of final
 capacity, so relocation and append work stay linear with one final snapshot.
@@ -106,7 +92,7 @@ room unchanged. No capacity doubling occurs in the library.
 For B28 a warmed run of Owner.Grow kept a snapshot and a copied builder
 across 1,024 appends to each, reset, reinitialization and scope exit.
 After the final holders were dropped, observed live bytes returned to
-the 120-byte baseline. This checks the measured path, not every allocator.
+the baseline. This checks the path that was run, not every allocator.
 
 For B29 an isolated process injected failure into the next realloc during
 growth. The runtime aborted with SIGABRT on a 160-byte request. Snapshot

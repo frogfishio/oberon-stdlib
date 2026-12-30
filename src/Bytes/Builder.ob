@@ -72,7 +72,7 @@ PROCEDURE Put*(VAR b: Builder; value: BYTE);
 BEGIN IF Room(b, 1) THEN Add(b, value) END
 END Put;
 
-(* A loop of its own over two arrays is much faster than one over fields. *)
+(* A loop of its own over two arrays and not over fields: a choice for speed. *)
 PROCEDURE FillFrom(data: BYTES; from, count: INTEGER; VAR block: ARRAY OF BYTE; at: INTEGER);
 VAR i: INTEGER;
 BEGIN FOR i := 0 TO count - 1 DO block[at + i] := data[from + i] END

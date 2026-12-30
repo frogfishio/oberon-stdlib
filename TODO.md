@@ -52,8 +52,7 @@ call does.
 - [ ] STOPGAP, away in 1.2: `MaxLineBytes` = 4096 in IO.Files.Lines and IO.Memory.Lines. A longer line of data is refused. Add an
   opening call that takes the longest line, and keep 4096 for `Open`.
 - [ ] STOPGAP, away in 1.2: blocks of 512 bytes in `ReadAll`, `Replace`, the line readers and the console, and 4096 in `Copy`. Each
-  block is a call of the system. A copy of 32 MiB on a Mac took about 680 ms with 512,
-  140 ms with 4096 and 62 ms with 32768 (28 December 2026, with other work running). Measure on Linux too, then choose one with its
+  block is a call of the system. Compare sizes on both systems with programs that are Oberon alone, then choose one with its
   reason. No caller sees the change.
 - [ ] `IO.Fmt.HexPrefix` ends at an offset of 2^32 - 1, and its -1 does not say why. Add a call that takes any offset and gives a status.
 
@@ -154,7 +153,7 @@ PROCEDURE TakeU32BE*(src: ARRAY OF BYTE; VAR remaining: Bytes.Range;
 - [x] Test empty end slices, embedded zero and FF, a shorter second read, mutation after snapshot, invalid used and a destination short by one. Preserve the old value or entire destination on refusal. Keep raw BYTES independent of UTF-8 validation. If the compiler cannot construct the bounded snapshot, submit a minimal reproducer before accepting a fallback.
 - [x] Migrate IO.Files.ReadAll, Replace and IO.Memory.Lines to Bytes.Managed.
 - [x] Compare output and allocation counts on one-byte reads, 4095/4096/4097 bytes, limit and limit + 1. Inject read, write, close and rename failures. Keep the first failure and cleanup detail, remove temporary files and verify destination visibility.
-  File conformance covers failure and the limit boundary. Both RC1 builds measured identical ReadAll allocation counts at one-byte and 512-byte caps, including 4,095, 4,096 and 4,097 bytes.
+  File conformance covers failure and the limit boundary.
 - [x] Compare Text.Encode, Text.Replace and Text.Builder against the same encoded-size boundary. Use reduced limits to force expansion with four-byte scalars. Check the last fitting append, refusal of the next scalar, retained snapshots and invalid UTF-8 at every split.
   Reduced-limit tests and the shared text boundary audit check the last fitting value, atomic refusal, scratch reuse and retained results.
 
@@ -164,7 +163,7 @@ PROCEDURE TakeU32BE*(src: ARRAY OF BYTE; VAR remaining: Bytes.Range;
 - [x] Publish per-operation contracts for byte vs scalar offsets, borrowed vs retained data, exact vs partial consumption and output state on failure. Cover a zero-size request, no progress, EOF after a prefix and a provider returning an impossible count. Never retry an accepted prefix.
   [Guides](README.md#modules) document units, ownership, progress and failure outputs. [Runnable clients](docs/Examples.md) complement the call fragments.
 - [x] Audit Arena.Release, IO.Files.Close and IO.Files.Lines.Close with copied handles and slot reuse. Force slot reuse and epoch change. A stale copy must never operate on the replacement. Measure oldest and newest handle lookup and bounded live memory under repeated open and close. Include page rounding and state overhead in examples.
-  Stale identity tests passed. The handle grid measures the oldest and newest open handles independently. RC2 indexes file and line-reader identities by successive bits. Newest lookups cost more. Oldest lookups avoid a linear scan.
+  Stale identity tests passed. The handle grid measures the oldest and newest open handles independently. RC2 indexes file and line-reader identities by successive bits.
 - [x] Install and restore portable and checked OS clients from empty projects. The compiler provides Host and SYSTEM. Consumers need one package. Keep typed socket registration available to AsyncIO.
 - [x] Verify real Net.UDP on Linux, including zero-length datagrams, truncation and would-block. See [native evidence](../oberon-ecosystem/specifications/NET-UDP.md#native-evidence).
 

@@ -74,10 +74,6 @@ arrays leave scope. Overflow.ob runs in a disposable copy with the scanner
 counter maximum reduced to two. No test hooks ship in the library.
 
 A separate warmed heap probe used the runtime statistics hook with
-`longer\nx\n`. Relative to the 240-byte baseline, an empty Reader used
-111,168 heap bytes on this runtime, including the aggregate representation
-of 4,608 logical buffer bytes. Holding the nine-byte source added 128 bytes.
-The two STRING results added 208 bytes. Clear released the 128-byte source
-while both results remained usable. After reader scope exit only "longer"
-remained, costing 112 bytes. Releasing it returned usage to baseline with
-zero live records. These figures depend on the compiler and allocator.
+`longer\nx\n`. Clear released the source while both results remained usable.
+After reader scope exit only "longer" remained. Releasing it returned usage
+to the baseline with zero live records.

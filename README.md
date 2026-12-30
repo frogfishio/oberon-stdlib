@@ -899,10 +899,8 @@ that signal. Directories.Remove accepts only an empty directory.
 
 With compiler 1.2.0 and its default heap, a program that keeps thousands of
 values joined from pieces, for example by `Bytes.Managed.Freeze`, slows down
-as their number grows. On a Mac, 2,000 values of 60 bytes, each kept in a new
-record, took 0.24 seconds, and 16,000 took 8.8 seconds. There are two ways
-out: build with `--heap native`, or use compiler 1.3.1. The 16,000 values then
-took 15 and 68 milliseconds.
+as their number grows. There are two ways out: build with `--heap native`, or
+use compiler 1.3.1 or later.
 
 ## Running the tests
 

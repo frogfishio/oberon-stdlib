@@ -39,7 +39,7 @@ includes suite: Text -> List[Text] [
   ret (List empty: Text).
 ].
 
-;; How long a suite's models may take (captain build 993, optimised: the slowest, search, takes about 32 s).
+;; How long a suite's models may take.
 budget suite: Text -> Duration [
   ret 2min.
 ].

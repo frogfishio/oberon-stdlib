@@ -132,8 +132,7 @@ storage. Neither assignment nor scope exit releases an arena.
 | Block | Caller-held record of five INTEGERs (40 bytes; 32 before Mark/Rewind). No arena-side metadata per block. |
 | Time | After owner lookup, Reset changes counters. Byte operations pay for bytes touched and a logarithmic lookup per page span on each side. Release visits all pages and mark chunks. |
 
-Measured costs and the limit recommendation are in
-[the benchmark section](#measured-costs).
+The reasons for the sizes are [at the end](#why-these-sizes).
 
 ## Mark and Rewind
 
@@ -203,93 +202,19 @@ stamp. A block is valid iff its owner is live, `level <= depth`,
 
 The first 16 levels live in the owner. A stamp doubles as the generation of the level entered. Further chunks of 16 are indexed by a binary tree. Each step halves the chunk index. Mark allocates at most one new chunk before advancing the serial or updating the output. Rewind skips retired levels. Reset retains all chunks for reuse. Release frees them. No per-block arena metadata.
 
-## Measured costs
+## Why these sizes
 
-Historical fixed-directory measurements and recommendations follow. The dynamic implementation needs separate cost qualification.
+No figures of time or memory are given here. They count only when they come from programs that are shown to be Oberon alone.
 
-A benchmark program (not a regression
-suite) ran on 18 December 2026 with the pinned release compiler
-`dfcebe75f3b3d2163445b45bb9ce836478a73584fceb5fc7617db6ed897b3135`,
-`-O`, arena heap profile, Linux x86-64, 12 cores, against the current
-source including Mark/Rewind. The host was shared with other builds (load
-average 38–45), so all variants of a shape are built first and then run
-round-robin: 7 timed rounds after a warm-up. Values are ns per field as
-**min** (the better estimate under contention) and median, each minus an
-empty program's. Peak is the runtime heap's charged peak from
-`--heap-stats`. Process maxrss was 51,688 KiB in every run, dominated by
-the 64 MiB heap mapping, so it says nothing about these workloads. Every
-client asserts the same checksum. An earlier
-non-interleaved run on the code without Mark/Rewind showed the same memory figures and 2–3× timing swings
-between runs.
-
-**Retain.** Per round, keep F fields of S bytes from an input array, read
-each back into scratch, then discard all of them (Arena: Keep, CopyOut,
-Reset · Rewind: Mark, Keep, CopyOut, Rewind · Buf: AppendRange,
-Bytes.Copy, used := 0 · Bytes.Managed: FreezeRange, CopyFrom, drop).
-
-| F × S (rounds) | Arena min / median | Rewind | Buf | Managed | Arena peak | Managed peak |
-|---|---:|---:|---:|---:|---:|---:|
-| 16 × 8 (200,000) | 344 / 554 | 376 / 576 | 93 / 122 | 331 / 552 | 6,864 | 1,536 |
-| 16 × 64 (100,000) | 1,047 / 1,621 | 1,181 / 1,420 | 641 / 1,162 | 1,250 / 1,544 | 6,864 | 2,304 |
-| 16 × 512 (20,000) | 6,288 / 7,104 | 6,383 / 7,681 | 5,465 / 6,345 | 7,088 / 9,913 | 10,976 | 9,472 |
-| 65,536 × 8 (20) | 408 / 759 | 239 / 493 | 74 / 278 | 207 / 476 | 547,312 | 6,291,456 |
-| 8,192 × 64 (40) | 828 / 1,729 | 695 / 1,580 | 416 / 874 | 801 / 1,088 | 547,312 | 1,179,648 |
-| 1,024 × 512 (40) | 3,434 / 9,274 | 3,505 / 8,421 | 3,994 / 4,831 | 4,939 / 6,435 | 547,312 | 606,208 |
-
-Buf uses static storage only (heap peak 0; a 512 KiB array plus 16 bytes
-per Range). Arena allocates once at Open and nothing per field; its caller
-holds a 40-byte Block per field. Bytes.Managed makes two runtime
-allocations per snapshot and charges 96 heap bytes for an 8-byte field
-(12×), 144 for 64 bytes and 592 for 512.
-
-**Open and Release.** Open(capacity), Keep one byte when capacity > 0,
-Release. "127 live" keeps 127 other empty owners open.
-
-| Capacity | ns min / median | with 127 live | Allocations per round | Peak | Peak with 127 live |
-|---:|---:|---:|---:|---:|---:|
-| 0 | 101 / 154 | 426 / 505 | 1 | 2,752 | 327,728 |
-| 4,096 | 342 / 486 | 693 / 901 | 2 | 6,864 | 344,112 |
-| 65,536 | 1,766 / 2,048 | 2,428 / 2,649 | 17 | 70,640 | 399,776 |
-| 1,048,576 | 26,848 / 61,925 | 37,438 / 71,160 | 257 | 1,092,080 | 1,400,864 |
-
-### Findings
-
-- Byte loops dominate. Every variant copies at roughly 7–12 ns per byte
-  in Oberon loops. Arena adds about 250 ns of fixed cost per field (owner
-  lookup, block check, page split), so for 8-byte fields it is about 3.7×
-  slower than Buf and level with Bytes.Managed. From about 512 bytes the
-  variants converge. Mark plus Rewind per round costs no more than Reset
-  within noise.
-- For many small retained fields Arena is the memory-efficient heap choice:
-  512 KiB of 8-byte fields cost 0.52 MiB in Arena against 6 MiB as BYTES.
-  The caller-side Block (40 bytes) then dominates. Above about 512 bytes
-  BYTES approaches payload size.
-- Every owner pays a fixed state record of about 2.5 KB (2,048 bytes of page
-  references plus 400 bytes of scope state), whatever its capacity: 127 idle
-  zero-capacity owners hold 317 KiB. The table scan in Open adds about 2–3 ns
-  per occupied slot.
-- Eager reservation costs about 27 µs (min) and 257 allocations per MiB at
-  Open, recovered by Reset, which is O(1). Steady-state reuse never
-  allocates.
-
-### Historical limit recommendation (superseded by OpenBounded)
-
-- **Keep 4,096-byte pages.** Page splitting is not a measurable cost next
-  to per-byte copying. Larger pages would raise the rounding waste of small
-  arenas.
-- **Keep eager reservation.** It turns heap exhaustion into a one-time
-  failure at Open, before a request commits work, instead of a language
-  trap in the middle of Keep. Reuse an arena with Reset rather than
-  opening one per request.
-- **Keep 128 owner slots.** Open's scan is cheap. The cost that matters is
-  the fixed per-owner state.
-- **Do not raise the 1 MiB ceiling yet.** The page table is a fixed
-  `ARRAY MaxPages OF Page` inside every state record, so a 16 MiB ceiling
-  would make every owner, even an empty one, carry a 32 KiB table. A larger
-  ceiling first needs a page directory sized to the requested capacity.
-  For 16 MiB RPC payloads prefer bounded streaming or an explicit aggregate
-  admission budget over a larger single arena.
-- **Ask the compiler for a checked bulk byte copy.** A range-checked array
-  slice copy (one bounds check, then memmove) would cut every variant's
-  per-byte cost and is the largest available improvement. Until then do
-  not reshape Arena around the current loop costs.
+- **Pages of 4,096 bytes.** Larger pages would raise the rounding waste of
+  small arenas.
+- **Eager reservation.** It turns heap exhaustion into a one-time failure at
+  Open, before a request commits work, instead of a refusal in the middle of
+  Keep. Reuse an arena with Reset, which is O(1), rather than opening one per
+  request. Steady-state reuse never allocates.
+- **128 owners and 1 MiB in OpenBounded.** They came from tables of a fixed
+  size and stay for programs that relied on them. Open has neither.
+- **Large payloads.** For RPC payloads of 16 MiB prefer bounded streaming or
+  an explicit aggregate admission budget over a larger single arena.
+- **What the caller holds.** Arena keeps nothing for each block. The caller
+  holds a Block of five INTEGERs for each field.
