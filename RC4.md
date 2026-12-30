@@ -130,7 +130,7 @@ For capacity C and peak nesting D, each owner retains one state, ceil(C / 4096) 
 
 The first excess payload byte reports TooLong once with offset 4096 and leaves retained text unchanged. Continue calling NextText to drain through the terminator or EOF and reach the next line. Handle WouldBlock on files. For a larger budget use [IO.Lines.Next](docs/IO.md#iolines) or IO.Lines.Text.NextText with caller scratch. Keep the scanner and unread suffix across reads. CRLF is one terminator, including across buffers. A bare CR counts as payload.
 
-- [x] The [same replay](tests/files/src/Replay.ob) checks 4095, 4096 and 4097 bytes on file and memory readers. The third line reports TooLong, the fourth fits at EOF and the first snapshot survives. [Caller scratch](tests/lines/src/Bounded.ob) admits 8192 bytes, splits CRLF, preserves the unread suffix, rejects the next line once and recovers a shorter unterminated line.
+- [x] The [same replay](test/IO/Replay.ob) checks 4095, 4096 and 4097 bytes on file and memory readers. The third line reports TooLong, the fourth fits at EOF and the first snapshot survives. [Caller scratch](tests/lines/src/Bounded.ob) admits 8192 bytes, splits CRLF, preserves the unread suffix, rejects the next line once and recovers a shorter unterminated line.
 
 ### Text.Fmt · checked builder sizing and bounded direct results
 

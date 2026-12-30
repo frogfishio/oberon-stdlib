@@ -94,7 +94,7 @@ stage. A local reference model cannot establish Oberon ownership or target suppo
 
 On 17 December 2026 the Linux x86-64 compiler with SHA-256
 `47dbd1bce1cb49015f5861b45452370209843799361730a246785d08d772dc7d`
-compiled and ran both test clients. Run `bosun directories` at the repository root (arguments as in the [README](../../README.md#running-the-tests)); its `native` entry covers this.
+compiled and ran both test clients. `test/run.sh memory script disk` covers this now: see [Testing](../Testing.md).
 
 The clients cover D01–D41 across two providers. The scripted Oberon provider
 fixes enumeration order, supplies dot entries, simulates denial and disappearance,
@@ -103,7 +103,7 @@ three-level close order, exact quota probes and terminal errors. A 10,000-level
 source stops at 12 open levels. A 10,000-entry listing delivers four and
 probes the fifth without classifying it.
 
-The Linux test provider uses mkdir with mode 0700 subject to umask, lstat,
+The Linux test provider of that day, since replaced by `test/memory/Host/Directories.ob`, used mkdir with mode 0700 subject to umask, lstat,
 readdir, fstatat without link following and openat with O_DIRECTORY and
 O_NOFOLLOW. A private tree includes a FIFO, a dangling link, a cycle, an
 invalid UTF-8 name and a directory swapped for a symlink before descent.
@@ -118,7 +118,7 @@ bridge and rejects non-root trailing separators. These are fixture limitations.
 
 The platform replay passed
 with the compiler Host.Directories binding. Use
-the `provided` entry of `bosun directories`.
+`test/run.sh disk`.
 The separate fixture replay retains injected failures and the mid-walk link swap.
 Other platforms remain unverified.
 

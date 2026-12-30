@@ -11,15 +11,14 @@ exactly one logical close. Do not probe a stale native identifier directly.
 
 ## Native read profile
 
-Run `bosun files` at the repository root (arguments as in the [README](../../README.md#running-the-tests)); its `native` entry covers this.
+`test/run.sh memory` covers this now, in Oberon alone: see [Testing](../Testing.md). The run recorded here is older. It was made on
 Linux x86-64, 17 December 2026, compiler SHA-256
 `13bb9e06f857d712125d6b63514d6e31fd6b8d16ea4334e00323a74bd5bd4ad1`.
-The harness copies the provisional Host.Files module into a disposable
-stdlib tree and links a test-only Rust shared library. The OS fixture opens
-existing regular files, provides bounded reads and closes the descriptor.
+Its harness linked a fixture in another language, which is gone. The present
+one is `test/memory/Host/Files.ob`. It opens
+files of a tree in memory, provides bounded reads and closes them.
 It can limit transfer size and inject separate read and close failures.
-The array bridge copies live octets individually for this ABI. No test
-binding, foreign declaration or fault injection is part of stdlib source.
+No test binding or fault injection is part of stdlib source.
 
 Native checks cover absent, empty, directory, FIFO and UTF-8 paths, rejected
 NUL, cursor sharing, independent opens, stale slot reuse, invalid ranges,
@@ -34,15 +33,15 @@ close through an old alias. Both programs reported zero live records.
 
 Linux x86-64, 17 December 2026. Compiler SHA-256
 `a35b3e0cbed23bc971955616e76147a96370f0b1e6f785b424205b1745c168c4`
-passed both profiles of `bosun files`.
+passed the suite as it was then. It runs now with `test/run.sh`:
 
 ```sh
-bosun files debug=$OBERON_DEBUG release=$OBERON_RELEASE \
-  gritpack=$GRITPACK rustc=$RUSTC scratch=$TMPDIR
+test/run.sh memory statuses
+test/run.sh disk
 ```
 
-The `native` entry binds the deterministic fixture. The `provided` entry binds the compiler Host.Files. Please keep the `provided` entry in compiler regression coverage. It binds
-oberon-host in a disposable three-package workspace without foreign test
+The host `memory` gives the scripted Host.Files. The host `disk` uses that of the compiler. Please keep `disk` in compiler regression coverage. It ran with
+oberon-host in a disposable workspace without foreign
 objects. The client exercises missing files, exclusive create, truncation,
 interleaved append, stale aliases, wrong modes, binary replacement with NUL,
 bounded ReadAll and the N02, N12, N15 and N18 line loop. Keep Handle and

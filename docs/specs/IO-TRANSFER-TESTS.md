@@ -89,8 +89,8 @@ that vector's line.
 
 ## File provider
 
-Run with the deterministic Host.Files fault binding of the files suite. With
---host, run the portable subset on the real checked binding.
+`test/run.sh memory` runs them on a Host.Files in memory that fails on request.
+`test/run.sh disk` runs the portable ones on the real file system.
 
 | ID | Case | Required observation |
 |---|---|---|

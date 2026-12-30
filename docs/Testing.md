@@ -3,6 +3,38 @@
 You don't need any of this to use the library. It is for checking a change
 to the library itself.
 
+## Unit tests of files and directories
+
+`IO.Files`, `IO.Directories` and `IO.FileTransfer` are tested by Oberon alone,
+so far run on macOS:
+
+```sh
+test/run.sh              # everything
+test/run.sh -O memory    # one host, with options for oberon
+```
+
+It needs the `oberon` compiler with its Gritpack and a POSIX shell. Exit status
+0 means that all tests passed.
+
+| Host | What the library runs on |
+|---|---|
+| `memory` | `test/memory/Host`: `Host.Files` and `Host.Directories` in Oberon, over a tree in memory. A test tells them to move few bytes, to run out of space, to fail or to break their contract, and counts the calls. |
+| `statuses` | the same tests, while the statuses in `IO` have other numbers. A number of the host that the library passes on as its own fails here. |
+| `script` | `test/script/Host`: a `Host.Directories` that gives fixed answers |
+| `disk` | the real file system: the tests that hold on any host, and two processes that replace a file while a third reads it |
+
+A module in Oberon can have several parts. `src/IO/Files.ob` is the library,
+and `test/IO/Files.ob` is a second part of the same module `IO.Files`: it sees
+the private names, so it can check them without exporting any. Tests are
+exported procedures `Test...` in a module whose name ends in `Test`, and
+`oberon test` runs each in a process of its own.
+
+Parts belong together only inside one package, and the published package holds
+`src` alone. So `run.sh` copies `src` and the parts of `test` into a temporary
+package, runs the tests there and removes it.
+
+The rest of this page is about the other suites, which Bosun runs.
+
 ## What you need
 
 All of these run on Linux x86-64 (glibc 2.31 or later):
@@ -13,8 +45,6 @@ All of these run on Linux x86-64 (glibc 2.31 or later):
 | Bosun | 1.0.1 or later | runs the tasks in [bosun.capt](../bosun.capt) |
 | Captain | 1.0.1 or later | runs each suite's `tests/<suite>/check.capt` |
 | Oberon compiler | 1.0.0 | builds and runs the native test clients |
-| rustc | any stable | the `files` and `transfer` suites build a small reference client |
-| cc | clang 18 | the `directories` suite links a small C helper |
 
 Captain 1.0.1 has its `Std` modules built in, so there is nothing else to
 fetch. Captain and Bosun 1.0.0 can't run these tests.
@@ -38,8 +68,7 @@ Gritpack puts `captain` and `bosun` in its `bin` directory. That directory,
 and `gritpack` itself, must be on your `PATH`: Bosun starts `captain` by
 name, and the compiler starts `gritpack` by name.
 
-Install the Oberon compiler from the Oberon 1.0.0 release, `rustc` from
-[rustup.rs](https://rustup.rs), and `clang-18` from your distribution.
+Install the Oberon compiler from the Oberon 1.0.0 release.
 
 ## Running them
 
@@ -63,9 +92,7 @@ bosun text debug=$OBERON release=$OBERON gritpack=$GRITPACK scratch=$PWD/.scratc
 That runs one suite. `bosun list` names them all.
 
 ```sh
-bosun test debug=$OBERON release=$OBERON gritpack=$GRITPACK \
-  rustc=$(readlink -f "$(command -v rustc)") cc=$(readlink -f "$(command -v clang-18)") \
-  scratch=$PWD/.scratch
+bosun test debug=$OBERON release=$OBERON gritpack=$GRITPACK scratch=$PWD/.scratch
 ```
 
 That runs every suite.

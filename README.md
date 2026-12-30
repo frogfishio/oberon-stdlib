@@ -929,7 +929,9 @@ oberon run --member tests/relay
 Exit status 0 means that every test of that program passed. A failure names the
 line that failed. `tcp` and `udp` use the loopback address only.
 
-The other tests need files that Captain makes or a small C or Rust helper.
+`test/run.sh` runs the tests of files and directories.
+
+The other tests need files that Captain makes.
 Captain and Bosun, version 1.0.1 or later, run them on Linux:
 [docs/Testing.md](https://github.com/frogfishio/oberon-stdlib/blob/main/docs/Testing.md)
 says how.

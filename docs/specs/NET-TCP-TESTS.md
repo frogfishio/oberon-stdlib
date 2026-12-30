@@ -61,7 +61,7 @@ targeted suites and all seven alternate-status network suites.
 bosun tcp debug=$OBERON_DEBUG release=$OBERON_RELEASE \
   gritpack=$GRITPACK scratch=$TMPDIR
 bosun networkStatuses debug=$OBERON_DEBUG release=$OBERON_RELEASE \
-  gritpack=$GRITPACK rustc=$RUSTC scratch=$TMPDIR
+  gritpack=$GRITPACK scratch=$TMPDIR
 ```
 
 The async-io-net, async-io-files and workers suites belong to other packages.

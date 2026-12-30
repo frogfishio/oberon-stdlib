@@ -93,7 +93,7 @@ Run both profiles from the repository root. The `host` entry also runs the alter
 bosun udp debug=$OBERON_DEBUG release=$OBERON_RELEASE \
   gritpack=$GRITPACK scratch=$TMPDIR
 bosun networkStatuses debug=$OBERON_DEBUG release=$OBERON_RELEASE \
-  gritpack=$GRITPACK rustc=$RUSTC scratch=$TMPDIR
+  gritpack=$GRITPACK scratch=$TMPDIR
 ```
 
 ## Host contract requested by stdlib

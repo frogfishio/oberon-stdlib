@@ -214,6 +214,6 @@ in the tree needs it yet. See the batch report for the recommendation.
 
 The scripted vectors, memory, ring, counting and frame cases run heap-free
 (--heap none), with and without -O. The file client runs with
---heap-stats and requires live_records = 0. It runs on the deterministic
-Host.Files fault binding of the files suite, and on the real checked
-binding with --host. Suite: tests/transfer.
+--heap-stats and requires live_records = 0. It runs on the Host.Files in
+memory of `test/run.sh memory`, and on the real one with
+`test/run.sh disk`. Suites: tests/transfer and test/IO/FileTransferTest.
