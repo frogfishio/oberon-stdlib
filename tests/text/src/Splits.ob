@@ -1,7 +1,7 @@
 MODULE Splits;
 (* One encoded-size boundary seen through Encode, DecodeField, Decode and
-   Builder. check.py verifies Payload, Bounds and the three expectation rules
-   below against Python's strict UTF-8 decoder at every split. *)
+   Builder. check.capt verifies Payload, Bounds and the three expectation rules
+   below against an independent strict UTF-8 decoder at every split. *)
 IMPORT Text, U := Text.UTF8, B := Text.Builder, M := Bytes.Managed, Bytes;
 
 CONST Payload = "a🙂é€\0e\u{301}🙂🙂🙂🙂";

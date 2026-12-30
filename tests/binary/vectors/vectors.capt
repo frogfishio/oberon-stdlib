@@ -1,4 +1,4 @@
-;; The generated Binary client, Vectors.ob, as tests/binary/vectors.py writes
+;; The generated Binary client, Vectors.ob, as the earlier script wrote
 ;; it: typed Oberon calls whose expected values come from unbounded integer
 ;; arithmetic here, never from the library. Small fixed words (8 and 16 bits)
 ;; run in native loops; larger fixed words take their bytes from a big-endian
@@ -10,7 +10,7 @@
 ;;
 ;; The one definition of the generator: tests/binary/check.capt and
 ;; tests/host-free/check.capt (its "binary" consumer) both use it, as both
-;; check.py files import vectors.py. This file is not an entry file, so it
+;; earlier checks import the earlier vectors. This file is not an entry file, so it
 ;; can be an include root (-I tests/binary/vectors).
 module Oberon::BinaryVectors.
 
@@ -280,7 +280,7 @@ suite name: Text bits: i32 signed: bool variable: bool little: bool -> Result[Ru
   ret Ok { v: Run { text: text, count: count } }.
 ].
 
-;; Vectors.ob, and the lines vectors.py prints: "FixedVectors 264374" and
+;; Vectors.ob, and the lines the earlier script printed: "FixedVectors 264374" and
 ;; "VariableVectors 588" for the current shapes.
 export struct Generated { source: Text, said: List[Text] }.
 

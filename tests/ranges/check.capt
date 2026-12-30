@@ -1,7 +1,7 @@
 ;; Check the append expectations against an independent bounds model, bind the
 ;; public client's imports, and, given a compiler, build and run the client.
 ;;
-;; As tests/ranges/check.py does: the client is built with --heap-stats and
+;; As the earlier check does: the client is built with --heap-stats and
 ;; run, then built with -O and run. A private copy of Bytes/Managed.ob lowers
 ;; MaxSnapshot to 2 and Limit.ob, built with -O, meets that size guard.
 ;;

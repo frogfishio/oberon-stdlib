@@ -28,7 +28,7 @@
 ;;                        <S>/<D> and <S>/<D>.inputs removed, read-only
 ;;                        directories included (absent is fine)
 ;;
-;; Each compiler gets a fresh snapshot, as native.py snapshots once per run.
+;; Each compiler gets a fresh snapshot, as the earlier runner snapshots once per run.
 ;;
 ;; A suite then runs with stdlib=<S>/<D>/oberon-stdlib.
 module Oberon::Statuses.
@@ -161,7 +161,7 @@ string m: JsonRawEntry -> Text [
 ].
 
 ;; Every string and key of the document at any depth is valid Unicode, and no
-;; object gives a key twice (the rules native.py applies while loading).
+;; object gives a key twice (the rules the earlier runner applies while loading).
 walk text: Text at: Text -> Result[i32] [
   v := try raw text: text.
   ((v kind) = #String) ifTrue: [
@@ -186,7 +186,7 @@ walk text: Text at: Text -> Result[i32] [
   ret Ok { v: 0 }.
 ].
 
-;; native.py's value: a JSON integer from 1 to 2^63-1, given as its digits. A
+;; The earlier runner's value: a JSON integer from 1 to 2^63-1, given as its digits. A
 ;; JSON integer has no leading zero, so digits compare as numbers by length,
 ;; then as text.
 positive digits: Text -> bool [
@@ -237,7 +237,7 @@ statuses root: Path file: Text -> Result[Statuses] [
   parsed ifOk: [ :v | ] ifFail: [ :e |
     ret Fail { err: (refuse rule: #RuleJson why: ((where append: ": not JSON: ") append: (e message))) } ].
   top := try parsed.
-  ;; After parsing: one fault per corpus case, so the order below is native.py's
+  ;; After parsing: one fault per corpus case, so the order below is the earlier runner's
   ;; but not part of conformance.
   try walk text: text at: where.
   keysTop := (where append: ": the keys must be exactly format, suites and relocations").
@@ -324,7 +324,7 @@ struct Verdict { name: Text, verdict: Text, rule: Text, reason: Text }.
 ;; the rule refused on and the reader's message. pending (rule "", the reason
 ;; naming what it waits for) only from a #Pending failure; this reader judges
 ;; every rule itself, so it writes none, and any pending is a finding. This entry judges nothing
-;; against the expected verdicts (compare.py beside the corpus does): it
+;; against the expected verdicts (the comparison beside the corpus does): it
 ;; passes when every verdict was written, and fails on a failure that is
 ;; neither a refusal under a rule nor pending, which is no verdict.
 export conformance corpus: Path out: Path reader: Text -> Result[Text] [
@@ -359,7 +359,7 @@ export conformance corpus: Path out: Path reader: Text -> Result[Text] [
   ret Ok { v: ((Text from: (verdicts count)) append: " verdicts written") }.
 ].
 
-;; native.py's pattern for one name: rf"\b{name}\*\s*=\s*\d+;". Python's `\s`
+;; The earlier runner's pattern for one name: rf"\b{name}\*\s*=\s*\d+;". Python's `\s`
 ;; on text is Unicode white space and the separators 0x1C-0x1F, which the
 ;; engine's `\s` (the White_Space property) leaves out, so they are added.
 pattern name: Text -> Result[Regex] [
@@ -412,7 +412,7 @@ export relocateAll all: List[Relocation] root: Path -> Result[i32] [
   ret Ok { v: (all count) }.
 ].
 
-;; --- copying, as native.py's snapshot copies --------------------------------------
+;; --- copying, as the earlier runner's snapshot copies --------------------------------------
 
 ;; shutil.ignore_patterns(".git", "__pycache__", "build", "target", "*.pyc"),
 ;; matched against every component.
@@ -492,7 +492,7 @@ fill stdlib: Path root: Path statuses: Statuses -> Result[i32] [
   ret relocateAll all: (statuses relocations) root: inside.
 ].
 
-;; native.py's inputs digest, over every file beneath `root` in path order:
+;; The earlier runner's inputs digest, over every file beneath `root` in path order:
 ;; SHA-256 of, per file, its relative path, a zero octet and its SHA-256.
 inputs root: Path -> Result[Text] [
   entries := try FileTree::entries root: root prefix: "" excludedRoot: (List empty: Text).

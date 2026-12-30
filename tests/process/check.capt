@@ -27,7 +27,7 @@
 ;; /proc is read with the file effects, which every host admits. SIGCHLD is
 ;; ignored for the `ignored` run by /usr/bin/env --ignore-signal=CHLD (GNU
 ;; coreutils 8.31 or later), which sets the disposition and execs the client,
-;; as check.py's preexec would; the harness confirms the disposition in /proc.
+;; as the earlier check's preexec would; the harness confirms the disposition in /proc.
 ;;
 ;;   models stdlib: P     the Process.Children model; reads only
 ;;   native stdlib: P scratch: S gritpack: G [compiler: C]

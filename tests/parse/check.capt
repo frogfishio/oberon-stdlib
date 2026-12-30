@@ -1,12 +1,12 @@
 ;; Check the decimal, Boolean and explicit-base parse fixtures against
 ;; independent models, then bind and, given a compiler, build and run the
-;; heap-free and managed clients, as tests/parse/check.py does.
+;; heap-free and managed clients, as the earlier check does.
 ;;
 ;; The heap-free client is built with --heap none, the managed client without
 ;; heap flags, each unoptimized and with -O. The vectors in Oracle.ob, Fit.ob
 ;; and Digests.ob are written by Oberon::ParseVectors (tests/parse/vectors,
-;; the port of vectors.py, shared with the host-free suite) from
-;; Oberon::ParseOracle, the port of oracle.py. Last, Text.FromIntBase(5, 1) must
+;; the port of the earlier vectors, shared with the host-free suite) from
+;; Oberon::ParseOracle, the port of the earlier oracle. Last, Text.FromIntBase(5, 1) must
 ;; trap: it may not exit 0 or with a status from 100 to 170.
 ;;
 ;;   models stdlib: P     the fixtures, the oracle and the managed rows; reads only
@@ -21,14 +21,14 @@ use Oberon::Suite.
 
 ;; --- the explicit decimal and Boolean fixtures -------------------------------------------
 
-;; check.py's decimal(): the signed limit is checked after each digit. A
+;; The earlier check's decimal(): the signed limit is checked after each digit. A
 ;; failure leaves the client's 77.
 decimalModel data: List[i32] -> Text [
   first := 0.
   ((data count) > 0) ifTrue: [ (((data at: 0) = 43) | ((data at: 0) = 45)) ifTrue: [ first := 1 ] ].
   (first = (data count)) ifTrue: [ ret "MissingDigits " append: ((Text from: first) append: " 77") ].
   negative := ((data count) > 0) and: ((data at: 0) = 45).
-  ;; 2^63 - 1, or 2^63 for a negative, written here as check.py writes it.
+  ;; 2^63 - 1, or 2^63 for a negative, written here as the earlier check writes it.
   limit := negative ifTrue: [ 9223372036854775808 as: Decimal ] ifFalse: [ 9223372036854775807 as: Decimal ].
   value := 0 as: Decimal.
   i := first.
@@ -52,7 +52,7 @@ startsWith word: List[i32] prefix: List[i32] -> bool [
   ret true.
 ].
 
-;; check.py's boolean(): the first unit that no spelling of true or false
+;; The earlier check's boolean(): the first unit that no spelling of true or false
 ;; continues, or the end.
 booleanModel data: List[i32] -> Text [
   yes := ("true" codePoints).

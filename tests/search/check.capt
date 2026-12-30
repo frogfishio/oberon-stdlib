@@ -1,5 +1,5 @@
 ;; Linear substring search acceptance (search/CONTRACT.md), the port of
-;; tests/search/check.py.
+;; the earlier check.
 ;;
 ;; 1. Differential tests. An independent oracle, written here over Captain's
 ;;    own text operations (find by `splitOn:`, count by `occurrencesOf:`,
@@ -21,7 +21,7 @@
 ;;    asserting count <= A*n + B*m + C with the constants of `bounds`, built
 ;;    with -O.
 ;;
-;; The words of the exhaustive sections are numbered as check.py numbers them:
+;; The words of the exhaustive sections are numbered as the earlier check numbers them:
 ;; shortest first, codes ascending, digit i of the code in base 2 picking
 ;; element i. Digits are taken by division, which is exact for these
 ;; non-negative codes.
@@ -435,7 +435,7 @@ textExhaustive name: Text x: Text y: Text -> Result[Section] [
   ret Ok { v: Section { name: name, digest: h, total: n } }.
 ].
 
-;; A needle drawn as check.py's random_needle draws it, as symbol indices.
+;; A needle drawn as the earlier check's random_needle draws it, as symbol indices.
 struct Drawn { g: Lcg, items: List[i32] }.
 
 slice items: List[i32] from: i32 to: i32 -> List[i32] [

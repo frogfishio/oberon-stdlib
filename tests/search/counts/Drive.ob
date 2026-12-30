@@ -1,9 +1,9 @@
 MODULE Drive;
 (* Work-count driver for the adversarial grid. Built only in a disposable copy
    of the library whose seam bodies route each comparison through Meter
-   (check.py instrument). Grid (generated) calls Drive.Run once per grid point
+   (check.capt instrument). Grid (generated) calls Drive.Run once per grid point
    and then checks Meter.Total against the bound from the constants
-   table in check.py. Inputs are built before Meter.Reset, so only the
+   table in check.capt. Inputs are built before Meter.Reset, so only the
    search itself is counted. *)
 IMPORT Bytes, Text, S := Text.Strings, Meter;
 
@@ -19,7 +19,7 @@ VAR
   fib: ARRAY Most OF BYTE;
   size, m, found: INTEGER;
 
-(* Families, over a = 97 and b = 98 (check.py family() is the model). *)
+(* Families, over a = 97 and b = 98 (check.capt family() is the model). *)
 (* Fibonacci word a b a a b a b a ...: S1 = a, S2 = ab, S(k+1) = S(k) S(k-1).
    Each step appends a copy of the shorter prefix. *)
 PROCEDURE Fibonacci;

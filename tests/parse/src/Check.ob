@@ -1,6 +1,6 @@
 MODULE Check;
 (* Heap-free assertions for explicit-base conversions. Expected texts,
-   statuses, positions and values come from oracle.py via generated calls.
+   statuses, positions and values come from ../parse/oracle via generated calls.
    Nothing here computes an expected answer from the library. *)
 IMPORT P := Text.Parse, F := Text.Format, Fmt := IO.Fmt, Bytes, Fit;
 

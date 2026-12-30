@@ -2,7 +2,7 @@
 ;; Text.Real fixed-places oracle), generate Cases.ob from that table, bind the
 ;; client's imports and, given a compiler, run the client and the F35 guard.
 ;;
-;; As tests/fmt/check.py does: the expectations are written literally (F17
+;; As the earlier check does: the expectations are written literally (F17
 ;; comes from the model alone), checked against the model, written into
 ;; Cases.ob in the workspace and replayed natively, unoptimized and with -O.
 ;; The table, the model and the Cases.ob generator are Oberon::FmtCases
@@ -77,7 +77,7 @@ export models stdlib: Path -> Result[Text] [
   ret Ok { v: "passed" }.
 ].
 
-;; The generated Cases.ob, for comparison with check.py's cases_module().
+;; The generated Cases.ob, for comparison with the earlier check's cases_module().
 export cases stdlib: Path -> Result[Text] [
   all := try FmtCases::table of: 0.
   ret FmtCases::casesModule cases: all.

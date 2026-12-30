@@ -1,7 +1,7 @@
-;; Run the native Arena clients, as tests/arena/check.py runs them.
+;; Run the native Arena clients, as the earlier check runs them.
 ;;
 ;; The workspace holds the stdlib as `stdlib` and this suite's package as
-;; `client`, as check.py names them. Every client is built unoptimized and
+;; `client`, as the earlier check names them. Every client is built unoptimized and
 ;; with -O, each with --heap-size and --heap-stats, and must exit 0 with
 ;; live_records=0:
 ;;
@@ -11,11 +11,11 @@
 ;;                                            private Arena.ob with MaxOpen = 1 and
 ;;                                            MaxIdentity = 2
 ;;
-;; Model.ob is a 400-operation replay, written as model.py wrote it: an
+;; Model.ob is a 400-operation replay, written as the earlier model wrote it: an
 ;; independent model of the Arena block contract (ARENA.md) decides every
 ;; expected status, query and copied-out digest, and the replay asserts each
 ;; one natively. Its operations are drawn from Std::Samples with seed 20261218
-;; (model.py used random.Random(20261218)): the same kinds of operation, in the
+;; (the earlier model used random.Random(20261218)): the same kinds of operation, in the
 ;; same proportions and the same number, not the same values (DR-0046
 ;; decision 2). The seed and the count of every operation kind are reported.
 ;;
@@ -23,13 +23,13 @@
 ;;                        the workspace made a Gritpack workspace with Model.ob
 ;;                        generated, and, given C, every client built and run
 ;;   models stdlib: P     generates the replay and reports its operations, as
-;;                        `python3 model.py` did; reads and writes nothing
+;;                        the earlier model did; reads and writes nothing
 module Oberon::ArenaCheck.
 
 use Oberon::Suite.
 use Std::Samples.
 
-;; --- the independent model, as model.py --------------------------------------------------
+;; --- the independent model, as the earlier model --------------------------------------------------
 ;;
 ;; The model owns its own byte array, used counter, epoch and block table and
 ;; decides every expected status from the written contract (ARENA.md), never
@@ -213,12 +213,12 @@ reset model: Model -> Model [
     src: (model src) }.
 ].
 
-;; --- the replay, drawn from Std::Samples, as model.py's generate -------------------------
+;; --- the replay, drawn from Std::Samples, as the earlier model's generate -------------------------
 ;;
 ;; Step n draws only samples n * 32 to n * 32 + 31 of the seed, each at a fixed
 ;; place, so any step can be drawn again from its number alone.
 
-;; True with probability `percent` / 100 (model.py's `rng.random() < p`).
+;; True with probability `percent` / 100 (the earlier model's `rng.random() < p`).
 chance percent: i64 at: i64 -> bool [ ret (Samples below: 100 at: at seed: seed) < percent. ].
 
 ;; From `low` to `high`, each as likely (randint).
@@ -244,7 +244,7 @@ pick model: Model at: i64 -> Result[i32] [
   ret small n: any.
 ].
 
-;; model.py's pick_count: a count for Keep or Alloc with `room` left. Draws
+;; The earlier model's pick_count: a count for Keep or Alloc with `room` left. Draws
 ;; `at` and `at + 1`.
 count room: i64 at: i64 -> Result[i64] [
   r := Samples below: 100 at: at seed: seed.
@@ -258,7 +258,7 @@ count room: i64 at: i64 -> Result[i64] [
 
 struct Span { offset: i64, count: i64 }.
 
-;; model.py's pick_in_block: an (offset, count) pair, usually valid, sometimes
+;; The earlier model's pick_in_block: an (offset, count) pair, usually valid, sometimes
 ;; just outside. Draws `at` to `at + 2`.
 span length: i64 at: i64 -> Result[Span] [
   r := Samples below: 100 at: at seed: seed.
@@ -285,7 +285,7 @@ num n: i64 -> Text [ ret Text from: n. ].
 int n: i32 -> Text [ ret Text from: n. ].
 
 ;; One step's effect: the model after it, the lines it asserts and the kind
-;; of operation it was, as model.py's note.
+;; of operation it was, as the earlier model's note.
 struct Step { model: Model, lines: List[Text], note: Text }.
 
 once model: Model line: Text note: Text -> Result[Step] [
@@ -296,7 +296,7 @@ resetStep model: Model -> Result[Step] [
   ret once model: (reset model: model) line: "  ASSERT(A.Reset(h) = A.Ok);" note: "Reset".
 ].
 
-;; One of model.py's steps, from samples `at` to `at + 31`.
+;; One of the earlier model's steps, from samples `at` to `at + 31`.
 step model: Model at: i64 -> Result[Step] [
   m := model.
   op := Samples below: 100 at: at seed: seed.
@@ -409,10 +409,10 @@ step model: Model at: i64 -> Result[Step] [
   ret resetStep model: m.
 ].
 
-;; The replay's Oberon source and what it reports, as model.py's generate.
+;; The replay's Oberon source and what it reports, as the earlier model's generate.
 struct Replay { source: Text, said: List[Text] }.
 
-;; Lines as model.py split them: 40 to a procedure, `prefix` and its number.
+;; Lines as the earlier model split them: 40 to a procedure, `prefix` and its number.
 struct Procedures { text: Text, calls: List[Text] }.
 
 procedures lines: List[Text] prefix: Text -> Procedures [
@@ -434,7 +434,7 @@ procedures lines: List[Text] prefix: Text -> Procedures [
   ret Procedures { text: (procs join: ""), calls: calls }.
 ].
 
-;; How many of each kind of operation, sorted by kind, as model.py printed them.
+;; How many of each kind of operation, sorted by kind, as the earlier model printed them.
 tally notes: List[Text] label: Text -> List[Text] [
   said := List empty: Text.
   ((notes distinct) sorted) forEach: [ :key |
@@ -519,7 +519,7 @@ generate -> Result[Replay] [
 
 ;; --- the native clients --------------------------------------------------------------------
 
-;; One client at one heap size, unoptimized and with -O, as check.py's run().
+;; One client at one heap size, unoptimized and with -O, as the earlier check's run().
 ;; Each must exit 0 and leave no live record.
 profile workspace: Suite::Workspace label: Text heap: Text -> Result[i32] [
   #( "unoptimized", "['-O']" ) forEach: [ :how |
@@ -570,7 +570,7 @@ export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -
   ret Suite::close workspace: w outcome: (inside workspace: w).
 ].
 
-;; The replay alone, generated and reported as `python3 model.py` did.
+;; The replay alone, generated and reported as the earlier model did.
 export models stdlib: Path -> Result[Text] [
   replay := try generate.
   (replay said) forEach: [ :line | report text: line ].

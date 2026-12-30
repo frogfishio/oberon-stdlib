@@ -4,7 +4,7 @@
 ;; optimized.
 ;;
 ;; The client of Text.Builder is built once, unoptimized and without heap statistics, as
-;; tests/builder/check.py builds it. The suite has no fixture models.
+;; the earlier check builds it. The suite has no fixture models.
 ;;
 ;;   native stdlib: P scratch: S gritpack: G [compiler: C]
 ;;                        every import bound, and, given C, the client built

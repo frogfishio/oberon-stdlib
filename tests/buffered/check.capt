@@ -1,5 +1,5 @@
 ;; Resolve IO.Buffered and run the native public client, as
-;; tests/buffered/check.py does.
+;; the earlier check does.
 ;;
 ;; The client is built heap-free (--heap none), unoptimized and with -O, and
 ;; each build runs once and must exit 0. The suite has no fixture models.

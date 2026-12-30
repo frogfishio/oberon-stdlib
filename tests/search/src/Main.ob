@@ -3,7 +3,7 @@ MODULE Main;
 
    Bytes.Find, Bytes.Contains and Bytes.FindRange, and Text.Strings.Find,
    are compared case by case with the naive scans in Naive, and section by
-   section with the Python oracle in check.py through a digest of every
+   section with the oracle in check.capt through a digest of every
    result in enumeration order (Expect, generated). Coords (generated)
    holds the FindRange coordinate table. *)
 IMPORT Bytes, S := Text.Strings, N := Naive, E := Expect, Coords;
@@ -191,7 +191,7 @@ BEGIN
   RETURN v
 END Symbol;
 
-(* Seeded random cases. check.py replays the same draws (random_bytes). *)
+(* Seeded random cases. check.capt replays the same draws (random_bytes). *)
 PROCEDURE BytesRandom(seed, total: INTEGER);
 VAR x, c, i, k, off, mode, at, period, ws, wc: INTEGER;
 BEGIN
@@ -323,7 +323,7 @@ BEGIN
   RETURN v
 END CharSymbol;
 
-(* Seeded random terminated arrays; check.py replays them (random_strings). *)
+(* Seeded random terminated arrays; check.capt replays them (random_strings). *)
 PROCEDURE StringsRandom(seed, total: INTEGER);
 VAR x, c, i, k, off, n, mode, at, period: INTEGER;
 BEGIN

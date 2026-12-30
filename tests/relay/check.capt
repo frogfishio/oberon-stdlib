@@ -2,7 +2,7 @@
 ;; a private copy of the stdlib with Maximum lowered to 7.
 ;;
 ;; Every build is heap-free (--heap none), unoptimized and with -O, as
-;; tests/relay/check.py builds it. check.py never packs: it initialises the
+;; the earlier check builds it. The earlier check never packs: it initialises the
 ;; Gritpack workspace and lets the compiler resolve the imports, and so does
 ;; this suite. The suite has no fixture models.
 ;;

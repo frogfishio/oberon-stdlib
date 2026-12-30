@@ -1,6 +1,6 @@
 MODULE Cases;
-(* Fixture rows. check.py parses every Pre, Suf, Ln, Rp and Jn row and
-   recomputes the expected column with an independent Python model, so keep
+(* Fixture rows. check.capt parses every Pre, Suf, Ln, Rp and Jn row and
+   recomputes the expected column with an independent model, so keep
    one call per line and never use "|" inside line or join payloads. *)
 IMPORT Text, ML := IO.Memory.Lines;
 

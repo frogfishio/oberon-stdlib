@@ -1,9 +1,9 @@
 ;; Managed UINT64 text: Text.ParseUInt, ParseUIntBase, FromUInt and
-;; FromUIntBase, as tests/parse-unsigned-text/check.py checks them.
+;; FromUIntBase, as the earlier check tested them.
 ;;
 ;; Expected values come from Oberon::ParseOracle, the port of
-;; tests/parse/oracle.py: the unsigned sequence digests per base in Digests.ob
-;; (from Oberon::UnsignedVectors, the port of unsigned_vectors.py's expect_proc),
+;; the earlier oracle: the unsigned sequence digests per base in Digests.ob
+;; (from Oberon::UnsignedVectors, the port of the earlier vectors' expect_proc),
 ;; and every named Read row in src/Main.ob, replayed through the oracle before
 ;; anything is built. Given a compiler, the managed client runs unoptimized and
 ;; with -O. Then Control.ob, FromUIntBase(5, 2), must exit 103, and Trap.ob,

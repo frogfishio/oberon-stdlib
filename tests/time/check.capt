@@ -1,6 +1,6 @@
 ;; Resolve Time and run the native public client against conversion vectors
 ;; worked out here in exact decimals, so that no expected value can overflow
-;; or repeat the library's own DIV and MOD. This is tests/time/oracle.py's
+;; or repeat the library's own DIV and MOD. This is the earlier oracle's
 ;; oracle, ported: the cases are chosen the same way and their answers are
 ;; computed, never copied.
 ;;
@@ -141,7 +141,7 @@ call name: Text args: List[Text] -> Text [
   ret ((name append: "(") append: (args join: ", ")) append: ")".
 ].
 
-;; The statements of Vectors.Check, in oracle.py's order.
+;; The statements of Vectors.Check, in the earlier oracle's order.
 calls x: i32 -> List[Text] [
   out := List empty: Text.
   (constructorCases x: 0) forEach: [ :c |
@@ -215,7 +215,7 @@ vectorsModule calls: List[Text] -> Text [
 
 ;; --- guarding the oracle -------------------------------------------------------------
 
-;; Values worked out by hand, as check.py's spot_check has them.
+;; Values worked out by hand, as the earlier check's spot_check has them.
 readIs ns: Decimal want: List[Decimal] -> Result[i32] [
   found := (readerCases x: 0) detect: [ :r | (r ns) = ns ].
   ret found

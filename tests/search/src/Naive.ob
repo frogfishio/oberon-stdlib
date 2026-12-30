@@ -3,8 +3,8 @@ MODULE Naive;
    candidate from its first element, the simplest correct form. Nothing
    here calls the library. Heap-free: no STRING or BYTES declarations.
 
-   Mix is the digest that check.py recomputes from its Python oracle.
-   Next and Draw are the MINSTD generator that check.py replays to build
+   Mix is the digest that check.capt recomputes from its oracle.
+   Next and Draw are the MINSTD generator that check.capt replays to build
    the same seeded random cases. *)
 
 CONST Modulus = 1000000007; Factor = 1000003;

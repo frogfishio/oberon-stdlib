@@ -1,7 +1,7 @@
-;; Text.Real acceptance (CONVERSIONS-REAL.md), as tests/real/check.py runs it.
+;; Text.Real acceptance (CONVERSIONS-REAL.md), as the earlier check runs it.
 ;;
-;; The oracle (oracle.py), its self-test and the named specification cases
-;; (vectors.py) are ported here: exact rationals and doubles held as their
+;; The oracle, its self-test and the named specification cases
+;; (the earlier vectors) are ported here: exact rationals and doubles held as their
 ;; bits come from Std::Maths (DR-0041), and nothing is taken from the Oberon
 ;; implementation. The self-test's sampled checks compare the oracle with
 ;; the host's correctly rounded conversions (strtod, the shortest spelling,
@@ -21,7 +21,7 @@
 ;;                        the models, the three client graphs, the corpus,
 ;;                        and, given C, the clients built and run
 ;;   mutate stdlib: P scratch: S gritpack: G compiler: C
-;;                        mutate.py: each mutant of src/Text/Real.ob built
+;;                        each mutant of src/Text/Real.ob built
 ;;                        into the driver must fail the corpus (manual)
 module Oberon::RealCheck.
 
@@ -32,7 +32,7 @@ use Std::Samples.
 use Std::Words.
 use Std::Programs.
 
-;; --- constants (oracle.py) -------------------------------------------------------
+;; --- constants (the earlier oracle) -------------------------------------------------------
 
 ;; The sign bit alone, 1 << 63, as the INTEGER with the same 64 bits.
 signBit unit: i32 -> i64 [ ret ((0 as: i64) - 9223372036854775807) - 1. ].
@@ -368,7 +368,7 @@ selfTest unit: i32 -> Result[i32] [
 
 ;; --- seeded samples (Std::Samples, DR-0046 §4) --------------------------------------
 ;;
-;; oracle.py and vectors.py draw from random.Random(20261218). Captain's
+;; The earlier oracle and the earlier vectors draw from random.Random(20261218). Captain's
 ;; sampler is not MT19937, so these draws repeat the Python's kind and number
 ;; of samples, not its values (DR-0046 decision 2). Every sample is a pure
 ;; function of (index, seed); each independent stream of draws has its own
@@ -523,7 +523,7 @@ shortestAgrees b: i64 -> Result[i32] [
 ;; One sampled encoding at `places`: three independent computations agree,
 ;; the oracle, the host's '%.*f' (`Binary64 fixed:`) and the exact decimal
 ;; rounding (Decimal's quantize, here `Exact fixed:rounding:`), whose
-;; negative zero gets its sign as in oracle.py.
+;; negative zero gets its sign as in the earlier oracle.
 fixedAgrees b: i64 places: i32 -> Result[i32] [
   want := try fixed b: b places: places.
   host := try (Binary64 fromBits: b) fixed: places.
@@ -608,7 +608,7 @@ sampledSelfTest seed: i64 -> Result[Text] [
     append: (Text from: fixedTested)) append: " fixed spellings against '%.*f' and Decimal")) }.
 ].
 
-;; --- named specification cases (vectors.py) ---------------------------------------------
+;; --- named specification cases (the earlier vectors) ---------------------------------------------
 
 struct ParseCase { key: Text, text: Octets, status: Text, at: i32, value: Option[i64] }.
 struct FormatCase { key: Text, bits: i64, want: Option[Text] }.
@@ -905,7 +905,7 @@ checkNamed unit: i32 -> Result[Text] [
   ret Ok { v: ((said append: (Text from: (fixes count))) append: " fixed") }.
 ].
 
-;; check.py's fixtures(): the self-test, its sampled checks, then the named cases.
+;; The earlier check's fixtures(): the self-test, its sampled checks, then the named cases.
 fixtures unit: i32 -> Result[i32] [
   try selfTest unit: 0.
   sampled := try sampledSelfTest seed: (theSeed unit: 0).
@@ -924,13 +924,13 @@ fixtures unit: i32 -> Result[i32] [
 ;; sampled encodings to fix; and the named texts, 20000 sampled spellings of
 ;; the format values, 30000 sampled tokens, 3000 sampled midpoints with their
 ;; neighbours, the big-integer extremes and 800 sampled corrupted tokens to
-;; parse. The draws repeat vectors.py's kind and number, not its values.
+;; parse. The draws repeat the earlier vectors' kind and number, not its values.
 
 struct FixedInput { bits: i64, places: i64 }.
 
 struct Corpus { texts: List[Octets], format: List[i64], fixed: List[FixedInput] }.
 
-;; A 64-bit constant written in hexadecimal, as vectors.py writes it.
+;; A 64-bit constant written in hexadecimal, as the earlier script wrote it.
 word hex: Text -> Result[i64] [ ret Words parse: hex radix: 16. ].
 
 ;; b | SIGN as a word operation.
@@ -1143,7 +1143,7 @@ randomToken seed: i64 -> Result[Text] [
   ret Ok { v: ((signs at: pick) append: text) }.
 ].
 
-;; parse_texts: the texts to parse, in vectors.py's order.
+;; parse_texts: the texts to parse, in the earlier vectors' order.
 parseTexts seed: i64 format: List[i64] sampled: i32 midpoints: i32 -> Result[List[Octets]] [
   named := try namedParse unit: 0.
   texts := named collect: [ :row | (row text) ].
@@ -1272,7 +1272,7 @@ encodeInputs corpus: Corpus -> Octets [
   ret out.
 ].
 
-;; The STATUS code of oracle.py.
+;; The STATUS code of the earlier oracle.
 statusCode name: Text -> i64 [
   (name = "Ok") ifTrue: [ ret 0 ].
   (name = "MissingDigits") ifTrue: [ ret 1 ].
@@ -1424,7 +1424,7 @@ compare corpus: Corpus expected: Expected raw: Octets -> Result[Comparison] [
 
 ;; --- the native clients ------------------------------------------------------------------
 
-;; Every import bound (Oberon::Suite validates the capture as provided.py does).
+;; Every import bound (Oberon::Suite validates the capture as the earlier runner does).
 capture workspace: Suite::Workspace -> Result[Suite::Graph] [
   try Suite::addBoth workspace: workspace.
   try Suite::initialise workspace: workspace.
@@ -1446,7 +1446,7 @@ freeGraph workspace: Suite::Workspace -> Result[i32] [
   ret Ok { v: 0 }.
 ].
 
-;; The driver imports compiler-provided SYSTEM explicitly (tests/imports.py).
+;; The driver imports compiler-provided SYSTEM explicitly (the earlier runner).
 driverGraph workspace: Suite::Workspace -> Result[i32] [
   g := try capture workspace: workspace.
   hosted := "@oberon/test-real-driver@0.1.0/src/Main.ob".
@@ -1457,7 +1457,7 @@ driverGraph workspace: Suite::Workspace -> Result[i32] [
   ret Ok { v: 0 }.
 ].
 
-;; check.py prints a mode as Python prints a list: ['-O'], or "unoptimized".
+;; The earlier check prints a mode as Python prints a list: ['-O'], or "unoptimized".
 modeName optimized: bool -> Text [ ret optimized ifTrue: [ "['-O']" ] ifFalse: [ "unoptimized" ]. ].
 
 modeFlags optimized: bool -> List[Text] [ ret optimized ifTrue: [ #( "-O" ) ] ifFalse: [ List empty: Text ]. ].
@@ -1561,7 +1561,7 @@ writeCorpus workspace: Suite::Workspace corpus: Corpus -> Result[i32] [
   ret Ok { v: 0 }.
 ].
 
-;; check.py's check(): graphs, corpus, then the clients with a compiler.
+;; The earlier check's check(): graphs, corpus, then the clients with a compiler.
 inside free: Suite::Workspace driver: Suite::Workspace managed: Suite::Workspace -> Result[Text] [
   try freeGraph workspace: free.
   try driverGraph workspace: driver.
@@ -1587,7 +1587,7 @@ inside free: Suite::Workspace driver: Suite::Workspace managed: Suite::Workspace
   ret Ok { v: "Native Text.Real assertions passed" }.
 ].
 
-;; --- mutate.py -----------------------------------------------------------------------
+;; --- the mutants -----------------------------------------------------------------------
 
 struct Mutant { name: Text, from: Text, to: Text }.
 
@@ -1630,10 +1630,10 @@ export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -
     outcome: (Suite::close workspace: driver outcome: (Suite::close workspace: managed outcome: outcome)).
 ].
 
-;; mutate.py (manual; not run by check.py or by Bosun's tasks): every mutant
+;; The mutants (manual; not run by the earlier check or by Bosun's tasks): every mutant
 ;; of src/Text/Real.ob must fail the driver corpus; a corpus that lets one
 ;; survive is too weak. Each mutant's passage must occur exactly once, as
-;; mutate.py asserts before it builds. Like mutate.py it builds and runs the
+;; the earlier script asserted before it built. Like that one it builds and runs the
 ;; driver with the given compiler, once per mutant, so run it where native
 ;; work may run (under the native lock).
 export mutate stdlib: Path scratch: Path gritpack: Path compiler: Path -> Result[Text] [

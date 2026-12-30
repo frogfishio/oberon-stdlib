@@ -33,9 +33,9 @@ export problem why: Text -> Err [
 
 ;; An item the suite cannot perform yet because something it needs is not
 ;; provided: a Captain capability (a DR-0046 section, or one with no design
-;; yet), or a toolchain capability native.py also reports as pending. `on` names
-;; it and `item` what check.py does at this point. It is reported at exactly the
-;; point check.py performs the item. Its kind is #Pending, so `captain run`
+;; yet), or a toolchain capability the earlier runner also reports as pending. `on` names
+;; it and `item` what the earlier check does at this point. It is reported at exactly the
+;; point the earlier check performs the item. Its kind is #Pending, so `captain run`
 ;; exits 3 and Bosun shows the step pending: never a pass, and distinct from a
 ;; failed check.
 export waiting on: Text item: Text -> Err [
@@ -96,7 +96,7 @@ export provides compiler: Option[Path] -> List[Text] [
 
 ;; A workspace in a new directory `relative` inside this one, with the same
 ;; packages and tools. A suite gives each of several independent clients, or
-;; each separate Gritpack workspace its check.py stages, its own. Closing the
+;; each separate Gritpack workspace its earlier check stages, its own. Closing the
 ;; outer workspace removes it; it is never closed itself.
 export nest workspace: Workspace relative: Text -> Result[Workspace] [
   ret nest workspace: workspace relative: relative package: (workspace suite).
@@ -344,7 +344,7 @@ export imported edge: Edge -> Text [
 ].
 
 ;; A capture that says it is complete and has no limitation and no limiting
-;; request: provided.py's `not graph["complete"] or graph["limitations"] or
+;; request: the earlier runner's `not graph["complete"] or graph["limitations"] or
 ;; graph.get("limiting_requests")`, negated.
 export whole graph: Graph -> bool [
   ret (graph complete) & (emptyArray lexeme: (graph limitations)) & (emptyArray lexeme: (graph limitingRequests)).
@@ -395,7 +395,7 @@ member raw: JsonRawObject named: Text -> List[Text] [
   ret ((raw entries) select: [ :e | ((e key) ifSome: [ :k | k = named ] ifNone: [ false ]) ]) collect: [ :e | (e value) ].
 ].
 
-;; Read a capture without judging it. `limitations` is required, as provided.py
+;; Read a capture without judging it. `limitations` is required, as the earlier runner
 ;; reads it; `limiting_requests` is optional.
 export readCapture text: Text -> Result[Graph] [
   raw := try Json members: text maxBytes: 64MiB maxDepth: 64 maxEntries: 100000 maxNodes: 1000000.
@@ -516,8 +516,8 @@ export buildAndRun workspace: Workspace flags: List[Text] out: Text building: Du
 
 ;; Build and run with --heap-stats; the client must also leave no live records.
 ;; A run left no live record: its standard error has at least one
-;; `live_records=` field and every one is `live_records=0` (native.py's runner
-;; rule, stricter than any one check.py's membership test). When the heap line
+;; `live_records=` field and every one is `live_records=0` (the earlier runner's
+;; rule, stricter than any one check's membership test). When the heap line
 ;; format changes this is where its parser goes, in one place.
 export clean stderr: Text -> bool [
   live := ("\s+"#regex split: stderr) select: [ :f | f startsWith: "live_records=" ].

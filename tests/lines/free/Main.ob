@@ -1,7 +1,7 @@
 MODULE Main;
 IMPORT L := IO.Lines, Bytes;
 
-(* Heap-free client. check.py builds it with src/Partitions.ob under --heap none.
+(* Heap-free client. check.capt builds it with src/Partitions.ob under --heap none.
    IO.Lines and Bytes must not declare STRING or BYTES, even unused. *)
 PROCEDURE Recovery;
 VAR scan: L.Scanner; line: L.Line; p: Bytes.Range; chunk: ARRAY 8 OF BYTE;

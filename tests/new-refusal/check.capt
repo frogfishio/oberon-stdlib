@@ -58,7 +58,7 @@ profile workspace: Suite::Workspace label: Text heap: Text -> Result[i32] [
 
 ;; Rewrite every NEW(x) in the stdlib copy to refuse when Refusal.Now() says
 ;; so, importing Refusal where needed: before the first import, or after the
-;; module header (the first `;`), as check.py did. Gives how many sites were rewritten.
+;; module header (the first `;`), as the earlier check did. Gives how many sites were rewritten.
 ;; Groups are written ${1}: in a replacement, $1IMPORT names a group `1IMPORT`,
 ;; which does not exist and reads as nothing, deleting the module header.
 inject workspace: Suite::Workspace -> Result[i32] [

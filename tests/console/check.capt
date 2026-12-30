@@ -1,5 +1,5 @@
 ;; Run console and process contracts in fresh native processes, as
-;; tests/console/check.py does.
+;; the earlier check does.
 ;;
 ;; Without --provided, Host.Console and Host.Process are the scripted
 ;; profile/Console.ob and profile/Process.ob, the reference greeting is kept
@@ -8,25 +8,25 @@
 ;; with the case's code and leave no live record. Portable.ob is then built
 ;; against the same interface. With --provided, the reference greeting is Main
 ;; on the compiler's own providers, checked as the reference driver
-;; console_process.py checks it, then the platform client.
+;; the reference driver checks it, then the platform client.
 ;;
 ;; The platform client runs as `tool-alias` with octet arguments (-bad\xff),
 ;; exactly the environment a case names (GREET_NAME=\xff among them), its
 ;; input given, and its standard output or error on /dev/full, on a pipe
 ;; nobody reads, or closed; then its prompt must arrive before it is
-;; answered. Where check.py let a child inherit its own environment, the
+;; answered. Where the earlier check let a child inherit its own environment, the
 ;; child gets none: Captain gives a child its whole environment (DR-0046 §5)
 ;; and cannot read its own, and those modes read none. /dev/full is a write,
 ;; so `provided` must be run with `--allow-write /dev/full`.
 ;;
 ;; The reference greeting is tests/console/reference/greeting.ob.
 ;;
-;;   models stdlib: P     console_process.py's model of the greeting and of
+;;   models stdlib: P     the reference driver's model of the greeting and of
 ;;                        output stops; reads only
 ;;   native stdlib: P scratch: S gritpack: G [compiler: C]
-;;                        check.py: the scripted providers
+;;                        the earlier check: the scripted providers
 ;;   provided stdlib: P scratch: S gritpack: G [compiler: C]
-;;                        check.py --provided
+;;                        the earlier check with --provided
 module Oberon::ConsoleCheck.
 
 use Oberon::Suite.
@@ -75,7 +75,7 @@ stage workspace: Suite::Workspace host: bool -> Result[i32] [
   ret Ok { v: 0 }.
 ].
 
-;; --- the reference driver's model (console_process.py check_model) -------------------
+;; --- the reference driver's model -------------------
 
 struct Step { status: Text, n: i32 }.
 struct Written { status: Text, sent: i32 }.
@@ -208,8 +208,8 @@ given -> Given [
 
 variable name: Text value: Octets -> ProgramVariable [ ret ProgramVariable { name: name, value: value }. ].
 
-;; The client run as `tool-alias` in the workspace, as console_process.py's
-;; `child` and check.py's `launch` run it, within 5 s.
+;; The client run as `tool-alias` in the workspace, as the reference driver's
+;; `child` and the earlier check's `launch` run it, within 5 s.
 child workspace: Suite::Workspace program: Path args: List[Text] given: Given -> ProcessObservation [
   ret observeProcess program: program args: args directory: (workspace root)
     timeout: 5s stdoutLimit: 16MiB stderrLimit: 16MiB
@@ -227,7 +227,7 @@ answered o: ProcessObservation code: i32 stdout: Option[Octets] stderr: Option[O
 
 bytes text: Text -> Option[Octets] [ ret Some { v: (Octets fromUtf8: text) }. ].
 
-;; console_process.py check_client: each reference case, then (where the
+;; The greeting as a client: each reference case, then (where the
 ;; system has /dev/full) output that cannot be written and a name that is not
 ;; UTF-8.
 greetingChild workspace: Suite::Workspace program: Path -> Result[Text] [
@@ -266,11 +266,11 @@ greetingChild workspace: Suite::Workspace program: Path -> Result[Text] [
 ;; cases.json's hexdump cases: input as hex, and the dump it must print.
 struct Reference { hexdump: List[List[Text]] }.
 
-;; check.py's platform_checks: the greeting as a child, then Portable.ob.
+;; The earlier check's platform_checks: the greeting as a child, then Portable.ob.
 platform workspace: Suite::Workspace -> Result[Text] [
   ;; The exact greeting, without heap statistics, which would be on stderr.
   program := try Suite::build workspace: workspace flags: (List empty: Text) out: "client" timeout: 10min.
-  ;; console_process.py --client: its model, then the greeting as a child.
+  ;; The reference driver: its model, then the greeting as a child.
   line := try model set: "greetings".
   report text: line.
   line := try greetingChild workspace: workspace program: program.
@@ -402,8 +402,8 @@ check stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] host: boo
 
 ;; --- entries ------------------------------------------------------------------------------
 
-;; The reference driver's own model, as `python3 console_process.py` runs it
-;; with neither --probe nor --client. check.py runs it under --provided.
+;; The reference driver's own model, as the earlier model runs it
+;; with neither --probe nor --client. The earlier check runs it under --provided.
 export models stdlib: Path -> Result[Text] [
   line := try model set: "greetings".
   report text: line.

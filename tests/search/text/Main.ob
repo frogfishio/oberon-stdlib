@@ -2,7 +2,7 @@ MODULE Main;
 (* Search acceptance, managed Text client: FindFrom, Find, Contains,
    LastIndex and Count, plus the Count, Cut, Replace and Fields/NextField
    regressions, case by case against NaiveText and section by section
-   against the Python oracle digests in TextExpect (generated). TextHand
+   against the oracle digests in TextExpect (generated). TextHand
    (generated) holds the composed, decomposed, astral and NUL rows. *)
 IMPORT Text, NT := NaiveText, N := Naive, E := TextExpect, TextHand;
 
@@ -122,7 +122,7 @@ BEGIN
   RETURN STR(v)
 END Symbol;
 
-(* Seeded random cases; check.py replays the same draws (random_text). *)
+(* Seeded random cases; check.capt replays the same draws (random_text). *)
 PROCEDURE Random(seed, total: INTEGER);
 VAR x, c, i, k, off, n, m, mode, at, period, start, r: INTEGER; s, t: STRING;
 BEGIN

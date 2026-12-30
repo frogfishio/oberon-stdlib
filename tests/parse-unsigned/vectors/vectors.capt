@@ -1,14 +1,14 @@
-;; The unsigned vectors of tests/parse-unsigned/unsigned_vectors.py: the U
+;; The unsigned vectors of the earlier vectors: the U
 ;; table of CONVERSIONS-TESTS.md checked against the oracle, every base's
 ;; boundary cases, one block of Check calls per case (Oracle.ob), the
 ;; exact-length arrays (Fit.ob), and the unsigned digests procedure
 ;; (expect_proc). Expectations come from Oberon::ParseOracle, the port of
-;; tests/parse/oracle.py.
+;; the earlier oracle.
 ;;
 ;; The one definition of the generator: tests/parse-unsigned/check.capt,
 ;; tests/parse-unsigned-text/check.capt and tests/host-free/check.capt (its
-;; "text-unsigned" and "text-uint" consumers) use it, as their check.py
-;; files import unsigned_vectors.py. This file is not an entry file, so it
+;; "text-unsigned" and "text-uint" consumers) use it, as their earlier
+;; checks imported the earlier vectors. This file is not an entry file, so it
 ;; can be an include root (-I tests/parse-unsigned/vectors).
 module Oberon::UnsignedVectors.
 
@@ -154,7 +154,7 @@ fitModule of: i32 -> Text [
     append: "\n  END;\n  RETURN r\nEND FormatExact;\nEND Fit.\n".
 ].
 
-;; unsigned_vectors.py's expect_proc(): each base's sequence count and digest,
+;; The earlier vectors' expect_proc(): each base's sequence count and digest,
 ;; ending at "END Expect;\n\n".
 export expectProc of: i32 -> Result[Text] [
   expect := try ParseOracle::expectProc name: "Expect" unsigned: true.

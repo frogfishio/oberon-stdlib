@@ -2,7 +2,7 @@
 ;; the public client's imports and, given a compiler, build and run the client
 ;; and hold Text.Trim and Text.Scanner to their types.
 ;;
-;; As tests/utf8/check.py does: strict UTF-8 is the reference. A sequence the
+;; As the earlier check did: strict UTF-8 is the reference. A sequence the
 ;; input ends inside is NeedMore, any other fault Malformed, and the position
 ;; of a fault is where the valid prefix ends.
 ;;
@@ -182,7 +182,7 @@ joined lists: List[List[i32]] -> List[i32] [
 
 checkFields stdlib: Path -> Result[Text] [
   source := try Suite::readText root: stdlib relative: "tests/utf8/src/Fields.ob".
-  ;; What the FOR loops leave, as check.py has it; the literal stores follow.
+  ;; What the FOR loops leave, as the earlier check has it; the literal stores follow.
   a := fill count: 6 with: 0.
   b := fill count: 2 with: 0.
   data := fill count: 513 with: 97.

@@ -1,14 +1,14 @@
-;; The signed vectors and generated modules of tests/parse/vectors.py: the
+;; The signed vectors and generated modules of the earlier vectors: the
 ;; N table of CONVERSIONS-TESTS.md checked against the oracle, one block of
 ;; Check calls per signed case (Oracle.ob), the exact-length arrays (Fit.ob),
 ;; and the managed clients' digests (Digests.ob). Expected texts, statuses,
 ;; positions, values and digests all come from Oberon::ParseOracle, the port
-;; of oracle.py; the generated modules only replay them through the public
+;; of the earlier oracle; the generated modules only replay them through the public
 ;; library.
 ;;
 ;; The one definition of the generator: tests/parse/check.capt and
 ;; tests/host-free/check.capt (its "text-parse" and "text" consumers) both
-;; use it, as both check.py files import vectors.py. This file is not an
+;; use it, as both earlier checks import the earlier vectors. This file is not an
 ;; entry file, so it can be an include root (-I tests/parse/vectors).
 module Oberon::ParseVectors.
 

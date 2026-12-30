@@ -1,17 +1,17 @@
 ;; Build a heap-free Text.Unsigned client against the independent oracle, as
-;; tests/parse-unsigned/check.py does. Text.Unsigned imports compiler-provided
+;; the earlier check does. Text.Unsigned imports compiler-provided
 ;; SYSTEM.
 ;;
 ;; The U table from CONVERSIONS-TESTS.md must agree with Oberon::ParseOracle,
-;; the port of tests/parse/oracle.py. Oracle.ob and Fit.ob are then written
+;; the port of the earlier oracle. Oracle.ob and Fit.ob are then written
 ;; into the client by Oberon::UnsignedVectors (tests/parse-unsigned/vectors,
-;; the port of unsigned_vectors.py, shared with parse-unsigned-text and
+;; the port of the earlier vectors, shared with parse-unsigned-text and
 ;; host-free), every import is bound,
 ;; and, given a compiler, the client is built with --heap none, unoptimized
 ;; and with -O, and run.
 ;;
 ;;   models stdlib: P     the U table and every generated case against the
-;;                        oracle; reads only. check.py runs the same checks
+;;                        oracle; reads only. The earlier check runs the same checks
 ;;                        only on its way to a compiler.
 ;;   native stdlib: P scratch: S gritpack: G [compiler: C]
 ;;                        the vectors generated, every import bound, and, given

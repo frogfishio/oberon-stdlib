@@ -5,7 +5,7 @@
 ;; of those modules inside an assertion. Given a compiler, the client is built
 ;; with `--heap none`, at default optimization and with -O, and run.
 ;;
-;; As tests/heap-free/check.py does, the workspace is made a Gritpack
+;; As the earlier check does, the workspace is made a Gritpack
 ;; workspace but its imports are not captured.
 ;;
 ;;   models stdlib: P     the inventory; reads only

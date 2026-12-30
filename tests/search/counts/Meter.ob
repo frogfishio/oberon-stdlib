@@ -1,6 +1,6 @@
 MODULE Meter;
 (* Comparison counter for the disposable instrumented library copy only.
-   check.py wraps the expression of each seam body (Same, Less), the
+   check.capt wraps the expression of each seam body (Same, Less), the
    element test of the Strings extent scan and of the Bytes ScanByte loop in these identity functions.
    Never part of the shipped library. *)
 

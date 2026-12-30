@@ -1,5 +1,5 @@
 MODULE Main;
-(* Managed STRING forms. Digests come from oracle.py through Digests. *)
+(* Managed STRING forms. Digests come from ../parse/oracle through Digests. *)
 IMPORT Text, P := Text.Parse, D := Digests;
 
 CONST Min = -9223372036854775807 - 1; Max = 9223372036854775807;
@@ -65,7 +65,7 @@ BEGIN
   FOR i := 1 TO 6 DO zeros := zeros + zeros END;
   FOR base := 2 TO 36 DO Sweep(base) END;
 
-  (* M · named cases. Each row is replayed by check.py through the oracle. *)
+  (* M · named cases. Each row is replayed by check.capt through the oracle. *)
   Read("", 10, P.MissingDigits, 0, 0);
   Read("+", 16, P.MissingDigits, 1, 0);
   Read("-", 2, P.MissingDigits, 1, 0);

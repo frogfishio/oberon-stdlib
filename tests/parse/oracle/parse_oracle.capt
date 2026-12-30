@@ -1,7 +1,7 @@
 ;; The independent exact-integer oracle for Text.Parse, Text.Format and
 ;; Text.Unsigned, and the vector-writing pieces the parse suites share: the
-;; Captain form of tests/parse/oracle.py and the shared half of
-;; tests/parse/vectors.py.
+;; Captain form of the earlier oracle and the shared half of
+;; the earlier vectors.
 ;;
 ;; Every value is a Decimal at scale 0, which holds every number the oracle
 ;; meets (at most 36 * 2^64) exactly, so expected spellings, values and error
@@ -26,14 +26,14 @@ export require that: bool else: Text -> Result[i32] [
 
 ;; --- bounds ---------------------------------------------------------------------
 
-;; MIN, MAX and UMAX of oracle.py: "min", "max" and "umax".
+;; MIN, MAX and UMAX of the earlier oracle: "min", "max" and "umax".
 export bound name: Text -> Decimal [
   (name = "max") ifTrue: [ ret 9223372036854775807 as: Decimal ].
   (name = "umax") ifTrue: [ ret 18446744073709551615 as: Decimal ].
   ret (0 as: Decimal) - (9223372036854775808 as: Decimal).
 ].
 
-;; The STATUS numbers of oracle.py.
+;; The STATUS numbers of the earlier oracle.
 export statusNumber name: Text -> i32 [
   names := #( "Ok", "MissingDigits", "InvalidDigit", "Overflow", "InvalidRange", "InvalidBase",
     "InvalidBoolean" ).
@@ -324,7 +324,7 @@ export selfTest of: i32 -> Result[Text] [
   ret Ok { v: "oracle self-test passed" }.
 ].
 
-;; --- shared vector writing (vectors.py) ---------------------------------------------------
+;; --- shared vector writing (the earlier vectors) ---------------------------------------------------
 
 ;; Seven-byte little-endian words.
 export words data: List[i32] -> List[i64] [

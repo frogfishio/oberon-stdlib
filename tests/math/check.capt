@@ -1,14 +1,14 @@
 ;; Resolve Math and run the native public clients with the given compiler,
-;; as tests/math/check.py does.
+;; as the earlier check does.
 ;;
-;; check.py has no compiler-free model: without a compiler it binds every
+;; The earlier check has no compiler-free model: without a compiler it binds every
 ;; import and stops. With one it runs src/Main.ob with heap statistics, then
-;; a second public client generated from exact arithmetic (vectors.py: every
+;; a second public client generated from exact arithmetic (the earlier vectors: every
 ;; pair of edge integers, 12 sampled multipliers probed on both sides of their
 ;; last safe multiplicand, and the rounding inputs), the heap-free elementary
 ;; client unoptimized and -O, a client that holds the compiler to every
 ;; fdlibm literal in src/Math/Elementary.ob, and the measurement client over
-;; the elementary.py oracle: the IEEE 754-2019 / C17 Annex F special operands
+;; the earlier oracle: the IEEE 754-2019 / C17 Annex F special operands
 ;; bit for bit, and the sampled operands (elementary.samples) against
 ;; references to 90 significant digits within MATH.md's accuracy contract,
 ;; with the unoptimized and -O builds agreeing bit for bit.
@@ -17,9 +17,9 @@
 ;; kind and number of samples, not its values (DR-0046 decision 2); the seeds
 ;; are reported. The measurement records travel as packed little-endian words
 ;; (DR-0046 §3). The references are Std::Maths' correctly rounded functions
-;; (DR-0041), independent of the library under test, where elementary.py used
+;; (DR-0041), independent of the library under test, where the earlier oracle used
 ;; Decimal and series of its own. Captain computes every function itself and
-;; has no host libm, so where elementary.py counted agreement with the host
+;; has no host libm, so where the earlier oracle counted agreement with the host
 ;; libm the report counts agreement with the correctly rounded result.
 ;;
 ;;   native stdlib: P scratch: S gritpack: G [compiler: C]
@@ -132,7 +132,7 @@ floorLog2 a: Exact -> i32 [
   ret e.
 ].
 
-;; --- vectors.py: the second public client -----------------------------------------------
+;; --- the earlier vectors: the second public client -----------------------------------------------
 
 struct Pair { a: Exact, b: Exact }.
 
@@ -186,7 +186,7 @@ integer n: Exact -> Text [
 inRange n: Exact -> bool [ ret (n >= (low unit: 0)) & (n <= (high unit: 0)). ].
 
 ;; An Oberon REAL literal for a finite double: its shortest round-trip digits
-;; as d.dddE[-]x, always with a point (repr(x).upper() in vectors.py).
+;; as d.dddE[-]x, always with a point (repr(x).upper() in the earlier vectors).
 literal x: Binary64 -> Result[Text] [
   out := (x isNegative) ifTrue: [ "-" ] ifFalse: [ "" ].
   (x isZero) ifTrue: [ ret Ok { v: (out append: "0.0") } ].
@@ -269,7 +269,7 @@ client pairs: List[Pair] reals: List[Binary64] -> Result[Text] [
   ret Ok { v: (lines join: "\n") }.
 ].
 
-;; --- elementary.py: special operands (IEEE 754-2019 §9.2, C17 Annex F) -----------------
+;; --- the earlier oracle: special operands (IEEE 754-2019 §9.2, C17 Annex F) -----------------
 
 struct Special { f: Text, x: Binary64, y: Binary64, want: Binary64 }.
 struct Case { f: Text, x: Binary64, y: Binary64 }.
@@ -393,11 +393,11 @@ specialOk want: Binary64 got: Binary64 -> bool [
   ret (want bits) = (got bits).
 ].
 
-;; --- elementary.py: sample domains -------------------------------------------------------
+;; --- the earlier oracle: sample domains -------------------------------------------------------
 
 cs f: Text x: Binary64 y: Binary64 -> Case [ ret Case { f: f, x: x, y: y }. ].
 
-;; samples(): the sampled operands per function, in elementary.py's kinds
+;; samples(): the sampled operands per function, in the earlier oracle's kinds
 ;; and numbers.
 samples seed: i64 -> Result[List[Case]] [
   out := List empty: Case.
@@ -608,7 +608,7 @@ inputs cases: List[Case] -> Octets [
   ret out.
 ].
 
-;; --- elementary.py: references and verdicts ----------------------------------------------
+;; --- the earlier oracle: references and verdicts ----------------------------------------------
 
 ;; Significant digits for reference evaluation.
 work unit: i32 -> i32 [ ret 90. ].
@@ -790,7 +790,7 @@ checkResults cases: List[Case] specials: List[Special] raw: Octets -> Result[Ver
         ].
       ].
     ].
-    ;; elementary.py counted agreement with the host libm; Captain has none,
+    ;; The earlier oracle counted agreement with the host libm; Captain has none,
     ;; so this counts agreement with the correctly rounded result.
     nearest := (f = "Sqrt") ifTrue: [ ((c x) sqrt) ] ifFalse: [ Binary64 nearest: ref ].
     ((nearest bits) = (got bits)) ifTrue: [ rounded := rounded at: slot put: ((rounded at: slot) + 1) ].

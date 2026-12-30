@@ -1,5 +1,5 @@
 MODULE Main;
-(* Built only after check.py rewrites Text's MaxScalars to 4, the reduced
+(* Built only after check.capt rewrites Text's MaxScalars to 4, the reduced
    analogue of maximum INTEGER DIV 4. Four-byte scalars then meet the same
    16-byte encoded boundary as a Builder with limit 16. *)
 IMPORT Text, B := Text.Builder;

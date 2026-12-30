@@ -2,7 +2,7 @@
 ;; client's imports and a heap-free client's, and, given a compiler, build and
 ;; run them.
 ;;
-;; As tests/lines/check.py does: the heap-free client of IO.Lines alone
+;; As the earlier check does: the heap-free client of IO.Lines alone
 ;; (free/Main.ob and src/Partitions.ob) is built in a workspace of its own
 ;; inside the first, with --heap none, unoptimized and with -O. The public
 ;; client then runs over IO.Memory.Lines, again through the Scripted provider,
@@ -182,7 +182,7 @@ replay chunks: List[Octets] capacity: i32 direct: bool -> Result[List[Text]] [
 
 ;; --- fixtures ---------------------------------------------------------------------------------
 
-;; Every input of `n` bytes drawn from x, CR and LF, as check.py's product().
+;; Every input of `n` bytes drawn from x, CR and LF, as the earlier check's product().
 inputs n: i32 -> List[Octets] [
   out := (List empty: Octets) push: (none of: 0).
   k := 0.
@@ -198,7 +198,7 @@ inputs n: i32 -> List[Octets] [
 ].
 
 ;; Every way to cut `n` bytes into non-empty chunks: each set of cut points
-;; among 1 to n - 1, as check.py's masks enumerate them. Each list holds the
+;; among 1 to n - 1, as the earlier check's masks enumerate them. Each list holds the
 ;; chunk boundaries from 0 to n.
 partitions n: i32 -> List[List[i32]] [
   sets := (List empty: List[i32]) push: (List empty: i32).

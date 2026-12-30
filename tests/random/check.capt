@@ -1,15 +1,15 @@
 ;; Resolve Random and run the native public client, then a second client
 ;; generated from an independent unsigned-word oracle (the former
-;; tests/random/reference.py, ported below; it writes the same client text):
+;; the earlier oracle, ported below; it writes the same client text):
 ;; streams for six seeds, bounded draws and five shuffles, each replayed by
 ;; Random and compared with the oracle.
 ;;
-;; Both clients are built unoptimized with --heap-stats, as check.py builds
-;; them. The suite has no compiler-free model: check.py runs the oracle only to
+;; Both clients are built unoptimized with --heap-stats, as the earlier check builds
+;; them. The suite has no compiler-free model: the earlier check runs the oracle only to
 ;; write the second client.
 ;;
 ;; The oracle's 32-bit and, or, xor, shifts and rotations are Std::Words
-;; (DR-0046 §2) on i64 words masked to 32 bits, as reference.py masks its
+;; (DR-0046 §2) on i64 words masked to 32 bits, as the earlier oracle masks its
 ;; unbounded integers. The oracle is deterministic: no samples, no seed of
 ;; Captain's own.
 ;;
@@ -22,22 +22,22 @@ use Std::Words.
 
 ;; --- the oracle -------------------------------------------------------------------
 
-;; Four unsigned 32-bit words, as reference.py's `words` holds them.
+;; Four unsigned 32-bit words, as the earlier oracle's `words` holds them.
 export struct Stream { a: i64, b: i64, c: i64, d: i64 }.
 export struct Drawn { value: i64, rest: Stream }.
 export struct Shuffled { items: List[i64], rest: Stream }.
 
-;; reference.py's MASK, 2^32 - 1.
+;; The earlier oracle's MASK, 2^32 - 1.
 mask x: i32 -> i64 [ ret 4294967295 as: i64. ].
 
-;; reference.py's `rotate(x, k)`: x masked to 32 bits, rotated left by k.
+;; The earlier oracle's `rotate(x, k)`: x masked to 32 bits, rotated left by k.
 rotate x: i64 by: i32 -> i64 [
   w := Words and: x with: (mask x: 0).
   k := by.
   ret Words and: (Words or: (Words shiftLeft: w by: k) with: (Words shiftRight: w by: 32 - k)) with: (mask x: 0).
 ].
 
-;; reference.py's `words`: the next 32-bit word and the state after it.
+;; The earlier oracle's `words`: the next 32-bit word and the state after it.
 struct Word { value: i64, rest: Stream }.
 
 step stream: Stream -> Word [
@@ -54,7 +54,7 @@ step stream: Stream -> Word [
   ret Word { value: value, rest: rest }.
 ].
 
-;; reference.py's `stream(seed)` before its first value: words from
+;; The earlier oracle's `stream(seed)` before its first value: words from
 ;; (seed & MASK, (seed >> 32) & MASK, 2654435769, 3144134277), 16 discarded.
 seeded seed: i64 -> Result[Stream] [
   s := Stream { a: (Words and: seed with: (mask x: 0)),
@@ -92,7 +92,7 @@ twoTo63 x: i32 -> Decimal [
 ;; The remainder of a value no less than zero.
 remainder of: i64 by: i64 -> i64 [ ret of - ((of / by) * by). ].
 
-;; reference.py's `below`: a draw at or above 2^63 mod bound, reduced mod bound.
+;; The earlier oracle's `below`: a draw at or above 2^63 mod bound, reduced mod bound.
 below stream: Stream bound: i64 -> Result[Drawn] [
   whole := twoTo63 x: 0.
   span := bound as: Decimal.
@@ -102,7 +102,7 @@ below stream: Stream bound: i64 -> Result[Drawn] [
   ret Ok { v: Drawn { value: (remainder of: (got value) by: bound), rest: (got rest) } }.
 ].
 
-;; reference.py's `shuffle`: descending Fisher-Yates, j from below(i), then
+;; The earlier oracle's `shuffle`: descending Fisher-Yates, j from below(i), then
 ;; positions j and i - 1 exchanged.
 shuffle stream: Stream count: i64 -> Result[Shuffled] [
   items := List empty: i64.
@@ -202,7 +202,7 @@ streamLines seed: i64 -> Result[List[Text]] [
 
 export struct Client { source: Text, cases: i32 }.
 
-;; check.py's second client, line for line.
+;; The earlier check's second client, line for line.
 client x: i32 -> Result[Client] [
   lines := #( "MODULE Main; IMPORT Random;" ).
   cases := caseList of: #( Case { seed: 7, count: 2 }, Case { seed: 7, count: 3 }, Case { seed: ((0 as: i64) - 5), count: 52 },

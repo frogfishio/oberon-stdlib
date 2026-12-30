@@ -1,7 +1,7 @@
 MODULE Main;
 (* Managed UINT64 forms: Text.ParseUInt, ParseUIntBase, FromUInt and
-   FromUIntBase. The R sequence digests come from ../parse/oracle.py through
-   Digests; every named Read row is replayed by check.py through the oracle.
+   FromUIntBase. The R sequence digests come from ../parse/oracle through
+   Digests; every named Read row is replayed by check.capt through the oracle.
    SYSTEM is imported only for VAL between INTEGER and UINT64 (§9.2.5). *)
 IMPORT Text, P := Text.Parse, U := Text.Unsigned, D := Digests, SYSTEM;
 
@@ -83,7 +83,7 @@ BEGIN
   FOR i := 1 TO 6 DO zeros := zeros + zeros END;
   FOR base := 2 TO 36 DO Sweep(base) END;
 
-  (* M · named cases (the U table as STRING). check.py replays each row. *)
+  (* M · named cases (the U table as STRING). check.capt replays each row. *)
   Read("", 10, P.MissingDigits, 0, W(0));
   Read("0", 10, P.Ok, -1, W(0));
   Read("00", 10, P.Ok, -1, W(0));

@@ -1,12 +1,12 @@
 ;; Resolve Net.IP and run the native public client, then a client generated
-;; from independent address and network expectations, as tests/ip/check.py
-;; and vectors.py do.
+;; from independent address and network expectations, as the earlier check
+;; and the earlier vectors do.
 ;;
 ;; The generated client's expected texts are worked out here from the address
 ;; rules (dotted quads; RFC 5952 for IPv6, as Python's ipaddress prints them;
 ;; a prefix's network and broadcast addresses), not taken from Net.IP or from
 ;; Python. Both clients are built unoptimized with heap statistics. The suite
-;; has no models entry: check.py checks its vectors only through the client.
+;; has no models entry: the earlier check tested its vectors only through the client.
 ;;
 ;;   native stdlib: P scratch: S gritpack: G [compiler: C]
 ;;                        every import bound, and, given C, both clients
@@ -129,7 +129,7 @@ flip address: Numbered bit: i32 -> Numbered [
   ret Numbered { bits: b, groups: out }.
 ].
 
-;; The address as Python writes it in vectors.py.
+;; The address as Python writes it in the earlier vectors.
 parsed text: Text -> Result[Numbered] [
   out := List empty: i32.
   (text contains: ".")
@@ -232,7 +232,7 @@ generate step: i32 -> Result[Generated] [
   ret Ok { v: Generated { source: (lines join: "\n"), ipv4: ipv4, ipv6: ipv6, prefixes: prefixes } }.
 ].
 
-;; The generated client's source, as vectors.py's client() gives it.
+;; The generated client's source, as the earlier vectors' client() gives it.
 export client step: i32 -> Result[Text] [
   g := try generate step: step.
   ret Ok { v: (g source) }.

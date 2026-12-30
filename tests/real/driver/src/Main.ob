@@ -1,6 +1,6 @@
 MODULE Main;
 (* Replay the record file named by the first argument through Text.Real and
-   write every observable result to stdout (vectors.py documents the layout).
+   write every observable result to stdout (check.capt documents the layout).
    Test only: SYSTEM gives a bit view of REAL that is independent of the
    UNPK/PACK path used by the library, and Host reads and writes the files. *)
 IMPORT SYSTEM, Host, Bytes, R := Text.Real;

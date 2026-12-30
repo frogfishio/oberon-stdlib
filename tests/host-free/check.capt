@@ -1,4 +1,4 @@
-;; Host-free consumer replay (owner ruling S1 / D1), as tests/host-free/check.py
+;; Host-free consumer replay (owner ruling S1 / D1), as the earlier check
 ;; does it.
 ;;
 ;; Eight public clients of the portable modules are staged, each in a fresh
@@ -28,18 +28,18 @@
 ;; A compiler without the portable subset refuses with exit 1, nothing on
 ;; standard output, and a standard error that is exactly the capture refusal
 ;; whose every further line is an unbound SYSTEM import (any alias). That
-;; refusal's HEAD, EDGE and CASES are kept here as data. check.py calls a build so refused
+;; refusal's HEAD, EDGE and CASES are kept here as data. The earlier check calls a build so refused
 ;; BLOCKED (exit 3, pending); Captain has no pending verdict yet (D2), so a
 ;; blocked build ends the run #Pending on that toolchain request. Any other
 ;; exit, signal, output, crash, wrong answer or timeout FAILs the build.
 ;;
 ;; bits-u64's client is tests/bits/vectors/vectors.capt's unsigned client:
-;; check.py drew its 160 sampled pairs from random.Random(64); here they are
+;; The earlier check drew its 160 sampled pairs from random.Random(64); here they are
 ;; Std::Samples of seed 64, the same kind and number (DR-0046 decision 2),
 ;; with Std::Words expectations (DR-0046 §2).
 ;;
 ;; assert_host_free checks every manifest's text for "oberon-host", as
-;; check.py does (a text search, not a TOML reading).
+;; the earlier check does (a text search, not a TOML reading).
 ;;
 ;;   models stdlib: P     the graph and refusal classifier self-test; reads only
 ;;   native stdlib: P scratch: S gritpack: G [compiler: C]
@@ -131,7 +131,7 @@ reasonText edge: Suite::Edge -> Text [ ret (edge reason) ifSome: [ :r | r ] ifNo
 struct Judgement { problems: List[Text], eligible: List[Suite::Edge] }.
 
 ;; What is wrong with a capture for a client that must reach `wanted`, and the
-;; SYSTEM edges the toolchain may supply (check.py's judge).
+;; SYSTEM edges the toolchain may supply (the earlier check's judge).
 judge graph: Suite::Graph wanted: List[Text] -> Result[Judgement] [
   problems := List empty: Text.
   eligible := List empty: Suite::Edge.
@@ -182,7 +182,7 @@ judge graph: Suite::Graph wanted: List[Text] -> Result[Judgement] [
   ret Ok { v: Judgement { problems: problems, eligible: eligible } }.
 ].
 
-;; --- the recognized refusal (expect.py) -----------------------------------------------------
+;; --- the recognized refusal (the earlier oracle) -----------------------------------------------------
 
 ;; oberon's ExitCode::FAILURE.
 refusalExit base: i32 -> i32 [ ret base + 1. ].
@@ -217,7 +217,7 @@ rstrip text: Text -> Text [
   ret out.
 ].
 
-;; expect.py's CASES, shared there by both controls.
+;; The earlier oracle's CASES, shared there by both controls.
 cases prefix: Text -> List[Case] [
   h := head prefix: prefix.
   refusal := h append: "\n  app@0.1.0/src/Main.ob:4: import SYSTEM (unresolved)\n".
@@ -260,7 +260,7 @@ cases prefix: Text -> List[Case] [
 
 ;; --- the self-test ----------------------------------------------------------------------------
 
-;; A synthetic edge, as check.py's self_test writes one.
+;; A synthetic edge, as the earlier check's self_test writes one.
 struct Synthetic { written: Text, outcome: Text, reason: Option[Text], request: Text }.
 
 edge written: Text outcome: Text reason: Option[Text] request: Text -> Synthetic [
@@ -380,7 +380,7 @@ consumers of: i32 -> List[Consumer] [
   ret c.
 ].
 
-;; check.py's MANIFEST. The client requires exactly the version of the stdlib
+;; The earlier check's MANIFEST. The client requires exactly the version of the stdlib
 ;; staged beside it, so the pin follows the stdlib and never names another.
 manifest name: Text stdlib: Text -> Text [
   ret ((("[package]\nname = \"@oberon/test-host-free-" append: name)
@@ -415,10 +415,10 @@ copySources workspace: Suite::Workspace origin: Text -> Result[i32] [
 
 src name: Text -> Text [ ret "client/src/" append: name. ].
 
-;; bits-u64's samples: check.py's random.Random(64).
+;; bits-u64's samples: the earlier check's random.Random(64).
 bitsSeed x: i32 -> i64 [ ret 64 as: i64. ].
 
-;; Write the client's sources, as check.py's stage_* do.
+;; Write the client's sources, as the earlier check's stage_* do.
 stage consumer: Consumer workspace: Suite::Workspace -> Result[i32] [
   name := (consumer name).
   (name = "binary") ifTrue: [
@@ -466,7 +466,7 @@ stage consumer: Consumer workspace: Suite::Workspace -> Result[i32] [
   ret Fail { err: (Suite::problem why: ("no staging for " append: name)) }.
 ].
 
-;; The stdlib as check.py copies it: src, the manifest, README.md and LICENSE,
+;; The stdlib as the earlier check copies it: src, the manifest, README.md and LICENSE,
 ;; each required.
 addStdlib workspace: Suite::Workspace -> Result[i32] [
   as := Suite::stdlibName workspace: workspace.
@@ -530,7 +530,7 @@ returncode o: ProcessObservation what: Text -> Result[i32] [
   ret Fail { err: (Suite::problem why: ((what append: ": ") append: (Suite::said o: o))) }.
 ].
 
-;; One build of the client and, if it builds, one run (check.py's build).
+;; One build of the client and, if it builds, one run (the earlier check's build).
 build workspace: Suite::Workspace compiler: Path consumer: Consumer mode: List[Text] -> Result[Outcome] [
   flags := (consumer heapFree) ifTrue: [ #( "--heap", "none" ) ] ifFalse: [ List empty: Text ].
   label := (consumer heapFree) ifTrue: [ "--heap none" ] ifFalse: [ "managed" ].
@@ -589,7 +589,7 @@ said outcome: Outcome -> void [
 
 ;; --- the replay --------------------------------------------------------------------------------
 
-;; One client, as the body of check.py's loop: its own workspace beneath the
+;; One client, as the body of the earlier check's loop: its own workspace beneath the
 ;; run's, the stdlib and the client, staging, assert_host_free, Gritpack,
 ;; the judgement, and, given a compiler, both builds.
 replay consumer: Consumer outer: Suite::Workspace -> Result[List[Outcome]] [
@@ -635,7 +635,7 @@ replay consumer: Consumer outer: Suite::Workspace -> Result[List[Outcome]] [
   ret Ok { v: outcomes }.
 ].
 
-;; check.py's toolchain request, which a blocked build waits for.
+;; The earlier check's toolchain request, which a blocked build waits for.
 request of: i32 -> Text [
   ret "toolchain request: resolve SYSTEM's word subset without a platform package (DEFINITION §9.2.5, ruling S1/D1, DEFECTS.md request 3)".
 ].

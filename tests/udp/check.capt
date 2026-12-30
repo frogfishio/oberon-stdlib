@@ -1,10 +1,10 @@
 ;; Resolve Net.UDP and run the native public client, in one of two profiles
-;; as tests/udp/check.py runs them:
+;; as the earlier check runs them:
 ;;
-;;   native  (check.py)             against the bounded test provider: the
+;;   native  (the earlier check)             against the bounded test provider: the
 ;;           suite's profile/UDP.ob becomes the stdlib's Host.UDP source and
 ;;           the client gains the two provider-only checks
-;;   host    (check.py --provided)  over the real loopback, with the
+;;   host    (the earlier check with --provided)  over the real loopback, with the
 ;;           compiler's Host.UDP
 ;;
 ;; The client binds ephemeral ports of 127.0.0.1 and ::1 and talks to itself;
@@ -64,12 +64,12 @@ run stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] host: bool 
 
 ;; --- entries ------------------------------------------------------------------------------
 
-;; check.py: the bounded test provider.
+;; The earlier check: the bounded test provider.
 export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
   ret run stdlib: stdlib scratch: scratch gritpack: gritpack compiler: compiler host: false.
 ].
 
-;; check.py --provided: the real loopback.
+;; The earlier check with --provided: the real loopback.
 export host stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
   ret run stdlib: stdlib scratch: scratch gritpack: gritpack compiler: compiler host: true.
 ].

@@ -1,6 +1,6 @@
 MODULE Check;
 (* Heap-free assertions for Text.Unsigned. Expected texts, statuses,
-   positions and words come from ../parse/oracle.py via generated calls. *)
+   positions and words come from ../parse/oracle via generated calls. *)
 IMPORT U := Text.Unsigned, P := Text.Parse, Bytes, Fit, SYSTEM;
 
 CONST Min = -9223372036854775807 - 1; Max = 9223372036854775807;

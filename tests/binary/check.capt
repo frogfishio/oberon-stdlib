@@ -1,7 +1,7 @@
 ;; Build a public Binary client with independent integer and wire oracles.
 ;;
 ;; The client is tests/binary/src plus Vectors.ob, which this module writes
-;; into the private workspace, as tests/binary/vectors.py does. The generator
+;; into the private workspace, as the earlier vectors did. The generator
 ;; is Oberon::BinaryVectors (tests/binary/vectors/vectors.capt), which the
 ;; host-free suite uses too: typed Oberon calls whose expected values come
 ;; from unbounded integer arithmetic, never from the library.

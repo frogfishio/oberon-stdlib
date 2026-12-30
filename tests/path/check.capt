@@ -7,14 +7,14 @@
 ;; Properties.ob goes, Deep.ob runs at 1000, 10000 and 100000 components, and
 ;; with Path's MaxLength lowered to 4 in the private workspace, Limit.ob (P40).
 ;; Each run's line is its elapsed seconds, as the process observation measures
-;; them (to the nanosecond; check.py printed three places), and the heap
+;; them (to the nanosecond; the earlier check printed three places), and the heap
 ;; statistics; a deep run's line starts with its component count.
 ;;
-;; check.py gave the client its own environment with LC_ALL set. Captain
+;; The earlier check gave the client its own environment with LC_ALL set. Captain
 ;; gives a child its whole environment (DR-0046 §5) and cannot read its own,
 ;; so the client's environment is LC_ALL alone: the one variable under test.
 ;;
-;; check.py's optional --trace (an strace of the client for P41) is a manual
+;; The earlier check's optional --trace (an strace of the client for P41) is a manual
 ;; diagnostic outside the qualification run and is not ported; see REPORT.md.
 ;;
 ;;   native stdlib: P scratch: S gritpack: G [compiler: C]

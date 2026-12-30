@@ -1,6 +1,6 @@
 MODULE Searches;
-(* Search fixture rows. check.py parses every From, Last, Cnt, CutRow, Rep,
-   Fld and SF row and recomputes the expected columns with independent Python
+(* Search fixture rows. check.capt parses every From, Last, Cnt, CutRow, Rep,
+   Fld and SF row and recomputes the expected columns with independent
    models, so keep one call per line and never use "|" inside Fld payloads.
    Grid and Adversarial compare the library with naive scans written here. *)
 IMPORT Text, S := Text.Strings;

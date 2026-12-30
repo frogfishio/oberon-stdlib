@@ -1,6 +1,6 @@
 ;; Resolve Bits and run the native public client with the given compiler.
 ;;
-;; The former tests/bits/check.py had five native profiles and one refusal,
+;; The earlier check had five native profiles and one refusal,
 ;; all ported:
 ;;
 ;;   1. src/Main.ob with --heap-stats: 4096 position/count combinations and
@@ -12,8 +12,8 @@
 ;;      exit 1
 ;;
 ;; Profiles 2 to 4 are generated clients (tests/bits/vectors/vectors.capt,
-;; the former vectors.py) whose expectations are Std::Words calculations
-;; (DR-0046 §2) over Std::Samples words (DR-0046 §4). check.py drew them from
+;; the earlier vectors) whose expectations are Std::Words calculations
+;; (DR-0046 §2) over Std::Samples words (DR-0046 §4). The earlier check drew them from
 ;; random.Random(42) and random.Random(64); the same seeds give the samples
 ;; here, the same kind and number (DR-0046 decision 2), and each is reported.
 ;; The suite has no fixture models.
@@ -25,7 +25,7 @@ module Oberon::BitsCheck.
 use Oberon::BitsVectors.
 use Oberon::Suite.
 
-;; check.py's seeds: random.Random(42) for the mixed words, Random(64) for
+;; The earlier check's seeds: random.Random(42) for the mixed words, Random(64) for
 ;; the unsigned pairs.
 mixedSeed x: i32 -> i64 [ ret 42 as: i64. ].
 unsignedSeed x: i32 -> i64 [ ret 64 as: i64. ].

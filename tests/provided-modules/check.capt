@@ -1,8 +1,8 @@
 ;; A dependency-free consumer of a compiler-provided module, and negative
-;; controls for compiler-provided imports, as tests/provided-modules/check.py.
+;; controls for compiler-provided imports, as the earlier check.
 ;;
 ;; The controls hold the suite's own provider rules to synthetic graphs:
-;; check.py tests tests/provided.py's validate and require_provider; this
+;; The earlier check tests the earlier runner's validate and require_provider; this
 ;; suite tests their counterparts, Oberon::Suite's validate and
 ;; requireProvider, the same way. They need no compiler.
 ;;
@@ -22,7 +22,7 @@ use Std::Json.
 
 ;; --- controls ------------------------------------------------------------------------------
 
-;; Synthetic graphs are written as the JSON a capture is (with check.py's
+;; Synthetic graphs are written as the JSON a capture is (with the earlier check's
 ;; `limitations=[]`) and read by Oberon::Suite's readCapture, the same path a
 ;; real capture takes before validate.
 graph complete: bool modules: List[Text] imports: List[Text] -> Result[Suite::Graph] [
