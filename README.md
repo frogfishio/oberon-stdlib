@@ -1,6 +1,6 @@
 # Oberon standard library
 
-`@oberon/stdlib` 1.1.0 is an [MIT-licensed](LICENSE) source library for Oberon-07z. It ships 41 modules with no external package dependencies. The compiler supplies SYSTEM and Host modules.
+`@oberon/stdlib` 1.2.0 is an [MIT-licensed](LICENSE) source library for Oberon-07z. It ships 41 modules with no external package dependencies. The compiler supplies SYSTEM and Host modules.
 
 [Install and run](#install) · [Browse modules](#modules) · [Find a signature](docs/Signatures.md) · [Run examples](docs/Examples.md)
 
@@ -24,7 +24,7 @@ Version 1.x never removes a name and never changes what one does. A program
 written for 1.0.0 builds with every later 1.x and behaves the same.
 
 So ask for the first version that has what you use, and accept the later ones:
-`"@oberon/stdlib" = "^1.1.0"`. `gritpack add @oberon/stdlib 1.1.0` writes it that
+`"@oberon/stdlib" = "^1.2.0"`. `gritpack add @oberon/stdlib 1.2.0` writes it that
 way. This matters most in a library. A project has one version of each package,
 and a library that asks for exactly `=1.0.0` keeps every program that uses it
 from taking a later one. The lock file still gives each project the same version
@@ -107,7 +107,7 @@ END Main.
 ```
 
 ```sh
-gritpack add @oberon/stdlib 1.1.0
+gritpack add @oberon/stdlib 1.2.0
 gritpack verify
 oberon build . --heap none -o demo
 ./demo
@@ -1086,3 +1086,6 @@ query an ephemeral port. SendTo submits a whole datagram, including an
 empty one. ReceiveFrom returns the peer and copied count for IO.Ok and
 IO.Truncated. A zero-byte message is valid. A short destination discards
 the remaining bytes of that message.
+
+To wait for messages on many sockets at once, UDP.Watch adds a socket to a
+Host.Events set. See [UDP ownership and readiness](docs/Platform.md#netudp).

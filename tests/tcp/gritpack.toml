@@ -7,4 +7,4 @@ description = "Nonblocking TCP loopback conformance."
 files = ["src/**"]
 
 [dependencies]
-"@oberon/stdlib" = "=1.1.0"
+"@oberon/stdlib" = "=1.2.0"

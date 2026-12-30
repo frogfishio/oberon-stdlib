@@ -3,6 +3,12 @@
 Version 1.x never removes a name and never changes what one does. See
 [Which version to ask for](README.md#which-version-to-ask-for).
 
+## 1.2.0
+
+- `Net.UDP.Watch`, `Modify` and `Unwatch` put a UDP socket into a set of
+  Host.Events, as those of `Net.TCP` do for a connection. So a program can wait
+  for UDP messages and connections at once.
+
 ## 1.1.0
 
 - `Bytes.Builder` is new. It collects bytes, UTF-8 text, numbers and

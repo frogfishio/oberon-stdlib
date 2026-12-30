@@ -1,0 +1,58 @@
+MODULE Ready;
+(* Waiting for a socket with Host.Events. The test provider has no events, so the native entry leaves this module out. *)
+IMPORT E := Host.Events, IO, IP := Net.IP, S := Net.Status, UDP := Net.UDP;
+
+VAR events: E.Handle;
+
+PROCEDURE Event(millis: INTEGER; VAR token, flags: INTEGER): INTEGER;
+RETURN S.FromHost(E.Wait(events, millis, token, flags))
+END Event;
+
+PROCEDURE Quiet;
+VAR token, flags: INTEGER;
+BEGIN ASSERT(Event(0, token, flags) = IO.WouldBlock)
+END Quiet;
+
+PROCEDURE Told(token, bit: INTEGER);
+VAR key, flags: INTEGER;
+BEGIN
+  ASSERT(Event(3000, key, flags) = IO.Ok); ASSERT(key = token); ASSERT(bit IN BITS(flags))
+END Told;
+
+PROCEDURE Open(VAR s: UDP.Socket; host: STRING; VAR local: IP.Endpoint);
+VAR a: IP.Address; port: INTEGER;
+BEGIN
+  ASSERT(IP.Parse(host, a)); ASSERT(IP.MakeEndpoint(a, 0, local)); ASSERT(UDP.Bind(s, local) = IO.Ok);
+  ASSERT(UDP.Port(s, port) = IO.Ok); ASSERT(IP.MakeEndpoint(a, port, local))
+END Open;
+
+PROCEDURE Check*(host: STRING);
+VAR a, b, copy, never: UDP.Socket; first, second, peer: IP.Endpoint; data: ARRAY 4 OF BYTE; n: INTEGER;
+BEGIN
+  ASSERT(S.FromHost(E.Create(events)) = IO.Ok);
+  ASSERT(UDP.Watch(events, never, UDP.Readable, 1) = IO.Closed);
+  Open(a, host, first); Open(b, host, second); data[0] := 7;
+  ASSERT(UDP.Modify(events, b, UDP.Readable, 1) = IO.InvalidRange);
+  ASSERT(UDP.Unwatch(events, b) = IO.InvalidRange);
+  ASSERT(UDP.Watch(events, b, UDP.Readable, 0) = IO.InvalidRange);
+  (* Only the socket with a message is told, and no longer than it has one. *)
+  ASSERT(UDP.Watch(events, a, UDP.Readable, 11) = IO.Ok); ASSERT(UDP.Watch(events, b, UDP.Readable, 12) = IO.Ok);
+  copy := b; ASSERT(UDP.Watch(events, copy, UDP.Readable, 13) = IO.InvalidRange); Quiet;
+  ASSERT(UDP.SendTo(a, second, data, 0, 1) = IO.Ok); Told(12, 0); Told(12, 0);
+  ASSERT(UDP.ReceiveFrom(b, data, 0, 4, peer, n) = IO.Ok); ASSERT(n = 1); Quiet;
+  (* A message of no bytes is one too. *)
+  ASSERT(UDP.SendTo(a, second, data, 0, 0) = IO.Ok); Told(12, 0);
+  ASSERT(UDP.ReceiveFrom(b, data, 0, 4, peer, n) = IO.Ok); ASSERT(n = 0); Quiet;
+  (* Modify changes the interest and the token. *)
+  ASSERT(UDP.Modify(events, b, UDP.Writable, 14) = IO.Ok); Told(14, 1);
+  ASSERT(UDP.SendTo(a, second, data, 0, 1) = IO.Ok); ASSERT(UDP.Modify(events, b, UDP.Both, 15) = IO.Ok); Told(15, 1);
+  ASSERT(UDP.Modify(events, b, UDP.Readable, 16) = IO.Ok); Told(16, 0);
+  (* Unwatch leaves the socket and its message alone. *)
+  ASSERT(UDP.Unwatch(events, b) = IO.Ok); ASSERT(UDP.Unwatch(events, b) = IO.InvalidRange); Quiet;
+  ASSERT(UDP.ReceiveFrom(b, data, 0, 4, peer, n) = IO.Ok); ASSERT(n = 1);
+  (* Close takes it out, for every copy. *)
+  ASSERT(UDP.Watch(events, b, UDP.Writable, 17) = IO.Ok); Told(17, 1); ASSERT(UDP.Close(b) = IO.Ok); Quiet;
+  ASSERT(UDP.Watch(events, copy, UDP.Readable, 18) = IO.Closed); ASSERT(UDP.Unwatch(events, copy) = IO.Closed);
+  ASSERT(UDP.Close(a) = IO.Ok); ASSERT(S.FromHost(E.Close(events)) = IO.Ok)
+END Check;
+END Ready.

@@ -1,0 +1,3 @@
+MODULE Net.UDP;
+(* The test provider has handles of its own, which no Host.Events can watch. So this empty part stands in for src/Net/UDP/Readiness.ob. *)
+END Net.UDP.

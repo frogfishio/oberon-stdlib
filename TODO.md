@@ -1,4 +1,4 @@
-# Standard library · 1.1.0
+# Standard library · 1.2.0
 
 The [1.0 completion plan](STDLIB-1.0.md) records the proposed release scope, decisions and acceptance gates. This file tracks the next implementation tasks.
 

@@ -1,0 +1,28 @@
+MODULE Net.UDP;
+IMPORT E := Host.Events, S := Net.Status;
+
+(* Narrow bridge for event adapters. The socket identity does not escape. *)
+CONST
+  (** For `interest`: tell when there is a message to take. *)
+  Readable* = 1;
+  (** For `interest`: tell when it takes a message. Mostly that is always, so ask for it only after IO.WouldBlock from `SendTo`. *)
+  Writable* = 2;
+  (** For `interest`: Readable and Writable. *)
+  Both* = 3;
+
+(** Adds the socket to a set of Host.Events, which waits for many at once. `interest`: Readable, Writable or Both. `token`:
+    a number above 0 of your own that the event brings back, another one for each socket. An event only says that it is
+    worth trying: the call can still give IO.WouldBlock. IO.Ok, IO.Closed, IO.Failed, or IO.InvalidRange, also if the socket is
+    in the set already. *)
+PROCEDURE Watch*(VAR events: E.Handle; VAR socket: Socket; interest, token: INTEGER): INTEGER;
+BEGIN RETURN S.FromHost(E.Add(events, socket.handle, interest, token)) END Watch;
+
+(** Changes what the set waits for on this socket, or its token. IO.InvalidRange if the socket is not in the set. *)
+PROCEDURE Modify*(VAR events: E.Handle; VAR socket: Socket; interest, token: INTEGER): INTEGER;
+BEGIN RETURN S.FromHost(E.Modify(events, socket.handle, interest, token)) END Modify;
+
+(** Takes the socket out of the set. It stays open. `Close` takes it out too. *)
+PROCEDURE Unwatch*(VAR events: E.Handle; VAR socket: Socket): INTEGER;
+BEGIN RETURN S.FromHost(E.Remove(events, socket.handle)) END Unwatch;
+
+END Net.UDP.

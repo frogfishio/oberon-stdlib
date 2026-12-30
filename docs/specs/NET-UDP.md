@@ -33,6 +33,16 @@ A zero-capacity receive consumes one message. It distinguishes an empty
 message from a truncated nonempty one. On every unsuccessful receive
 other than truncation, n is zero and the previous peer is retained.
 
+## Readiness adapter
+
+The separate Readiness source file bridges to a caller-owned Host.Events set
+without exposing a socket handle. Watch(events, socket, interest, token) and
+Modify use Readable, Writable or Both and a unique positive token.
+Unwatch(events, socket) removes the registration and leaves the socket and its
+messages alone. Close removes it too. A wakeup permits another attempt and
+does not guarantee progress. `tests/udp/src/Ready.ob` tests this on the
+loopback address. The test provider has no events, so its run leaves it out.
+
 ## Binary addresses
 
 IP.ToOctets(address, data) writes a fixed IP.Octets value in network

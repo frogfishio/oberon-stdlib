@@ -163,6 +163,9 @@ A Socket owns a binding on IO.Ok. A copied socket does not extend its lifetime. 
 | `Net.UDP.SendTo` | `UDP.SendTo(sock, peer, buf, 0, used)` | Send one whole datagram. Reject port zero or bad ranges with IO.InvalidRange, family mismatch with WrongFamily and excessive sizes with TooLarge. |
 | `Net.UDP.ReceiveFrom` | `UDP.ReceiveFrom(sock, buf, 0, LEN(buf), peer, n)` | IO.Ok and IO.Truncated publish the sender and copied count. Truncation consumes the datagram and discards the excess. Other outcomes give n = 0. |
 | `Net.UDP.Close` | `UDP.Close(sock)` | Release the binding. Stale identities give IO.Closed. |
+| `Net.UDP.Watch` | `UDP.Watch(events, sock, UDP.Readable, 3)` | Borrow a Host.Events set. Use a unique positive token. A socket that is in the set already gives IO.InvalidRange. |
+| `Net.UDP.Modify` | `UDP.Modify(events, sock, UDP.Both, 3)` | Change interest to Readable, Writable or Both. |
+| `Net.UDP.Unwatch` | `UDP.Unwatch(events, sock)` | Remove interest and retain the socket. Close removes it too. |
 
 ## Net.Status
 

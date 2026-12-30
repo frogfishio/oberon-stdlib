@@ -30,6 +30,11 @@ useProvider workspace: Suite::Workspace -> Result[i32] [
     with: "ASSERT(UDP.SendTo(socket, local, data, 0, 65507) = IO.WouldBlock);".
   try Suite::edit workspace: workspace relative: main from: "(* Provider-only IPv6 limit *)"
     with: "ASSERT(UDP.SendTo(socket, local, data, 0, 65527) = IO.WouldBlock);".
+  ;; It has no events to wait for, so the calls for them and their test stay out.
+  try Suite::edit workspace: workspace relative: main from: "IMPORT Ready, " with: "IMPORT ".
+  try Suite::edit workspace: workspace relative: main from: "Ready.Check(\"127.0.0.1\"); Ready.Check(\"::1\");" with: "".
+  try Suite::copy workspace: workspace root: (workspace suite) relative: "profile/Readiness.ob"
+    to: ((Suite::stdlibName workspace: workspace) append: "/src/Net/UDP/Readiness.ob").
   ret Suite::copy workspace: workspace root: (workspace suite) relative: "profile/UDP.ob"
     to: ((Suite::stdlibName workspace: workspace) append: "/src/HostUDP.ob").
 ].

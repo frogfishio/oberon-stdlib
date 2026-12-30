@@ -1,5 +1,5 @@
 MODULE Main;
-IMPORT UDP := Net.UDP, IP := Net.IP, IO, Time;
+IMPORT Ready, UDP := Net.UDP, IP := Net.IP, IO, Time;
 
 PROCEDURE Open(VAR s: UDP.Socket; host: STRING; VAR local: IP.Endpoint);
 VAR a: IP.Address; port: INTEGER;
@@ -99,6 +99,7 @@ END Limits;
 
 PROCEDURE main*(): INTEGER;
 BEGIN
+  Ready.Check("127.0.0.1"); Ready.Check("::1");
   Limits; Exercise("127.0.0.1", "[::1]:42");
   Exercise("::1", "127.0.0.1:42");
   RETURN 0

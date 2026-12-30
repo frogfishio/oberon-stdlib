@@ -570,14 +570,17 @@ Net.TCP.WriteSome(VAR stream: Stream; src: ARRAY OF BYTE; start, count: INTEGER;
 
 - `Socket` — `opaque record`
 
-Constants include `Busy`, `TooLarge`, `WrongFamily`.
+Constants include `Both`, `Busy`, `Readable`, `TooLarge`, `Writable`, `WrongFamily`.
 
 ```oberon
 Net.UDP.Bind(VAR socket: Socket; local: Net.IP.Endpoint): INTEGER
 Net.UDP.Close(VAR socket: Socket): INTEGER
+Net.UDP.Modify(VAR events: Host.Events.Handle; VAR socket: Socket; interest, token: INTEGER): INTEGER
 Net.UDP.Port(VAR socket: Socket; VAR port: INTEGER): INTEGER
 Net.UDP.ReceiveFrom(VAR socket: Socket; VAR dst: ARRAY OF BYTE; start, count: INTEGER; VAR peer: Net.IP.Endpoint; VAR n: INTEGER): INTEGER
 Net.UDP.SendTo(VAR socket: Socket; peer: Net.IP.Endpoint; src: ARRAY OF BYTE; start, count: INTEGER): INTEGER
+Net.UDP.Unwatch(VAR events: Host.Events.Handle; VAR socket: Socket): INTEGER
+Net.UDP.Watch(VAR events: Host.Events.Handle; VAR socket: Socket; interest, token: INTEGER): INTEGER
 ```
 
 ## Path
