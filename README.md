@@ -933,7 +933,8 @@ line that failed. `tcp` and `udp` use the loopback address only.
 parts need Captain, 0.6.0 or later.
 
 The other tests need files that Captain makes.
-Captain and Bosun, version 1.0.1 or later, run them on Linux:
+Captain and Bosun, version 1.0.1 or later, run them on Linux and nearly all of
+them on macOS:
 [docs/Testing.md](https://github.com/frogfishio/oberon-stdlib/blob/main/docs/Testing.md)
 says how.
 

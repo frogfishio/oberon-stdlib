@@ -42,20 +42,22 @@ Parts belong together only inside one package, and the published package holds
 `src` alone. So `run.sh` copies `src` and the parts of `test` into a temporary
 package, runs the tests there and removes it.
 
-The rest of this page is about the other suites, which Bosun runs.
+The rest of this page is about the other suites, which Bosun runs. `bosun unit`
+runs all of the above, and most of it again with `-O`.
 
 ## What you need
 
-All of these run on Linux x86-64 (glibc 2.31 or later):
+The suites run on Linux x86-64 (glibc 2.31 or later) and, except for two that
+are named below, on macOS:
 
 | Tool | Version | What it is for |
 |---|---|---|
 | Gritpack | 1.2.90 or later | installs the tools below, and resolves the stdlib and the test clients |
-| Bosun | 1.0.1 or later | runs the tasks in [bosun.capt](../bosun.capt) |
-| Captain | 1.0.1 or later | runs each suite's `tests/<suite>/check.capt` |
-| Oberon compiler | 1.0.0 | builds and runs the native test clients |
+| Bosun | 1.0.1 or later, last run with 1.1.0 | runs the tasks in [bosun.capt](../bosun.capt) |
+| Captain | 1.0.1 or later, last run with 1.1.0 | runs each suite's `tests/<suite>/check.capt` |
+| Oberon compiler | 1.2.0 or later, last run with 1.2.0 and 1.4.0 | builds and runs the native test clients |
 
-Captain 1.0.1 has its `Std` modules built in, so there is nothing else to
+Captain has its `Std` modules built in, so there is nothing else to
 fetch. Captain and Bosun 1.0.0 can't run these tests.
 
 ## Installing the tools
@@ -64,10 +66,10 @@ Get Gritpack from [gritpack.org](https://gritpack.org). Then install Captain
 and Bosun from its public hub:
 
 ```sh
-gritpack license show captain@1.0.1
-gritpack license show bosun@1.0.1
-gritpack install captain 1.0.1 --accept-license
-gritpack install bosun 1.0.1 --accept-license
+gritpack license show captain@1.1.0
+gritpack license show bosun@1.1.0
+gritpack install captain 1.1.0 --accept-license
+gritpack install bosun 1.1.0 --accept-license
 ```
 
 Both packages need their licence accepted once. The first two commands show
@@ -77,7 +79,7 @@ Gritpack puts `captain` and `bosun` in its `bin` directory. That directory,
 and `gritpack` itself, must be on your `PATH`: Bosun starts `captain` by
 name, and the compiler starts `gritpack` by name.
 
-Install the Oberon compiler from the Oberon 1.0.0 release.
+Install the Oberon compiler, 1.2.0 or later, from its release.
 
 ## Running them
 
@@ -109,6 +111,20 @@ That runs every suite.
 **Compilers.** Each suite builds its clients twice: once with the `debug=`
 compiler and once with the `release=` compiler. If you only have the released
 `oberon`, pass it for both.
+
+**macOS.** Two entries hold only on Linux and fail on macOS:
+
+| Suite | Why |
+|---|---|
+| `process` | the check reads the child processes from `/proc`. Its model runs with `bosun check`. |
+| `console`, entry `provided` | it writes to `/dev/full`. The entry `native` passes. |
+
+`bosun test` runs these two as well, so on macOS it ends with 1. Name the other
+suites instead. `relay`, `ip`, `buffered`, `tcp` and `udp` have not been tried on
+macOS yet.
+
+**Sockets.** `tcp`, `udp` and `networkStatuses` open sockets, on the loopback
+address only. No other suite does.
 
 ## Reading the result
 
