@@ -176,6 +176,18 @@ bytes() {
   check files bytes program="$work/program" work="$work/look"
 }
 
+# image ARGUMENTS: hdiutil, for a minute at most. It has been seen to wait forever
+# for a new disk, and then nothing of the library was tested.
+image() {
+  hdiutil "$@" & job=$! i=0
+  while kill -0 $job 2>/dev/null; do
+    i=$((i+1))
+    [ $i -le 300 ] || { pkill -P $job || :; kill $job 2>/dev/null || :; fail "no second device: hdiutil $1 does not end"; }
+    sleep 0.2
+  done
+  wait $job || fail "no second device: hdiutil $1"
+}
+
 publication() {
   p=$work/publication
   mkdir -p "$p/tests" "$work/look"
@@ -185,9 +197,9 @@ publication() {
   oberon build $options --heap-stats --quiet -o "$work/program" "$p"
   if [ -d /dev/shm ]; then other=$(mktemp -d /dev/shm/oberon-unit.XXXXXX)
   else
-    hdiutil create -quiet -size 8m -fs HFS+ -volname oberon-unit "$work/image"
+    image create -quiet -size 8m -fs HFS+ -volname oberon-unit "$work/image"
     mkdir "$work/other"
-    hdiutil attach -quiet -nobrowse -mountpoint "$work/other" "$work/image.dmg"
+    image attach -quiet -nobrowse -mountpoint "$work/other" "$work/image.dmg"
     other=$work/other
   fi
   check files publication program="$work/program" work="$work/look" other="$other"
