@@ -1,0 +1,18 @@
+MODULE Main;
+IMPORT Host, Race, F := IO.FilesTest, D := IO.DirectoriesTest, T := IO.FileTransferTest, Fixtures;
+
+(* The tests that hold on any host, on the real file system. run.sh makes a
+   directory for each run and starts this program in it. *)
+PROCEDURE main*(): INTEGER;
+VAR code: INTEGER; what: STRING;
+BEGIN
+  what := Host.Arg(1);
+  IF what = "files" THEN Fixtures.Files; F.Portable; T.Run
+  ELSIF what = "directories" THEN Fixtures.Directories; D.Portable
+  ELSIF what = "unreadable" THEN D.Unreadable
+  ELSIF what = "reader" THEN code := Race.Reader()
+  ELSE code := Race.Writer(what)
+  END;
+  RETURN code
+END main;
+END Main.

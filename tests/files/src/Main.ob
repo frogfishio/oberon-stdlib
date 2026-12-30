@@ -1,143 +1,134 @@
 MODULE Main;
-IMPORT IO, Replay, F := IO.Files, L := IO.Files.Lines, Text;
+IMPORT IO, F := IO.Files, C := IO.Console, R := IO.Relay, T := IO.Transfer;
 
-EXTERN "C" PROCEDURE Config(limit, readError, closeError: INTEGER) ["fixture_config"];
-EXTERN "C" PROCEDURE Calls(kind: INTEGER): INTEGER ["fixture_count"];
-
-PROCEDURE Files;
-VAR f, g, alias: F.File; data: ARRAY 4 OF BYTE; n, reads, closes: INTEGER;
+PROCEDURE Pause(label: STRING);
+VAR ack: ARRAY 1 OF BYTE; n: INTEGER;
 BEGIN
-  reads := Calls(1); closes := Calls(2);
-  ASSERT(F.Close(f) = IO.Closed);
-  ASSERT(F.ReadSome(f, data, -1, 0, n) = IO.InvalidRange); ASSERT(n = 0);
-  ASSERT(F.ReadSome(f, data, 4, 0, n) = IO.Ok); ASSERT(n = 0);
-  ASSERT(F.ReadSome(f, data, 0, 1, n) = IO.Closed); ASSERT(n = 0);
-  ASSERT((Calls(1) = reads) & (Calls(2) = closes));
-  ASSERT((F.OpenRead(f, "") = IO.Failed) & (F.Reason(f) = F.InvalidPath));
-  ASSERT((F.OpenRead(f, "abc\0other") = IO.Failed) & (F.Reason(f) = F.InvalidPath));
-  ASSERT((F.OpenRead(f, ".") = IO.Failed) & (F.Reason(f) = F.IsDirectory));
-  ASSERT((F.OpenRead(f, "pipe") = IO.Failed) & (F.Reason(f) = F.Unsupported));
-  ASSERT(F.OpenRead(f, "abc") = IO.Ok); alias := f;
-  ASSERT((F.OpenRead(alias, "other") = IO.Failed) & (F.Reason(f) = F.Busy));
-  ASSERT(F.OpenRead(g, "abc") = IO.Ok);
-  data[0] := 99; data[2] := 99;
-  ASSERT(F.ReadSome(f, data, 1, 1, n) = IO.Ok);
-  ASSERT((n = 1) & (data[0] = 99) & (data[1] = 97) & (data[2] = 99));
-  ASSERT(F.ReadSome(alias, data, 0, 1, n) = IO.Ok); ASSERT(data[0] = 98);
-  ASSERT(F.ReadSome(g, data, 0, 1, n) = IO.Ok); ASSERT(data[0] = 97);
-  ASSERT(F.Close(f) = IO.Ok); ASSERT(F.OpenRead(f, "other") = IO.Ok);
-  ASSERT(F.ReadSome(alias, data, 0, 1, n) = IO.Closed);
-  ASSERT(F.Close(alias) = IO.Closed);
-  ASSERT(F.ReadSome(f, data, 0, 4, n) = IO.Ok); ASSERT((n = 1) & (data[0] = 122));
-  ASSERT(F.ReadSome(f, data, 0, 4, n) = IO.End); reads := Calls(1);
-  ASSERT(F.ReadSome(f, data, 0, 4, n) = IO.End); ASSERT(Calls(1) = reads);
-  ASSERT(F.Close(g) = IO.Ok); ASSERT(F.Close(f) = IO.Ok)
-END Files;
+  ASSERT(C.PrintLine(label) = IO.Ok);
+  ASSERT(C.ReadSome(ack,0,1,n) = IO.Ok); ASSERT((n = 1) & (ack[0] = 43))
+END Pause;
 
-PROCEDURE Whole;
-VAR data, saved: BYTES; report: F.Report; status, i: INTEGER;
+PROCEDURE At(VAR file: F.File; expected: INTEGER);
+VAR pos, why: INTEGER;
 BEGIN
-  saved := Text.Encode("keep"); data := saved;
-  ASSERT(F.ReadAll("missing", -1, data, report) = IO.Failed);
-  ASSERT((report.stage = F.Validate) & (report.reason = F.InvalidLimit) & (data = saved));
-  ASSERT(F.ReadAll("missing", 3, data, report) = IO.Failed);
-  ASSERT((report.stage = F.Open) & (report.reason = F.Missing) & (data = saved));
-  ASSERT(F.ReadAll("other", 0, data, report) = IO.Failed);
-  ASSERT((report.reason = F.TooLarge) & (report.stage = F.Read) & (data = saved));
-  ASSERT(F.ReadAll("empty", 0, data, report) = IO.Ok); ASSERT(LEN(data) = 0);
-  FOR i := 1 TO 3 DO
-    Config(i, 0, 0);
-    ASSERT(F.ReadAll("binary", 4, data, report) = IO.Ok);
-    ASSERT((LEN(data) = 4) & (data[0] = 0) & (data[1] = 255) & (data[2] = 13) & (data[3] = 10))
+  pos := -13; why := F.Reason(file);
+  IF expected < 0 THEN ASSERT(~F.Position(file,pos)); ASSERT(pos = -13)
+  ELSE ASSERT(F.Position(file,pos)); ASSERT(pos = expected) END;
+  ASSERT(F.Reason(file) = why)
+END At;
+
+PROCEDURE Publish;
+VAR reader, cursor, writer, alias: F.File; ticket, other: F.Replacement;
+    report: F.Report; buf: ARRAY 16387 OF BYTE; i, n: INTEGER;
+BEGIN
+  ASSERT(F.OpenRead(reader,"parent/out") = IO.Ok); cursor := reader;
+  ASSERT(F.ReadSome(reader,buf,0,1,n) = IO.Ok); ASSERT((n = 1) & (buf[0] = 111));
+  ASSERT(F.WriteSome(reader,buf,0,1,n) = IO.Failed);
+  ASSERT(F.Reason(cursor) = F.WrongMode); At(cursor,1);
+  ASSERT(F.BeginReplace(ticket,writer,"parent/out",report) = IO.Ok);
+  alias := writer; other := ticket; At(alias,0);
+  FOR i := 0 TO LEN(buf)-1 DO buf[i] := (i*17+9) MOD 256 END;
+  ASSERT(F.WriteSome(writer,buf,0,LEN(buf),n) = IO.Ok); ASSERT(n = 8192); At(alias,8192);
+  ASSERT(F.WriteSome(alias,buf,1,LEN(buf),n) = IO.InvalidRange); At(writer,8192);
+  Pause("offsets");
+  ASSERT(F.WriteSome(alias,buf,8192,8195,n) = IO.Ok); ASSERT(n = 8192); At(writer,16384);
+  ASSERT(F.WriteSome(writer,buf,16384,3,n) = IO.Ok); ASSERT(n = 3); At(alias,16387);
+  ASSERT(F.Close(alias) = IO.Ok); At(writer,-1); Pause("closed");
+  ASSERT(F.FinishReplace(other,report) = IO.Ok); ASSERT(report.publication = F.Published);
+  ASSERT(F.CancelReplace(ticket,report) = IO.Closed);
+  ASSERT(F.ReadSome(cursor,buf,0,9,n) = IO.Ok);
+  ASSERT((n = 2) & (buf[0] = 108) & (buf[1] = 100)); At(reader,3);
+  ASSERT(F.ReadSome(reader,buf,0,9,n) = IO.End); At(cursor,3);
+  ASSERT(F.Close(reader) = IO.Ok); At(cursor,-1);
+  ASSERT(F.OpenAppend(reader,"append") = IO.Ok); At(reader,-1);
+  ASSERT(F.WriteSome(reader,buf,0,2,n) = IO.Ok); At(reader,-1); At(cursor,-1);
+  ASSERT(F.Close(reader) = IO.Ok)
+END Publish;
+
+PROCEDURE Refusal(path: STRING; cancel: BOOLEAN);
+VAR ticket: F.Replacement; writer: F.File; report: F.Report;
+BEGIN
+  ASSERT(F.BeginReplace(ticket,writer,path,report) = IO.Ok);
+  Pause(path);
+  IF cancel THEN
+    ASSERT(F.CancelReplace(ticket,report) = IO.Failed); ASSERT(report.stage = F.Cleanup)
+  ELSE
+    ASSERT(F.FinishReplace(ticket,report) = IO.Failed); ASSERT(report.stage = F.Publish)
   END;
-  Config(0, 0, 0);
-  ASSERT(F.ReadAll("exact", 1025, data, report) = IO.Ok);
-  ASSERT((LEN(data) = 1025) & (data[512] = 98) & (data[1024] = 99));
-  saved := data; i := Calls(1);
-  ASSERT(F.ReadAll("huge", 4, data, report) = IO.Failed);
-  ASSERT((report.reason = F.TooLarge) & (data = saved) & (Calls(1) = i + 2));
-  Config(0, 0, 1); status := F.ReadAll("abc", 3, data, report);
-  ASSERT((status = IO.Failed) & (report.stage = F.Closing) & (report.closeReason = F.Other));
-  ASSERT(data = saved);
-  Config(0, 1, 1); status := F.ReadAll("abc", 3, data, report);
-  ASSERT((status = IO.Failed) & (report.stage = F.Read) & (report.reason = F.Denied));
-  ASSERT((report.closeReason = F.Other) & (data = saved));
-  Config(0, 0, 0);
-  ASSERT(F.ReadAll("abc", 9223372036854775807, data, report) = IO.Ok);
-  ASSERT((data = Text.Encode("abc")) & (report.stage = F.None) & (report.reason = F.None));
-  ASSERT((report.closeReason = F.None) & (report.cleanupReason = F.None));
-  ASSERT(report.publication = F.NotApplicable)
-END Whole;
+  ASSERT((report.reason # F.None) & (report.cleanupReason # F.None));
+  ASSERT((report.publication = F.NotPublished) & (report.closeReason = F.None));
+  ASSERT(F.FinishReplace(ticket,report) = IO.Closed); At(writer,-1)
+END Refusal;
 
-PROCEDURE Event(VAR r: L.Reader; VAR text: STRING; status, number, at: INTEGER; expected: STRING);
-VAR old: STRING; ok: BOOLEAN;
+(* A regular-file copy client. Stop on any suspension. Close the input
+   before publishing. A failure to close also requires cancellation. *)
+PROCEDURE Copy(source, target: STRING; expected: INTEGER);
+VAR file, writer: F.File; ticket: F.Replacement; report: F.Report;
+    r: R.State; scratch: ARRAY 4093 OF BYTE;
+    status, direction, start, count, n, delta, total: INTEGER;
 BEGIN
-  old := text; ok := L.NextText(r, text);
-  ASSERT((ok = (status = L.Ready)) & (L.Status(r) = status));
-  ASSERT((L.Number(r) = number) & (L.ErrorAt(r) = at));
-  IF ok THEN ASSERT(text = expected) ELSE ASSERT(text = old) END
-END Event;
+  status := F.OpenRead(file,source);
+  IF expected = -1 THEN
+    ASSERT((status = IO.Failed) & (F.Reason(file) = F.Missing))
+  ELSE
+    ASSERT(status = IO.Ok);
+    ASSERT(F.BeginReplace(ticket,writer,target,report) = IO.Ok);
+    ASSERT(R.Copy(r,LEN(scratch)) = IO.Ok);
+    WHILE (status = IO.Ok) & R.Active(r) DO
+      R.Resume(r,LEN(scratch),3);
+      WHILE R.Next(r,direction,start,count) DO
+        IF direction = T.Read THEN status := F.ReadSome(file,scratch,start,count,n)
+        ELSE status := F.WriteSome(writer,scratch,start,count,n) END;
+        R.Step(r,status,n)
+      END;
+      IF status = IO.Ok THEN
+        status := R.Finish(r,delta);
+        IF status = IO.Busy THEN status := IO.Ok END
+      ELSE status := R.Finish(r,delta) END;
+      INC(total,delta); At(writer,total)
+    END;
+    IF status = IO.Ok THEN At(file,total) END;
+    IF F.Close(file) # IO.Ok THEN status := IO.Failed END;
+    IF status # IO.Ok THEN
+      ASSERT(F.CancelReplace(ticket,report) = IO.Ok); ASSERT(FALSE)
+    END;
+    ASSERT(total = R.Done(r));
+    IF expected = -2 THEN Pause("install") END;
+    status := F.FinishReplace(ticket,report);
+    IF expected = -2 THEN
+      ASSERT((status = IO.Failed) & (report.stage = F.Publish));
+      ASSERT((report.publication = F.NotPublished) & (report.cleanupReason = F.None))
+    ELSE
+      ASSERT((total = expected) & (status = IO.Ok) & (report.publication = F.Published))
+    END
+  END
+END Copy;
 
-PROCEDURE Document(path: STRING; fixture: INTEGER);
-VAR r: L.Reader;
+(* shm is a link to a directory on another device. Rename never copies:
+   both directions fail with CrossDevice, with or without replace, and
+   leave both names as they were. *)
+PROCEDURE CrossDevice;
+VAR why: INTEGER;
 BEGIN
-  ASSERT(L.Open(r, path) = IO.Ok);
-  Replay.Check(r, fixture);
-  ASSERT(L.ReadStatus(r) = IO.End);
-  ASSERT(L.Close(r) = IO.Ok)
-END Document;
-
-PROCEDURE Documents(size: INTEGER);
-BEGIN
-  Config(size, 0, 0);
-  Document("café config", 2); Document("limits", 12); Document("invalid", 15)
-END Documents;
-
-PROCEDURE Lifecycle;
-VAR r, alias: L.Reader; line, saved: STRING; closes, reads: INTEGER;
-BEGIN
-  Config(0, 0, 0); line := "keep"; closes := Calls(2);
-  ASSERT((L.Open(r, "missing") = IO.Failed) & (L.FileReason(r) = F.Missing));
-  ASSERT((L.Status(r) = L.Inactive) & (Calls(2) = closes));
-  ASSERT(L.Open(r, "empty") = IO.Ok);
-  Event(r, line, L.End, 0, -1, ""); ASSERT(L.Close(r) = IO.Ok);
-  ASSERT(Calls(2) = closes + 1);
-  ASSERT(L.Open(r, "three") = IO.Ok); Event(r, line, L.Ready, 1, -1, "a");
-  saved := line; alias := r; reads := Calls(1);
-  ASSERT((L.Open(alias, "other") = IO.Failed) & (L.FileReason(r) = F.Busy));
-  Event(alias, line, L.Ready, 2, -1, "b"); ASSERT(L.Number(r) = 2);
-  ASSERT(Calls(1) = reads); ASSERT(L.Close(alias) = IO.Ok);
-  ASSERT(L.Open(alias, "other") = IO.Ok);
-  Event(r, line, L.Inactive, 0, -1, ""); ASSERT(L.Close(r) = IO.Closed);
-  Event(alias, line, L.Ready, 1, -1, "z"); ASSERT(L.Close(alias) = IO.Ok);
-  ASSERT(saved = "a");
-  ASSERT(L.Open(r, "three") = IO.Ok); alias := r;
-  Event(r, line, L.Ready, 1, -1, "a"); Event(alias, line, L.Ready, 2, -1, "b");
-  Event(r, line, L.Ready, 3, -1, "c"); Event(alias, line, L.End, 3, -1, "");
-  ASSERT(L.Close(alias) = IO.Ok);
-  ASSERT(L.Open(r, "three") = IO.Ok); alias := r;
-  Config(1, 0, 0); Event(r, line, L.Ready, 1, -1, "a");
-  Config(0, 1, 1); Event(r, line, L.ReadError, 1, -1, "");
-  ASSERT((L.ReadStatus(alias) = IO.Failed) & (L.FileReason(alias) = F.Denied));
-  reads := Calls(1); Event(alias, line, L.ReadError, 1, -1, ""); ASSERT(Calls(1) = reads);
-  ASSERT((L.Close(r) = IO.Failed) & (L.FileReason(r) = F.Other));
-  ASSERT((L.Close(alias) = IO.Closed) & (L.Status(r) = L.Inactive));
-  Config(0, 0, 0);
-  ASSERT(L.Open(r, "split") = IO.Ok);
-  ASSERT(L.NextText(r, line) & (LEN(line) = 511));
-  Event(r, line, L.Ready, 2, -1, "y"); ASSERT(L.Close(r) = IO.Ok);
-  Document("huge", 18)
-END Lifecycle;
+  why := -1;
+  ASSERT(F.Rename("shm/cross","cross",FALSE,why) = IO.Failed); ASSERT(why = F.CrossDevice);
+  why := -1;
+  ASSERT(F.Rename("shm/cross","cross",TRUE,why) = IO.Failed); ASSERT(why = F.CrossDevice);
+  why := -1;
+  ASSERT(F.Rename("target","shm/target",TRUE,why) = IO.Failed); ASSERT(why = F.CrossDevice)
+END CrossDevice;
 
 PROCEDURE main*(): INTEGER;
-VAR log: STRING; report: F.Report;
+VAR ticket: F.Replacement; writer: F.File; report: F.Report;
 BEGIN
-  Files; Whole; Documents(1); Documents(3); Documents(512); Lifecycle;
-  WriteCases;
-  TextFiles; TextFailures;
-  Sizes(log); StaleFiles; StaleLines; Positions; Staged; Busy; Operations; FaultCases(log);
-  ASSERT(F.WriteText("observations", log, report) = IO.Ok);
-  ASSERT(Calls(0) = Calls(2));
-  RETURN 0
-END main;
+  Publish;
+  Refusal("swap/out",FALSE); Refusal("links/out",TRUE);
+  ASSERT(F.BeginReplace(ticket,writer,"denied/out",report) = IO.Failed);
+  ASSERT((report.stage = F.Open) & (report.reason = F.Denied) & (report.publication = F.NotPublished));
+  ASSERT(F.BeginReplace(ticket,writer,"parent",report) = IO.Failed);
+  ASSERT((report.stage = F.Open) & (report.reason = F.IsDirectory) & (report.publication = F.NotPublished));
+  Copy("absent","keep",-1); Copy("empty","zero",0);
+  Copy("source","target",1048589); Copy("empty","directory",-2);
+  CrossDevice
+RETURN 0 END main;
 END Main.

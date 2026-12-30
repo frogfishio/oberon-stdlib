@@ -1,31 +1,13 @@
-;; Build the Linux test profile of IO.Files in a disposable workspace, as
-;; tests/files/check.py (and, for --publication, tests/files/publication.py)
-;; does.
+;; The publication review of IO.Files on Linux, which no Oberon program can do
+;; alone: this program watches the client (src/Main.ob) from outside while
+;; it waits at a label. It reads the descriptors' offsets in /proc, moves a
+;; directory away, puts a foreign file in the place of the unfinished one,
+;; gives that a second name, and has the client rename across two devices. It
+;; needs writes allowed in /dev/shm, the second device.
 ;;
-;; Without --provided: the deterministic Host.Files binding
-;; (profile/HostFiles.ob) with a Rust fault shim, allocation counts, the
-;; boundary observations against an independent oracle, the identical NextText
-;; loop on memory, injected failures and a two-writer race. With --provided:
-;; the compiler's Host.Files and Portable.ob as Main, then the race. With
-;; --publication as well: publication.py's checked-provider review, which needs
-;; writes allowed in /dev/shm (a second device); its descriptor offsets and the
-;; read through parent/out follow links (Captain build 1000, DR-0051), and a
-;; Rename across the two devices must fail with CrossDevice.
+;; Everything else about IO.Files is tested by test/run.sh, in Oberon alone.
 ;;
-;; In both profiles the client is built plain and with -O, each run in a fixture
-;; tree of its own, and src/Operations.ob exercises Size, Seek, Truncate, Sync,
-;; FinishDurable, Remove and Rename against the real filesystem (fixtures/ops).
-;; The fixture profile adds their injected failures (Faults.ob, fixtures/opfaults).
-;;
-;; The observation oracle (check.py's expected_observations) is ported below.
-;; It can only be compared with a native run, so the suite has no `models`.
-;;
-;;   native stdlib: P scratch: S gritpack: G [compiler: C]
-;;                        check.py
-;;   provided stdlib: P scratch: S gritpack: G compiler: C
-;;                        check.py --provided (a compiler is required)
 ;;   publication stdlib: P scratch: S gritpack: G compiler: C
-;;                        check.py --provided --publication
 module Oberon::FilesCheck.
 
 use Oberon::Suite.
@@ -54,10 +36,6 @@ repeat octets: Octets times: i32 -> Octets [
   ret out.
 ].
 
-hex text: Text -> Octets [
-  ret (Octets fromHex: text) ifOk: [ :o | o ] ifFail: [ :e | none set: "" ].
-].
-
 ;; (i * times + plus) mod 256 for i below n.
 series n: i32 times: i32 plus: i32 -> Octets [
   out := none set: "".
@@ -69,367 +47,9 @@ series n: i32 times: i32 plus: i32 -> Octets [
   ret out.
 ].
 
-;; (i * 7 + 3) mod 256 for i below n.
-pattern n: i32 -> Octets [ ret series n: n times: 7 plus: 3. ].
-
-sizes set: Text -> List[i32] [ ret #( 0, 1, 511, 512, 513, 4095, 4096, 4097 ). ].
-
-struct File { name: Text, content: Octets }.
-
-file name: Text content: Octets -> File [ ret File { name: name, content: content }. ].
-
-text name: Text content: Text -> File [ ret File { name: name, content: (Octets fromUtf8: content) }. ].
-
-;; The fixture files, in check.py's order.
-data set: Text -> List[File] [
-  smile := Octets fromUtf8: "🙂".
-  xs := repeat octets: (Octets fromUtf8: "x") times: 511.
-  t := List empty: File.
-  t := t push: (text name: "abc" content: "abc").
-  t := t push: (text name: "empty" content: "").
-  t := t push: (text name: "other" content: "z").
-  t := t push: (text name: "three" content: "a\nb\nc\n").
-  t := t push: (text name: "café config" content: "name=café\r\nport=443").
-  t := t push: (file name: "invalid" content: (hex text: "61e2820aff0a7a0a")).
-  t := t push: (file name: "cross" content: (xs append: smile)).
-  t := t push: (file name: "unfinished" content: (xs append: (smile sliceFrom: 0 to: 3))).
-  t := t push: (file name: "binary" content: (hex text: "00ff0d0a")).
-  t := t push: (file name: "exact" content: (((repeat octets: (Octets fromUtf8: "a") times: 512)
-    append: (repeat octets: (Octets fromUtf8: "b") times: 512)) append: (Octets fromUtf8: "c"))).
-  t := t push: (file name: "split" content: (xs append: (Octets fromUtf8: "\r\ny"))).
-  ;; CR after 4095 payload bytes ends a 512-byte read. One excess
-  ;; byte on line three must leave the final unterminated line intact.
-  edges := Octets fromUtf8: "".
-  #( 4095, 4096, 4097 ) forEach: [ :n |
-    edges := (edges append: (repeat octets: (Octets fromUtf8: "x") times: n)) append: (Octets fromUtf8: "\r\n").
-  ].
-  t := t push: (file name: "limits" content: (edges append: (repeat octets: (Octets fromUtf8: "y") times: 4096))).
-  t := t push: (file name: "huge" content: (((Octets fromUtf8: "a\n")
-    append: (repeat octets: (Octets fromUtf8: "x") times: 1000000)) append: (hex text: "0aff0a620a"))).
-  (sizes set: "") forEach: [ :size |
-    t := t push: (file name: ("pattern-" append: (Text from: size)) content: (pattern n: size)).
-  ].
-  ret t.
-].
-
-;; --- the observation oracle ------------------------------------------------------------
-
-;; Independent oracle for ReadAll: IO.Ok, IO.Failed; stages Validate 1, Read 3;
-;; reasons InvalidLimit 2, TooLarge 10; NotApplicable 0.
-expectedRead size: i32 limit: i32 tag: i32 -> Text [
-  tail := "Ok 0 0 0 0 0 -1 " append: ((Text from: size) append: " 1").
-  (limit < 0) ifTrue: [ tail := "Failed 1 2 0 0 0 -1 4 1" ].
-  ((limit >= 0) & (size > limit)) ifTrue: [ tail := "Failed 3 10 0 0 0 -1 4 1" ].
-  head := (((List empty: Text) push: "readall") push: (Text from: size)) push: (Text from: limit).
-  ret (((head push: (Text from: tag)) join: " ") append: " ") append: tail.
-].
-
-;; A limit one below, at and one above a size.
-around set: Text -> List[i32] [ ret ((((List empty: i32) push: (0 - 1)) push: 0) push: 1). ].
-
-matrix tag: i32 -> List[Text] [
-  out := List empty: Text.
-  (sizes set: "") forEach: [ :size |
-    (around set: "") forEach: [ :d | out := out push: (expectedRead size: size limit: size + d tag: tag) ].
-  ].
-  ret out.
-].
-
-expectedObservations faults: bool -> List[Text] [
-  lines := matrix tag: 0.
-  #( 0, 1, 4095, 4096, 4097 ) forEach: [ :size |
-    lines := lines push: ((("replace " append: (Text from: size)) append: " -1 0 Ok 0 0 0 0 2 -1 ")
-      append: ((Text from: size) append: " 1")).
-  ].
-  faults ifTrue: [
-    #( 4095, 4096, 4097 ) forEach: [ :size |
-      (around set: "") forEach: [ :d |
-        limit := size + d.
-        lines := lines push: (expectedRead size: size limit: limit tag: 1).
-        ;; One-byte transfers: one read per accepted byte plus one probe.
-        least := (size < limit) ifTrue: [ size ] ifFalse: [ limit ].
-        lines := lines push: ((((("reads " append: (Text from: size)) append: " ") append: (Text from: limit))
-          append: " ") append: ((Text from: (least + 1)) append: " 1")).
-      ].
-    ].
-    (matrix tag: 3) forEach: [ :l | lines := lines push: l ].
-    (matrix tag: 512) forEach: [ :l | lines := lines push: l ].
-  ].
-  ret lines.
-].
-
-;; --- the workspace ---------------------------------------------------------------------
-
-src workspace: Suite::Workspace -> Text [ ret (Suite::suiteName workspace: workspace) append: "/src". ].
-
-;; Every .ob file directly in the test package's src.
-sources workspace: Suite::Workspace -> Result[List[Text]] [
-  entries := try FileTree::entries root: (workspace root) prefix: (src workspace: workspace) excludedRoot: (List empty: Text).
-  ret Ok { v: ((entries select: [ :e | ((e kind) = #file) & ((e path) endsWith: ".ob") ]) collect: [ :e | (e path) ]) }.
-].
-
-clearSources workspace: Suite::Workspace -> Result[i32] [
-  files := try sources workspace: workspace.
-  files forEach: [ :f | try Suite::drop workspace: workspace relative: f ].
-  ret Ok { v: 0 }.
-].
-
-drop workspace: Suite::Workspace named: Text -> Result[i32] [
-  ret Suite::drop workspace: workspace relative: (((src workspace: workspace) append: "/") append: named).
-].
-
-stage workspace: Suite::Workspace host: bool -> Result[i32] [
-  try Suite::addBoth workspace: workspace.
-  host
-    ifTrue: [
-      try drop workspace: workspace named: "Writes.ob".
-      try drop workspace: workspace named: "Faults.ob".
-      try Suite::copy workspace: workspace root: (workspace suite) relative: "Portable.ob"
-        to: ((src workspace: workspace) append: "/Main.ob").
-    ]
-    ifFalse: [
-      try Suite::copy workspace: workspace root: (workspace suite) relative: "profile/HostFiles.ob"
-        to: ((Suite::stdlibName workspace: workspace) append: "/src/HostFiles.ob").
-    ].
-  ret Ok { v: 0 }.
-].
-
-;; --- files on disk -------------------------------------------------------------------
-
-read workspace: Suite::Workspace relative: Text -> Result[Octets] [
-  f := try readFileOctets root: (workspace root) relativePath: relative maxBytes: 16MiB.
-  ret Ok { v: (f content) }.
-].
-
-holds workspace: Suite::Workspace relative: Text content: Octets -> Result[i32] [
-  seen := try read workspace: workspace relative: relative.
-  ret Suite::require that: ((seen hex) = (content hex)) else: (relative append: " does not hold the expected bytes").
-].
-
-kind workspace: Suite::Workspace relative: Text -> Result[Symbol] [
-  state := try observePath root: (workspace root) relativePath: relative.
-  ret Ok { v: (state kind) }.
-].
-
-names workspace: Suite::Workspace relative: Text -> Result[List[Text]] [
-  dir := try Suite::path workspace: workspace relative: relative.
-  ret Ok { v: ((listDirectory path: dir maxEntries: 10000) collect: [ :d | (d name) ]) }.
-].
-
-;; The fixture tree in `tree`, as check.py makes it, plus the trees of the
-;; management operations: ops for Operations.ob, opfaults for Faults.ob.
-fixtures workspace: Suite::Workspace host: bool tree: Text -> Result[i32] [
-  try createDirectories root: (workspace root) relativePath: tree mode: 493.
-  (data set: "") forEach: [ :f |
-    try Suite::writeOctets workspace: workspace relative: ((tree append: "/") append: (f name)) content: (f content).
-  ].
-  ;; With --provided, (work / "copy-link").symlink_to("abc"), which the client
-  ;; copies; in every profile os.mkfifo(work / "pipe"), mode 0o666 subject to the umask.
-  host ifTrue: [ try createLink root: (workspace root) relativePath: (tree append: "/copy-link") target: "abc" ].
-  try createPipe root: (workspace root) relativePath: (tree append: "/pipe") mode: 438.
-  try Suite::write workspace: workspace relative: (tree append: "/target") content: "old".
-  #( "collision", "leak", "orphans" ) forEach: [ :d |
-    try createDirectories root: (workspace root) relativePath: ((tree append: "/") append: d) mode: 493.
-  ].
-  try createLink root: (workspace root) relativePath: (tree append: "/link") target: "abc".
-  ops := tree append: "/ops".
-  #( "/ops/dir", "/ops/sealed", "/opfaults" ) forEach: [ :d |
-    try createDirectories root: (workspace root) relativePath: (tree append: d) mode: 493.
-  ].
-  try Suite::write workspace: workspace relative: (ops append: "/dir/inner") content: "in".
-  try Suite::write workspace: workspace relative: (ops append: "/keep") content: "keep".
-  try Suite::write workspace: workspace relative: (ops append: "/sealed/file") content: "s".
-  #( "/link", "/hop", "/over" ) forEach: [ :n |
-    try createLink root: (workspace root) relativePath: (ops append: n) target: "keep".
-  ].
-  try createLink root: (workspace root) relativePath: (ops append: "/dangling") target: "nowhere".
-  ;; 0o500: entries in sealed can be neither removed nor added. The client
-  ;; runner restores 0o700 after the run.
-  try setPathMode root: (workspace root) relativePath: (ops append: "/sealed") mode: 320.
-  ret Ok { v: 0 }.
-].
-
-;; --- allocation counts ---------------------------------------------------------------
-
-struct Fields { allocations: i64, live: Text }.
-
-counted workspace: Suite::Workspace program: Path args: List[Text] -> Result[i64] [
-  work := try Suite::path workspace: workspace relative: "fixtures".
-  o := observeProcess program: program args: args directory: work timeout: 60s stdoutLimit: 16MiB stderrLimit: 16MiB.
-  stderr := ((o stderr) utf8Lossy).
-  try Suite::require that: ((Suite::exitOf o: o) = 0) else: ("alloc failed: " append: (Suite::said o: o)).
-  fields := ("\s+"#regex split: (stderr trimmed)) select: [ :f | f contains: "=" ].
-  try Suite::require that: (Suite::clean stderr: stderr) else: stderr.
-  count := fields detect: [ :f | f startsWith: "allocations=" ].
-  digits := (count ifSome: [ :f | f ] ifNone: [ "allocations=" ]) replace: "allocations=" with: "".
-  ret Int parse: digits radix: 10.
-].
-
-pad value: i64 width: i32 -> Text [
-  out := Text from: value.
-  [ (out size) < width ] whileTrue: [ out := " " append: out ].
-  ret out.
-].
-
-struct Allocation { size: i32, limit: i32, cap: i32, n: i64 }.
-
-;; Allocation counts of one ReadAll per process, net of a run that only
-;; validates. Short host transfers must not change the count.
-allocations workspace: Suite::Workspace flags: List[Text] -> Result[i32] [
-  dir := src workspace: workspace.
-  ;; check.py: copytree(src, saved); unlink src/*.ob; Alloc.ob as Main; build;
-  ;; rmtree(src); copytree(saved, src). The whole tree is saved and restored.
-  entries := try FileTree::entries root: (workspace root) prefix: dir excludedRoot: (List empty: Text).
-  saved := (entries select: [ :e | (e kind) = #file ]) collect: [ :e | (e path) ].
-  saved forEach: [ :f |
-    try Suite::copy workspace: workspace root: (workspace root) relative: f to: ("saved-src/" append: f).
-  ].
-  try clearSources workspace: workspace.
-  try Suite::copy workspace: workspace root: (workspace suite) relative: "Alloc.ob" to: (dir append: "/Main.ob").
-  program := try Suite::build workspace: workspace flags: (#( "--heap-stats" ) inject: flags into: [ :all :f | all push: f ])
-    out: "alloc" timeout: 10min.
-  try Suite::clearSources workspace: workspace package: (Suite::suiteName workspace: workspace).
-  savedRoot := try Suite::path workspace: workspace relative: "saved-src".
-  saved forEach: [ :f | try Suite::copy workspace: workspace root: savedRoot relative: f to: f ].
-  table := List empty: Allocation.
-  report text: "ReadAll allocations net of validation (size limit cap -> count)".
-  (sizes set: "") forEach: [ :size |
-    base := try counted workspace: workspace program: program
-      args: ((((List empty: Text) push: (Text from: size)) push: "-1") push: "0").
-    limits := (size = 0) ifTrue: [ #( 0 ) ] ifFalse: [ ((List empty: i32) push: size - 1) push: size ].
-    limits forEach: [ :limit |
-      row := List empty: Allocation.
-      #( 1, 3, 512 ) forEach: [ :cap |
-        n := try counted workspace: workspace program: program
-          args: ((((List empty: Text) push: (Text from: size)) push: (Text from: limit)) push: (Text from: cap)).
-        row := row push: Allocation { size: size, limit: limit, cap: cap, n: (n - base) }.
-      ].
-      report text: ((((((("  " append: (pad value: (size as: i64) width: 5)) append: " ") append: (pad value: (limit as: i64) width: 5))
-        append: "  cap1=") append: (pad value: ((row at: 0) n) width: 6)) append: (" cap3=" append: (pad value: ((row at: 1) n) width: 6)))
-        append: (" cap512=" append: (pad value: ((row at: 2) n) width: 6))).
-      row forEach: [ :a | table := table push: a ].
-    ].
-  ].
-  table forEach: [ :a |
-    whole := (table detect: [ :b | (((b size) = (a size)) & ((b limit) = (a limit))) & ((b cap) = 512) ])
-      ifSome: [ :b | (b n) ] ifNone: [ (0 as: i64) - 1 ].
-    try Suite::require that: ((a n) = whole) else: ((("allocation count depends on transfer size: "
-      append: (Text from: (a size))) append: " ") append: (Text from: (a cap))).
-  ].
-  ;; Linear assembly: a few allocations per full 512-byte block plus one partial tail.
-  table forEach: [ :a |
-    least := ((a size) < (a limit)) ifTrue: [ (a size) ] ifFalse: [ (a limit) ].
-    try Suite::require that: ((a n) <= (((48 + (4 * (least / 512)))) as: i64))
-      else: ("too many allocations for size " append: (Text from: (a size))).
-  ].
-  report text: "ReadAll allocation counts are independent of host transfer size".
-  ret Ok { v: 0 }.
-].
-
-;; --- the race ------------------------------------------------------------------------
-
 hexOf octets: Octets -> Text [ ret ((octets sha256) hex). ].
 
-;; The SHA-256 of race/target as hex, or none when a writer replaced the file
-;; while it was read: readFileOctets and observeFileDigest then refuse with
-;; #FileChanged and give no bytes, where Python's read_bytes() gives the
-;; complete old file. Such a read is not a sample. Any other refusal fails.
-targetDigest workspace: Suite::Workspace -> Result[Option[Text]] [
-  (observeFileDigest root: (workspace root) relativePath: "race/target" maxBytes: 4KiB)
-    ifOk: [ :d | ret Ok { v: Some { v: (Text from: (d sha256)) } } ]
-    ifFail: [ :e |
-      ((e kind) = #FileChanged) ifTrue: [ ret Ok { v: None } ].
-      ret Fail { err: (Suite::problem why: ("race/target cannot be read: " append: (e message))) } ].
-  ret Ok { v: None }.
-].
-
-struct Sampled { samples: i32, changed: i32 }.
-
-;; check.py's loop: while either writer runs, the target must be one of the
-;; allowed versions, within 30 s of the writers' start (each running writer's
-;; elapsed time, by a clock that only goes forward).
-poll writers: List[RunningProgram] workspace: Suite::Workspace allowed: List[Text] -> Result[Sampled] [
-  samples := 0.
-  changed := 0.
-  going := true.
-  [ going ] whileTrue: [
-    states := List empty: ProgramState.
-    writers forEach: [ :p | states := states push: (programState program: p) ].
-    running := states select: [ :s | (s state) = #Running ].
-    going := ((running isEmpty) not).
-    going ifTrue: [
-      running forEach: [ :s | try Suite::require that: ((s elapsed) < 30s) else: "stalled writer" ].
-      seen := try targetDigest workspace: workspace.
-      seen ifSome: [ :d |
-        try Suite::require that: (allowed includes: d) else: "partial publication".
-        samples := samples + 1.
-      ] ifNone: [ changed := changed + 1 ].
-    ].
-  ].
-  ret Ok { v: Sampled { samples: samples, changed: changed } }.
-].
-
-race workspace: Suite::Workspace flags: List[Text] -> Result[i32] [
-  try clearSources workspace: workspace.
-  source := try Suite::readText root: (workspace suite) relative: "Race.ob".
-  programs := List empty: Path.
-  #( "a", "b" ) forEach: [ :letter |
-    try Suite::write workspace: workspace relative: ((src workspace: workspace) append: "/Main.ob")
-      content: (source replace: "Encode(\"a\")" with: (("Encode(\"" append: letter) append: "\")")).
-    program := try Suite::build workspace: workspace flags: (#( "--heap-stats" ) inject: flags into: [ :all :f | all push: f ])
-      out: letter timeout: 10min.
-    programs := programs push: program.
-  ].
-  try createDirectories root: (workspace root) relativePath: "race" mode: 493.
-  initial := repeat octets: (Octets fromUtf8: "x") times: 4096.
-  try Suite::writeOctets workspace: workspace relative: "race/target" content: initial.
-  work := try Suite::path workspace: workspace relative: "race".
-  versions := #( "a", "b" ) collect: [ :l | hexOf octets: (repeat octets: (Octets fromUtf8: l) times: 4096) ].
-  allowed := versions push: (hexOf octets: initial).
-  ;; Concurrent runtimes emit heap counters in multiple stderr writes: each
-  ;; writer's standard error goes to its own <letter>.stderr, as in check.py.
-  writers := List empty: RunningProgram.
-  logs := List empty: Text.
-  i := 0.
-  [ i < (programs count) ] whileTrue: [
-    log := (#( "a", "b" ) at: i) append: ".stderr".
-    errors := try Suite::path workspace: workspace relative: log.
-    writers := writers push: (startProgram program: (programs at: i) args: (List empty: Text) directory: work
-      stdoutLimit: 16MiB stderrLimit: 16MiB input: (none set: "") errors: Into { path: errors }).
-    logs := logs push: log.
-    i := i + 1.
-  ].
-  sampled := poll writers: writers workspace: workspace allowed: allowed.
-  polled := sampled ifOk: [ :v | true ] ifFail: [ :e | false ].
-  ;; A writer still running after a failure is stopped; otherwise each is waited for.
-  ended := List empty: ProcessObservation.
-  writers forEach: [ :p |
-    ended := ended push: (polled ifTrue: [ finishProgram program: p timeout: 30s ] ifFalse: [ stopProgram program: p grace: 1s ]).
-  ].
-  ended forEach: [ :o |
-    out := (((o stdout) utf8Lossy) trimmed).
-    (out isEmpty) ifFalse: [ report text: out ].
-  ].
-  logs forEach: [ :log |
-    (Suite::readText root: (workspace root) relative: log) ifOk: [ :t |
-      ((t trimmed) isEmpty) ifFalse: [ report text: (t trimmed) ] ] ifFail: [ :e | ].
-  ].
-  counts := try sampled.
-  codes := ((ended collect: [ :o | Suite::exitOf o: o ]) sorted).
-  try Suite::require that: (((codes count) = 2) & (((codes at: 0) = 41) & ((codes at: 1) = 42)))
-    else: ("writers exited " append: ((codes collect: [ :c | Text from: c ]) join: ", ")).
-  last := try targetDigest workspace: workspace.
-  final := last ifSome: [ :d | versions includes: d ] ifNone: [ false ].
-  try Suite::require that: (((counts samples) > 0) & final) else: "the race left no complete version or took no sample".
-  left := try names workspace: workspace relative: "race".
-  try Suite::require that: (((left count) = 2) & ((left includes: "target") & (left includes: "exclusive")))
-    else: ("race/ holds " append: (left join: ", ")).
-  report text: ((("Race passed with one exclusive creator, 80 replacements and " append: (Text from: (counts samples)))
-    append: " complete reads") append: ((" (" append: (Text from: (counts changed))) append: " reads met a replacement in progress)")).
-  ret Ok { v: 0 }.
-].
-
-;; --- publication.py -----------------------------------------------------------------
+;; --- the review -----------------------------------------------------------------------
 
 struct Handshake { replaced: Text, linked: Text }.
 
@@ -453,7 +73,7 @@ namesAt root: Path relative: Text -> Result[List[Text]] [
   ret Ok { v: ((listDirectory path: dir maxEntries: 10000) collect: [ :d | (d name) ]) }.
 ].
 
-;; publication.py's stage(): the one entry of `relative` besides `out`, a
+;; the stage(): the one entry of `relative` besides `out`, a
 ;; regular file and not a link. Gives its path beneath `root`.
 staged root: Path relative: Text -> Result[Text] [
   dir := try FileTree::join root: root relative: relative.
@@ -464,7 +84,7 @@ staged root: Path relative: Text -> Result[Text] [
   ret Ok { v: ((relative append: "/") append: (entry name)) }.
 ].
 
-;; publication.py's pause(): the program prints `label` on a line of its own
+;; the pause(): the program prints `label` on a line of its own
 ;; within 15 s and nothing more. `read` is how much of its output came before.
 pause program: RunningProgram label: Text read: i32 -> Result[i32] [
   line := Octets fromUtf8: (label append: "\n").
@@ -495,7 +115,7 @@ natural text: Text base: i32 -> Result[i64] [
   ret Ok { v: value }.
 ].
 
-;; publication.py's position(proc, path, expected): the descriptors of the
+;; the position(proc, path, expected): the descriptors of the
 ;; running program that are `relative` beneath `work` (each /proc/<pid>/fd link
 ;; followed, as fd.samefile does), not opened O_PATH, must be exactly one, at
 ;; offset `expected` (its fdinfo `pos`).
@@ -617,7 +237,7 @@ afterwards work: Path other: Path shake: Handshake body: Octets -> Result[i32] [
   ret Ok { v: 0 }.
 ].
 
-;; publication.py's exercise() in `work`, with `other` on another device.
+;; the exercise() in `work`, with `other` on another device.
 exerciseIn work: Path other: Path program: Path -> Result[i32] [
   payload := series n: 16387 times: 17 plus: 9.
   block := series n: 256 times: 1 plus: 0.
@@ -673,9 +293,6 @@ exercise workspace: Suite::Workspace program: Path -> Result[i32] [
 ].
 
 publication workspace: Suite::Workspace -> Result[i32] [
-  try clearSources workspace: workspace.
-  try Suite::copy workspace: workspace root: (workspace suite) relative: "Publication.ob"
-    to: ((src workspace: workspace) append: "/Main.ob").
   #( "", "-O" ) forEach: [ :opt |
     flags := (opt isEmpty) ifTrue: [ #( "--heap-stats" ) ] ifFalse: [ #( "--heap-stats", opt ) ].
     program := try Suite::build workspace: workspace flags: flags out: "publication" timeout: 120s.
@@ -685,270 +302,19 @@ publication workspace: Suite::Workspace -> Result[i32] [
   ret Ok { v: 0 }.
 ].
 
-;; --- the management operations ---------------------------------------------------
+;; --- entries ------------------------------------------------------------------------------
 
-;; `relative` holds exactly the regular files `files`, each with its content and
-;; no group or other permission, and the entries `others`, checked elsewhere.
-exactly workspace: Suite::Workspace relative: Text files: List[File] others: List[Text] -> Result[i32] [
-  listed := try names workspace: workspace relative: relative.
-  wanted := (files collect: [ :f | (f name) ]) inject: others into: [ :all :n | all push: n ].
-  try Suite::require that: (((listed count) = (wanted count)) & ((listed reject: [ :n | wanted includes: n ]) isEmpty))
-    else: ((relative append: " holds ") append: (listed join: ", ")).
-  files forEach: [ :f |
-    path := (relative append: "/") append: (f name).
-    state := try observePath root: (workspace root) relativePath: path.
-    try Suite::require that: ((state kind) = #File) else: (path append: " is not a regular file").
-    try holds workspace: workspace relative: path content: (f content).
-    try Suite::require that: ((modulo a: (state mode) by: 64) = 0) else: (path append: " is readable by others").
-  ].
-  ret Ok { v: 0 }.
-].
-
-;; Operations.ob's tree after the client, in every profile: what Size, Seek,
-;; Truncate, Sync and FinishDurable wrote, what Rename moved (a link as a link,
-;; a regular file over a link), and what Remove refused (a directory and its
-;; entry, an entry of a sealed directory) or removed.
-opsChecks workspace: Suite::Workspace tree: Text -> Result[i32] [
-  ops := tree append: "/ops".
-  made := List empty: File.
-  made := made push: (text name: "resized" content: "abcd").
-  made := made push: (file name: "sought" content: (hex text: "61586364000059")).
-  made := made push: (file name: "cut" content: (hex text: "6162000000005a0000")).
-  made := made push: (text name: "synced" content: "ss").
-  made := made push: (text name: "durable" content: "d3!").
-  made := made push: (text name: "durable-empty" content: "").
-  made := made push: (text name: "over" content: "C").
-  try exactly workspace: workspace relative: ops files: made others: #( "dir", "keep", "sealed", "hopped" ).
-  k := try kind workspace: workspace relative: (ops append: "/keep").
-  try Suite::require that: (k = #File) else: "ops/keep is not a regular file".
-  try holds workspace: workspace relative: (ops append: "/keep") content: (Octets fromUtf8: "keep").
-  k := try kind workspace: workspace relative: (ops append: "/hopped").
-  said := try readLink root: (workspace root) relativePath: (ops append: "/hopped").
-  try Suite::require that: ((k = #Link) & (said = "keep")) else: "ops/hopped is not the moved link to keep".
-  inner := try names workspace: workspace relative: (ops append: "/dir").
-  try Suite::require that: (((inner count) = 1) & ((inner at: 0) = "inner")) else: "ops/dir does not hold inner alone".
-  try holds workspace: workspace relative: (ops append: "/dir/inner") content: (Octets fromUtf8: "in").
-  sealed := try names workspace: workspace relative: (ops append: "/sealed").
-  try Suite::require that: (((sealed count) = 1) & ((sealed at: 0) = "file")) else: "ops/sealed does not hold file alone".
-  try holds workspace: workspace relative: (ops append: "/sealed/file") content: (Octets fromUtf8: "s").
-  report text: "Size, Seek, Truncate, Sync, FinishDurable, Remove and Rename left the expected tree".
-  ret Ok { v: 0 }.
-].
-
-;; --- the clients ---------------------------------------------------------------------
-
-run workspace: Suite::Workspace program: Path timeout: Duration tree: Text -> ProcessObservation [
-  work := (Suite::path workspace: workspace relative: tree) ifOk: [ :p | p ] ifFail: [ :e | (workspace root) ].
-  ret observeProcess program: program args: (List empty: Text) directory: work timeout: timeout
-    stdoutLimit: 16MiB stderrLimit: 16MiB.
-].
-
-observations workspace: Suite::Workspace host: bool tree: Text -> Result[i32] [
-  seenText := try Suite::readText root: (workspace root) relative: (tree append: "/observations").
-  seen := (seenText lines).
-  wanted := expectedObservations faults: (host not).
-  i := 0.
-  [ (i < (seen count)) & (i < (wanted count)) ] whileTrue: [
-    try Suite::require that: ((seen at: i) = (wanted at: i))
-      else: (((((Text from: i) append: ": ") append: (seen at: i)) append: " / ") append: (wanted at: i)).
-    i := i + 1.
-  ].
-  try Suite::require that: ((seen count) = (wanted count))
-    else: (((Text from: (seen count)) append: " observations, the oracle has ") append: (Text from: (wanted count))).
-  produced := List empty: File.
-  produced := produced push: (text name: "stale-old" content: "").
-  produced := produced push: (text name: "stale-new" content: "n").
-  produced := produced push: (text name: "positioned" content: "1231").
-  produced := produced push: (text name: "staged" content: "s").
-  produced := produced push: (text name: "staged-empty" content: "").
-  produced := produced push: (text name: "busy" content: "abcd").
-  #( 0, 1, 4095, 4096, 4097 ) forEach: [ :size |
-    produced := produced push: (file name: ("out-" append: (Text from: size)) content: (pattern n: size)).
-  ].
-  host ifFalse: [
-    produced := produced push: (file name: "bounded" content: (pattern n: 4097)).
-    produced := produced push: (text name: "streamed" content: "[abcd]").
-    produced := produced push: (text name: "reuse" content: "r").
-  ].
-  produced forEach: [ :f | try holds workspace: workspace relative: ((tree append: "/") append: (f name)) content: (f content) ].
-  report text: ((Text from: (seen count)) append: " boundary observations, stale handles and staged replacement matched the oracle").
-  accent := Octets fromUtf8: "café🙂\0\r\n".
-  try holds workspace: workspace relative: (tree append: "/document") content: accent.
-  report text: "Whole-document UTF-8, byte limits, exact disk bytes and retention passed".
-  ret Ok { v: (produced count) }.
-].
-
-hostChecks workspace: Suite::Workspace flags: List[Text] tree: Text -> Result[i32] [
-  try holds workspace: workspace relative: (tree append: "/copied") content: (hex text: "00ff0d0a").
-  k := try kind workspace: workspace relative: (tree append: "/copy-link").
-  try Suite::require that: (k != #Link) else: "copy-link is still a link".
-  try holds workspace: workspace relative: (tree append: "/copy-link") content: (pattern n: 4097).
-  (data set: "") forEach: [ :f | try holds workspace: workspace relative: ((tree append: "/") append: (f name)) content: (f content) ].
-  try holds workspace: workspace relative: (tree append: "/appended") content: (Octets fromUtf8: "abcd").
-  try holds workspace: workspace relative: (tree append: "/target") content: (hex text: "610062").
-  report text: "Native Host.Files modes, binary replacement and line clients passed".
-  ret Ok { v: 0 }.
-].
-
-;; The identical NextText loop on memory, in the plain fixture tree.
-memoryReplay workspace: Suite::Workspace flags: List[Text] -> Result[i32] [
-  dir := src workspace: workspace.
-  replay := dir append: "/Replay.ob".
-  original := try Suite::readText root: (workspace root) relative: replay.
-  try Suite::require that: ((original occurrencesOf: "L := IO.Files.Lines") = 1) else: "Replay.ob must import IO.Files.Lines once".
-  try Suite::write workspace: workspace relative: replay content: (original replace: "L := IO.Files.Lines" with: "L := IO.Memory.Lines").
-  #( "Writes.ob", "Modes.ob", "Documents.ob", "Sizes.ob", "Stale.ob", "Faults.ob", "Operations.ob" ) forEach: [ :name |
-    try drop workspace: workspace named: name.
-  ].
-  try Suite::copy workspace: workspace root: (workspace suite) relative: "MemoryReplay.ob" to: (dir append: "/Main.ob").
-  program := try Suite::build workspace: workspace flags: (#( "--heap-stats" ) inject: flags into: [ :all :f | all push: f ])
-    out: "files-test" timeout: 10min.
-  o := run workspace: workspace program: program timeout: 60s tree: "fixtures".
-  try Suite::require that: ((Suite::exitOf o: o) = 0) else: ("memory replay failed: " append: (Suite::said o: o)).
-  report text: "Identical NextText loop passed on files and memory for N02, N12, N15 and N18".
-  ret Ok { v: 0 }.
-].
-
-;; What the fixture client left in `tree`: its outputs, the owned stages and
-;; orphans, and the management operations' fault tree.
-outputChecks workspace: Suite::Workspace tree: Text -> Result[i32] [
-  produced := #( "stale-old", "stale-new", "positioned", "staged", "staged-empty", "busy",
-    "out-0", "out-1", "out-4095", "out-4096", "out-4097", "bounded", "streamed", "reuse" ).
-  smile := Octets fromUtf8: "a\0🙂".
-  outputs := List empty: File.
-  outputs := outputs push: (text name: "created" content: "").
-  outputs := outputs push: (text name: "new-truncate" content: "").
-  outputs := outputs push: (text name: "appended" content: "abcd").
-  outputs := outputs push: (text name: "short" content: "abcd").
-  outputs := outputs push: (text name: "partial" content: "abcd").
-  outputs := outputs push: (text name: "fault" content: "cd").
-  outputs := outputs push: (file name: "target" content: (repeat octets: smile times: 256)).
-  outputs := outputs push: (text name: "absent" content: "").
-  outputs := outputs push: (text name: "link" content: "old").
-  listed := try names workspace: workspace relative: tree.
-  expected := (data set: "") collect: [ :f | (f name) ].
-  (outputs collect: [ :f | (f name) ]) forEach: [ :n | expected := expected push: n ].
-  produced forEach: [ :n | expected := expected push: n ].
-  #( "pipe", "collision", "leak", "orphans", "document", "observations", "ops", "opfaults" ) forEach: [ :n | expected := expected push: n ].
-  expected := (expected distinct).
-  try Suite::require that: (((listed count) = (expected count)) & ((listed reject: [ :n | expected includes: n ]) isEmpty))
-    else: ("fixtures holds " append: (listed join: ", ")).
-  outputs forEach: [ :f |
-    relative := (tree append: "/") append: (f name).
-    state := try observePath root: (workspace root) relativePath: relative.
-    try Suite::require that: ((state kind) != #Link) else: (relative append: " is a link").
-    try holds workspace: workspace relative: relative content: (f content).
-    ;; st_mode & 0o077 == 0: no group or other permission, the low six bits.
-    try Suite::require that: ((modulo a: (state mode) by: 64) = 0) else: (relative append: " is readable by others").
-  ].
-  staged := try names workspace: workspace relative: (tree append: "/leak").
-  try Suite::require that: (((staged count) = 1) & ((staged at: 0) startsWith: ".ob-stage-")) else: "leak/ must hold one staged file".
-  try holds workspace: workspace relative: ((tree append: "/leak/") append: (staged at: 0)) content: (Octets fromUtf8: "n").
-  collision := try names workspace: workspace relative: (tree append: "/collision").
-  try Suite::require that: ((collision count) = 2) else: "collision/ must hold two entries".
-  ;; Cleanup failures leave exactly the owned, provable orphans.
-  orphans := try names workspace: workspace relative: (tree append: "/orphans").
-  try Suite::require that: (orphans includes: "second") else: "orphans/second is missing".
-  try holds workspace: workspace relative: (tree append: "/orphans/second") content: (Octets fromUtf8: "old").
-  rest := orphans reject: [ :n | n = "second" ].
-  try Suite::require that: ((rest reject: [ :n | n startsWith: ".ob-stage-" ]) isEmpty) else: ("unowned orphans: " append: (rest join: ", ")).
-  contents := List empty: Text.
-  rest forEach: [ :n |
-    c := try read workspace: workspace relative: ((tree append: "/orphans/") append: n).
-    contents := contents push: (c hex).
-  ].
-  sorted := (contents sorted).
-  try Suite::require that: (((sorted count) = 2) & (((sorted at: 0) = "") & ((sorted at: 1) = ((pattern n: 1) hex))))
-    else: ("orphans hold " append: (sorted join: ", ")).
-  (data set: "") forEach: [ :f | try holds workspace: workspace relative: ((tree append: "/") append: (f name)) content: (f content) ].
-  ;; Faults.ob's operations: refusals and injected failures changed nothing
-  ;; but the files they were meant to publish.
-  faulted := List empty: File.
-  faulted := faulted push: (text name: "latched" content: "").
-  faulted := faulted push: (text name: "kept" content: "abcd").
-  faulted := faulted push: (text name: "durable" content: "h").
-  try exactly workspace: workspace relative: (tree append: "/opfaults") files: faulted others: (List empty: Text).
-  report text: "Native reads, lines, writes, replacement and injected failures passed".
-  ret Ok { v: 0 }.
-].
-
-;; Build the client plain or with `opt` (-O), run it in a fixture tree of its
-;; own and check everything it left there. The plain tree already exists: the
-;; allocation counts run in it first.
-client workspace: Suite::Workspace host: bool flags: List[Text] opt: Text -> Result[i32] [
-  plain := (opt isEmpty).
-  tree := plain ifTrue: [ "fixtures" ] ifFalse: [ "fixtures-O" ].
-  plain ifFalse: [ try fixtures workspace: workspace host: host tree: tree ].
-  all := #( "--heap-stats" ) inject: flags into: [ :a :f | a push: f ].
-  all := plain ifTrue: [ all ] ifFalse: [ all push: opt ].
-  program := try Suite::build workspace: workspace flags: all
-    out: (plain ifTrue: [ "files-test" ] ifFalse: [ "files-test-O" ]) timeout: 10min.
-  o := run workspace: workspace program: program timeout: 120s tree: tree.
-  unsealed := setPathMode root: (workspace root) relativePath: (tree append: "/ops/sealed") mode: 448.
-  stderr := ((o stderr) utf8Lossy).
-  ((stderr trimmed) isEmpty) ifFalse: [ report text: (stderr trimmed) ].
-  try Suite::require that: (((Suite::exitOf o: o) = 0) & (Suite::clean stderr: stderr))
-    else: ("files-test failed: " append: (Suite::said o: o)).
-  try unsealed.
-  try observations workspace: workspace host: host tree: tree.
-  try opsChecks workspace: workspace tree: tree.
-  host
-    ifTrue: [ try hostChecks workspace: workspace flags: flags tree: tree ]
-    ifFalse: [ try outputChecks workspace: workspace tree: tree ].
-  report text: (("The client passed with flags [" append: opt) append: "]").
-  ret Ok { v: 0 }.
-].
-
-inside workspace: Suite::Workspace host: bool publish: bool rustc: Option[Path] -> Result[Text] [
-  try stage workspace: workspace host: host.
+inside workspace: Suite::Workspace -> Result[Text] [
+  try Suite::addBoth workspace: workspace.
   try Suite::initialise workspace: workspace.
   graph := try Suite::capture workspace: workspace.
-  try Suite::requireProvider graph: graph provider: "Host.Files" supplied: host.
-  resolved := Suite::resolvedNames graph: graph.
-  missing := #( "Main", "IO", "IO.Files", "IO.Files.Lines", "IO.Lines", "IO.Lines.Text", "Host.Files" )
-    reject: [ :n | resolved includes: n ].
-  try Suite::require that: (missing isEmpty) else: ("Gritpack did not resolve " append: (missing join: ", ")).
-  report text: (("Checked " append: (Text from: ((graph imports) count))) append: " imports").
-  (workspace compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: "passed, without a compiler" } ].
-  flags := List empty: Text.
-  host ifFalse: [
-    ;; host.rs, built as a static archive by the declared rustc the entry was given
-    ;; (coordinator ruling: entry contract), linked into the client.
-    source := try FileTree::join root: (workspace suite) relative: "profile/host.rs".
-    flags := try Suite::rustFixture workspace: workspace rustc: rustc source: source.
-  ].
-  try fixtures workspace: workspace host: host tree: "fixtures".
-  host ifFalse: [ try allocations workspace: workspace flags: flags ].
-  #( "", "-O" ) forEach: [ :opt | try client workspace: workspace host: host flags: flags opt: opt ].
-  host ifTrue: [
-    try race workspace: workspace flags: flags.
-    publish ifTrue: [ try publication workspace: workspace ].
-    ret Ok { v: "passed" }.
-  ].
-  try memoryReplay workspace: workspace flags: flags.
-  try race workspace: workspace flags: flags.
+  try Suite::requireProvider graph: graph provider: "Host.Files" supplied: true.
+  try publication workspace: workspace.
   ret Ok { v: "passed" }.
 ].
 
-check stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] host: bool publish: bool rustc: Option[Path] -> Result[Text] [
-  ;; check.py refuses --provided without --compiler before it does anything.
-  (host & ((compiler ifSome: [ :c | false ] ifNone: [ true ])))
-    ifTrue: [ ret Fail { err: (Suite::problem why: "--provided requires --compiler") } ].
-  w := try Suite::open stdlib: stdlib suite: "files" scratch: scratch gritpack: gritpack compiler: compiler.
-  ret Suite::close workspace: w outcome: (inside workspace: w host: host publish: publish rustc: rustc).
-].
-
-;; --- entries ------------------------------------------------------------------------------
-
-export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] rustc: Path -> Result[Text] [
-  ret check stdlib: stdlib scratch: scratch gritpack: gritpack compiler: compiler host: false publish: false
-    rustc: Some { v: rustc }.
-].
-
-export provided stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
-  ret check stdlib: stdlib scratch: scratch gritpack: gritpack compiler: compiler host: true publish: false rustc: None.
-].
-
 export publication stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
-  ret check stdlib: stdlib scratch: scratch gritpack: gritpack compiler: compiler host: true publish: true rustc: None.
+  compiler ifSome: [ :c | ] ifNone: [ ret Fail { err: (Suite::problem why: "publication requires a compiler") } ].
+  w := try Suite::open stdlib: stdlib suite: "files" scratch: scratch gritpack: gritpack compiler: compiler.
+  ret Suite::close workspace: w outcome: (inside workspace: w).
 ].

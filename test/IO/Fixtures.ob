@@ -1,0 +1,107 @@
+MODULE Fixtures;
+IMPORT World, D := Host.Directories, H := Host.Files, Text;
+
+(* The files that the tests of IO.Files, IO.Directories and IO.Transfer
+   start with. They are made through the host and not through the modules
+   under test. World makes what no Oberon program can make: links, a pipe,
+   a name that is not UTF-8 and a directory that refuses changes. *)
+CONST Longest* = 4097;
+
+(* The bytes of the pattern files. *)
+PROCEDURE Pattern*(i: INTEGER): INTEGER;
+BEGIN RETURN (i * 7 + 3) MOD 256 END Pattern;
+
+(* The bytes of stream, 11H 22H 33H and so on. *)
+PROCEDURE Stream*(k: INTEGER): INTEGER;
+BEGIN RETURN (k + 1) * 17 MOD 256 END Stream;
+
+PROCEDURE Fresh(VAR h: H.Handle; path: STRING);
+BEGIN ASSERT(H.Create(h, path) = 0) END Fresh;
+
+PROCEDURE Add(VAR h: H.Handle; data: ARRAY OF BYTE; count: INTEGER);
+VAR at, moved, reason: INTEGER;
+BEGIN
+  at := 0;
+  WHILE at < count DO
+    ASSERT(H.WriteSome(h, data, at, count - at, moved, reason) = 0); INC(at, moved)
+  END
+END Add;
+
+PROCEDURE Many(VAR h: H.Handle; byte, count: INTEGER);
+VAR block: ARRAY 512 OF BYTE; i, n: INTEGER;
+BEGIN
+  FOR i := 0 TO LEN(block) - 1 DO block[i] := byte END;
+  WHILE count > 0 DO
+    IF count > LEN(block) THEN n := LEN(block) ELSE n := count END;
+    Add(h, block, n); DEC(count, n)
+  END
+END Many;
+
+PROCEDURE Make(path: STRING; data: ARRAY OF BYTE);
+VAR h: H.Handle;
+BEGIN Fresh(h, path); Add(h, data, LEN(data)); ASSERT(H.Close(h) = 0) END Make;
+
+PROCEDURE Blank(path: STRING);
+VAR h: H.Handle;
+BEGIN Fresh(h, path); ASSERT(H.Close(h) = 0) END Blank;
+
+PROCEDURE Folder(path: STRING);
+VAR why: INTEGER;
+BEGIN why := D.Create(path); ASSERT((why = 0) OR (why = 4)) END Folder;
+
+PROCEDURE Patterned(size: INTEGER);
+VAR h: H.Handle; data: ARRAY Longest OF BYTE; i: INTEGER;
+BEGIN
+  FOR i := 0 TO size - 1 DO data[i] := Pattern(i) END;
+  Fresh(h, "pattern-" + Text.FromInt(size)); Add(h, data, size); ASSERT(H.Close(h) = 0)
+END Patterned;
+
+PROCEDURE Frame(path: STRING; count, copies: INTEGER);
+VAR h: H.Handle; whole: ARRAY 5 OF BYTE; i: INTEGER;
+BEGIN
+  whole := "00 03 41 42 43"::hex; Fresh(h, path);
+  FOR i := 1 TO copies DO Add(h, whole, count) END;
+  ASSERT(H.Close(h) = 0)
+END Frame;
+
+(* For IO.Files. *)
+PROCEDURE Files*;
+VAR h: H.Handle; i: INTEGER; stream: ARRAY 10 OF BYTE;
+BEGIN
+  Make("abc", "abc"::bytes); Blank("empty"); Make("other", "z"::bytes); Make("three", "a\nb\nc\n"::bytes);
+  Make("café config", "name=café\r\nport=443"::bytes);
+  Make("invalid", "61 E2 82 0A FF 0A 7A 0A"::hex); Make("binary", "00 FF 0D 0A"::hex);
+  Fresh(h, "cross"); Many(h, 120, 511); Add(h, "F0 9F 99 82"::hex, 4); ASSERT(H.Close(h) = 0);
+  Fresh(h, "unfinished"); Many(h, 120, 511); Add(h, "F0 9F 99"::hex, 3); ASSERT(H.Close(h) = 0);
+  Fresh(h, "exact"); Many(h, 97, 512); Many(h, 98, 512); Many(h, 99, 1); ASSERT(H.Close(h) = 0);
+  Fresh(h, "split"); Many(h, 120, 511); Add(h, "\r\ny"::bytes, 3); ASSERT(H.Close(h) = 0);
+  (* CR after 4095 bytes ends a block of 512. One byte too many on line
+     three must leave the last, unfinished line alone. *)
+  Fresh(h, "limits");
+  FOR i := 4095 TO 4097 DO Many(h, 120, i); Add(h, "\r\n"::bytes, 2) END;
+  Many(h, 121, 4096); ASSERT(H.Close(h) = 0);
+  Fresh(h, "huge"); Add(h, "a\n"::bytes, 2); Many(h, 120, 1000000); Add(h, "0A FF 0A 62 0A"::hex, 5);
+  ASSERT(H.Close(h) = 0);
+  Patterned(0); Patterned(1); Patterned(511); Patterned(512); Patterned(513);
+  Patterned(4095); Patterned(4096); Patterned(4097);
+  Make("target", "old"::bytes);
+  Folder("collision"); Folder("leak"); Folder("orphans"); Folder("opfaults");
+  Folder("ops"); Folder("ops/dir"); Make("ops/dir/inner", "in"::bytes); Make("ops/keep", "keep"::bytes);
+  FOR i := 0 TO 9 DO stream[i] := Stream(i) END;
+  Make("stream", stream);
+  Frame("frame-0", 0, 1); Frame("frame-1", 1, 1); Frame("frame-2", 2, 1); Frame("frame-3", 3, 1);
+  Frame("frame-4", 4, 1); Frame("frame-5", 5, 1); Frame("two-frames", 5, 2);
+  World.Files
+END Files;
+
+(* For IO.Directories. *)
+PROCEDURE Directories*;
+BEGIN
+  Folder("tree"); Folder("tree/src"); Folder("tree/src/lib"); Folder("tree/build");
+  Make("tree/src/a.ob", "ab"::bytes); Blank("tree/src/lib/b.ob"); Make("tree/build/generated.ob", "four"::bytes);
+  Make("tree/README", "1234567"::bytes); Blank("tree/.env"); Folder("empty");
+  Folder("unicode"); Folder("unicode/é"); Blank("unicode/é/🙂");
+  Folder("swap"); Folder("swap/src"); Folder("outside"); Make("outside/secret", "keep"::bytes);
+  World.Directories
+END Directories;
+END Fixtures.

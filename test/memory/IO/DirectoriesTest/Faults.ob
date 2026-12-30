@@ -1,0 +1,49 @@
+MODULE IO.DirectoriesTest;
+IMPORT D := IO.Directories, Disk, Fixtures, H := Host.Directories, IO;
+
+(* A directory becomes a link to another place after Next named it and before
+   the walk goes into it. The walk must not follow. *)
+PROCEDURE Mutation;
+VAR l: D.Limits; c: D.Cursor; e: D.Entry;
+BEGIN
+  Limits(l,8,100,256); ASSERT(D.Walk(c,"swap",l) = IO.Ok);
+  ASSERT(D.Next(c,e) & (e.name = "src")); ASSERT(H.Live() = 1);
+  Disk.Move("swap/src","moved"); Disk.PutLink("swap/src","../outside");
+  ASSERT(~D.Next(c,e)); ASSERT((D.Status(c) = IO.Failed) & (e.name = "src"));
+  ASSERT((D.Reason(c) = D.LinkRefused) OR (D.Reason(c) = D.NotDirectory));
+  ASSERT(D.Close(c) = IO.Ok);
+  Metadata("swap/src",D.Link,0); Metadata("moved",D.Directory,0); Metadata("outside/secret",D.Regular,4)
+END Mutation;
+
+(* One removal fails with a reason of the host. The directory is still there
+   after each failure, and can then be removed. *)
+PROCEDURE Faulted(reason, expected: INTEGER);
+VAR why: INTEGER; info: D.Info;
+BEGIN
+  H.FailRemove(reason); why := -7;
+  ASSERT((D.Remove("faulted",why) = IO.Failed) & (why = expected));
+  ASSERT((D.Inspect("faulted",info,why) = IO.Ok) & (info.kind = D.Directory))
+END Faulted;
+
+PROCEDURE Faults;
+VAR why: INTEGER;
+BEGIN
+  ASSERT(D.Create("faulted",why) = IO.Ok);
+  Faulted(5,D.Denied); Faulted(8,D.Busy); Faulted(16,D.NotEmpty); Faulted(12,D.Unsupported);
+  Faulted(13,D.HostError); Faulted(3,D.Missing); Faulted(7,D.LinkRefused); Faulted(6,D.NotDirectory);
+  Faulted(99,D.HostError); Faulted(-1,D.HostError);
+  ASSERT((D.Remove("faulted",why) = IO.Ok) & (why = D.None))
+END Faults;
+
+PROCEDURE Everything*;
+BEGIN Portable; Mutation; Unreadable; Faults; Settled END Everything;
+
+PROCEDURE TestSwappedDirectory*;
+BEGIN Fixtures.Directories; Mutation; Settled END TestSwappedDirectory;
+
+PROCEDURE TestUnreadableName*;
+BEGIN Fixtures.Directories; Unreadable END TestUnreadableName;
+
+PROCEDURE TestRemovalFaults*;
+BEGIN Fixtures.Directories; Faults; Settled END TestRemovalFaults;
+END IO.DirectoriesTest.

@@ -1,0 +1,58 @@
+MODULE IO.FilesTest;
+IMPORT IO, Fixtures, F := IO.Files, M := Bytes.Managed, Text;
+
+(* The rule for ReadAll, written here with the numbers of the documented
+   interface and not with its names: a negative limit is refused, a file
+   larger than the limit is refused while reading, and any other is whole. *)
+PROCEDURE Pattern(size: INTEGER; VAR value: BYTES);
+VAR buf: ARRAY Fixtures.Longest OF BYTE; i: INTEGER;
+BEGIN
+  FOR i := 0 TO size - 1 DO buf[i] := Fixtures.Pattern(i) END;
+  ASSERT(M.Freeze(buf, size, value) = M.Ok)
+END Pattern;
+
+PROCEDURE Matches(value: BYTES; size: INTEGER): BOOLEAN;
+VAR i: INTEGER; ok: BOOLEAN;
+BEGIN
+  ok := LEN(value) = size; i := 0;
+  WHILE ok & (i < size) DO ok := value[i] = Fixtures.Pattern(i); INC(i) END;
+  RETURN ok
+END Matches;
+
+PROCEDURE ReadCase(size, limit: INTEGER);
+VAR data, keep: BYTES; report: F.Report; status: INTEGER;
+BEGIN
+  keep := Text.Encode("keep"); data := keep; Preset(report);
+  status := F.ReadAll("pattern-" + Text.FromInt(size), limit, data, report);
+  IF limit < 0 THEN ASSERT(status = IO.Failed); Same(report, status, 1, 2, 0, 0, 0)
+  ELSIF size > limit THEN ASSERT(status = IO.Failed); Same(report, status, 3, 10, 0, 0, 0)
+  ELSE ASSERT(status = IO.Ok); Same(report, status, 0, 0, 0, 0, 0)
+  END;
+  IF status = IO.Ok THEN ASSERT(Matches(data, size)) ELSE ASSERT(data = keep) END
+END ReadCase;
+
+PROCEDURE ReadMatrix;
+VAR sizes: ARRAY 8 OF INTEGER; i: INTEGER;
+BEGIN
+  sizes[0] := 0; sizes[1] := 1; sizes[2] := 511; sizes[3] := 512;
+  sizes[4] := 513; sizes[5] := 4095; sizes[6] := 4096; sizes[7] := 4097;
+  FOR i := 0 TO LEN(sizes) - 1 DO
+    ReadCase(sizes[i], sizes[i] - 1); ReadCase(sizes[i], sizes[i]); ReadCase(sizes[i], sizes[i] + 1)
+  END
+END ReadMatrix;
+
+PROCEDURE ReplaceCase(size: INTEGER);
+VAR value, seen: BYTES; report: F.Report; status: INTEGER; path: STRING;
+BEGIN
+  Pattern(size, value); Preset(report); path := "out-" + Text.FromInt(size);
+  status := F.Replace(path, value, report);
+  ASSERT(status = IO.Ok); Same(report, status, 0, 0, 0, 0, 2); ASSERT(Matches(value, size));
+  ASSERT(F.ReadAll(path, size, seen, report) = IO.Ok); ASSERT(Matches(seen, size))
+END ReplaceCase;
+
+PROCEDURE Sizes;
+BEGIN
+  ReadMatrix;
+  ReplaceCase(0); ReplaceCase(1); ReplaceCase(4095); ReplaceCase(4096); ReplaceCase(4097)
+END Sizes;
+END IO.FilesTest.

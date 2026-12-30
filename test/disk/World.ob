@@ -1,0 +1,13 @@
+MODULE World;
+
+(* On the real file system run.sh makes the links, the pipes, the name that
+   is not UTF-8 and the sealed directory before the program starts. *)
+PROCEDURE Files*;
+END Files;
+
+PROCEDURE Directories*;
+END Directories;
+
+PROCEDURE Leftover*(): BOOLEAN;
+BEGIN RETURN FALSE END Leftover;
+END World.

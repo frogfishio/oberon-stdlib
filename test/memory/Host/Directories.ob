@@ -1,0 +1,139 @@
+MODULE Host.Directories;
+IMPORT Disk;
+
+(* Host.Directories for tests, on the tree of Disk. Next gives . and .. as a
+   system may do. FailRemove makes the next removal fail. *)
+CONST
+  None = 0; InvalidPath = 1; Missing = 3; Exists = 4; Denied = 5; NotDirectory = 6; LinkRefused = 7;
+  Unrepresentable = 11; NotEmpty = 16;
+TYPE Handle* = RECORD node: Disk.Node; at: INTEGER; current: Disk.Entry; name: STRING END;
+VAR live, refusal: INTEGER;
+
+PROCEDURE Live*(): INTEGER;
+BEGIN RETURN live END Live;
+
+PROCEDURE FailRemove*(reason: INTEGER);
+BEGIN refusal := reason END FailRemove;
+
+PROCEDURE Separator*(): CHAR;
+BEGIN RETURN "/" END Separator;
+
+PROCEDURE IsSeparator*(c: CHAR): BOOLEAN;
+BEGIN RETURN c = "/" END IsSeparator;
+
+PROCEDURE Why(found: INTEGER): INTEGER;
+VAR reason: INTEGER;
+BEGIN
+  IF found = Disk.Found THEN reason := None
+  ELSIF found = Disk.Missing THEN reason := Missing
+  ELSIF found = Disk.NotDirectory THEN reason := NotDirectory
+  ELSE reason := LinkRefused
+  END;
+  RETURN reason
+END Why;
+
+(* A separator at the end would follow a final link. *)
+PROCEDURE Ambiguous(path: STRING): BOOLEAN;
+BEGIN RETURN (LEN(path) > 1) & (path[LEN(path) - 1] = "/") END Ambiguous;
+
+PROCEDURE Create*(path: STRING): INTEGER;
+VAR reason: INTEGER; dir, node: Disk.Node; name: STRING;
+BEGIN
+  reason := Why(Disk.Resolve(path, FALSE, dir, name, node));
+  IF reason = None THEN reason := Exists
+  ELSIF (reason = Missing) & (dir # NIL) THEN
+    IF dir.sealed THEN reason := Denied
+    ELSE Disk.Attach(dir, name, Disk.New(Disk.Directory)); reason := None
+    END
+  END;
+  RETURN reason
+END Create;
+
+PROCEDURE Remove*(path: STRING): INTEGER;
+VAR reason: INTEGER; dir, node: Disk.Node; name: STRING;
+BEGIN
+  reason := refusal; refusal := None;
+  IF reason = None THEN reason := Why(Disk.Resolve(path, FALSE, dir, name, node));
+    IF reason = None THEN
+      IF node.kind = Disk.Link THEN reason := LinkRefused
+      ELSIF node.kind # Disk.Directory THEN reason := NotDirectory
+      ELSIF node.entries # NIL THEN reason := NotEmpty
+      ELSIF dir.sealed THEN reason := Denied
+      ELSE Disk.Detach(dir, name)
+      END
+    END
+  END;
+  RETURN reason
+END Remove;
+
+PROCEDURE Inspect*(path: STRING; VAR kind, size: INTEGER): INTEGER;
+VAR reason: INTEGER; dir, node: Disk.Node; name: STRING;
+BEGIN
+  IF Ambiguous(path) THEN reason := InvalidPath
+  ELSE
+    reason := Why(Disk.Resolve(path, FALSE, dir, name, node));
+    IF reason = None THEN kind := node.kind; size := node.size END
+  END;
+  RETURN reason
+END Inspect;
+
+PROCEDURE Start(VAR h: Handle; node: Disk.Node): INTEGER;
+VAR reason: INTEGER;
+BEGIN
+  IF node.kind = Disk.Directory THEN
+    h.node := node; h.at := 0; h.current := NIL; Disk.Hold(node); INC(live); reason := None
+  ELSE reason := NotDirectory
+  END;
+  RETURN reason
+END Start;
+
+PROCEDURE Open*(VAR h: Handle; path: STRING): INTEGER;
+VAR reason: INTEGER; dir, node: Disk.Node; name: STRING;
+BEGIN
+  IF Ambiguous(path) THEN reason := InvalidPath
+  ELSE
+    reason := Why(Disk.Resolve(path, FALSE, dir, name, node));
+    IF reason = None THEN reason := Start(h, node) END
+  END;
+  RETURN reason
+END Open;
+
+(* By the name that Next gave, so an entry that was swapped since is seen. *)
+PROCEDURE OpenChild*(VAR child, parent: Handle): INTEGER;
+VAR reason: INTEGER; e: Disk.Entry;
+BEGIN
+  e := Disk.Lookup(parent.node, parent.name);
+  IF e = NIL THEN reason := Missing ELSE reason := Start(child, e.node) END;
+  RETURN reason
+END OpenChild;
+
+PROCEDURE Next*(VAR h: Handle; VAR name: STRING; VAR ended: BOOLEAN): INTEGER;
+VAR reason: INTEGER;
+BEGIN
+  reason := None; ended := FALSE; INC(h.at);
+  IF h.at = 1 THEN name := "."
+  ELSIF h.at = 2 THEN name := ".."
+  ELSE
+    IF h.at = 3 THEN h.current := h.node.entries ELSIF h.current # NIL THEN h.current := h.current.next END;
+    IF h.current = NIL THEN ended := TRUE
+    ELSIF h.current.unreadable THEN reason := Unrepresentable
+    ELSE name := h.current.name; h.name := name
+    END
+  END;
+  RETURN reason
+END Next;
+
+PROCEDURE Kind*(VAR h: Handle; VAR kind: INTEGER): INTEGER;
+VAR reason: INTEGER; e: Disk.Entry;
+BEGIN
+  e := Disk.Lookup(h.node, h.name); reason := None;
+  IF e = NIL THEN reason := Missing ELSE kind := e.node.kind END;
+  RETURN reason
+END Kind;
+
+PROCEDURE Close*(VAR h: Handle): INTEGER;
+BEGIN
+  ASSERT(h.node # NIL); Disk.Release(h.node); h.node := NIL; DEC(live);
+  RETURN None
+END Close;
+END Host.Directories.

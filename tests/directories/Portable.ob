@@ -1,4 +1,0 @@
-MODULE Main;
-PROCEDURE main*(): INTEGER;
-BEGIN Native; RETURN 0 END main;
-END Main.

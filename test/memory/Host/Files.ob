@@ -1,0 +1,408 @@
+MODULE Host.Files;
+IMPORT Disk;
+
+(* Host.Files for tests, on the tree of Disk. It keeps the contract of the
+   built-in module of this name and fails on request: Config, Writes,
+   FailRead and Ops choose the failures, Calls counts what the module under
+   test asked for. One transfer moves at most 512 bytes. *)
+CONST
+  NotPublished* = 1; Published* = 2; Unknown* = 3;
+  (* What a transfer returns. *)
+  Ok = 0; End = 1; NoSpace = 4; Failed = 6;
+  (* Reasons. *)
+  None = 0; InvalidPath = 1; InvalidLimit = 2; Missing = 3; Exists = 4; Denied = 5; IsDirectory = 6;
+  WrongMode = 7; Inactive = 9; StorageFull = 11; Unsupported = 12; Other = 13;
+  (* Modes. *)
+  Reading = 0; Exclusive = 1; Truncating = 2; Appending = 3; Staging = 4;
+  (* For Calls. 8 to 14 are Size, Seek, Truncate, Sync, Remove, Rename and InstallDurable. *)
+  Opens* = 0; Reads* = 1; Closes* = 2; WritesMade* = 3; Installs* = 4; Cleanups* = 5; Stages* = 6; LastSlot* = 7;
+  (* For the fault of Writes. *)
+  NoProgress* = 1;      (* success with no byte *)
+  TooMany* = 2;         (* success with one byte more than was offered *)
+  BytesAndFailure* = 3; (* a failure with a byte *)
+  NoStage* = 4;         (* CreateStage is unsupported *)
+  NotInstalled* = 5;    (* Install fails and changes nothing *)
+  InDoubt* = 6;         (* Install moves the file and then fails *)
+  NoCleanup* = 7;       (* Cleanup is denied *)
+  Contradiction* = 8;   (* Install reports a failure and Published *)
+  Nothing* = 9;         (* Install reports no failure and no publication *)
+  Slots = 256;
+TYPE
+  Handle* = RECORD key: INTEGER END;
+  Stage* = RECORD key: INTEGER END;
+VAR
+  slots: ARRAY Slots OF RECORD node: Disk.Node; pos, mode: INTEGER END;
+  stages: ARRAY Slots OF RECORD
+    dir, node: Disk.Node; name, target: STRING;
+    synced: INTEGER (* 0 not synced, 1 synced, else minus the first failure *)
+  END;
+  calls: ARRAY 15 OF INTEGER;
+  maxRead, failAt, maxWrite, budget, fault, opFault, opReason: INTEGER;
+  failReads, failCloses: BOOLEAN;
+
+(* ---- What a test asks for ---- *)
+
+(* limit: the most bytes of one read, 0 for 512. *)
+PROCEDURE Config*(limit: INTEGER; readsFail, closesFail: BOOLEAN);
+BEGIN maxRead := limit; failReads := readsFail; failCloses := closesFail END Config;
+
+(* Only the read number at from now on fails. 0 for none. *)
+PROCEDURE FailRead*(at: INTEGER);
+BEGIN
+  IF at > 0 THEN failAt := calls[Reads] + at ELSE failAt := 0 END
+END FailRead;
+
+(* limit: the most bytes of one write, 0 for 512, and -1 for one byte, two
+   and then one again. space: the bytes left on the disk, -1 for no end.
+   Counts writes, installs and cleanups from 0 again. *)
+PROCEDURE Writes*(limit, space, how: INTEGER);
+BEGIN
+  maxWrite := limit; budget := space; fault := how;
+  calls[WritesMade] := 0; calls[Installs] := 0; calls[Cleanups] := 0
+END Writes;
+
+(* op: 1 Size, 2 Seek, 3 Truncate, 4 Sync, 5 Remove, 6 Rename and 7 the
+   directory of InstallDurable fail with this reason. 8: Size succeeds with a
+   negative size. 0: nothing fails. *)
+PROCEDURE Ops*(op, reason: INTEGER);
+BEGIN opFault := op; opReason := reason END Ops;
+
+PROCEDURE Calls*(which: INTEGER): INTEGER;
+VAR i, n: INTEGER;
+BEGIN
+  n := calls[which];
+  IF which = Stages THEN
+    n := 0;
+    FOR i := 0 TO Slots - 1 DO IF stages[i].node # NIL THEN INC(n) END END
+  END;
+  RETURN n
+END Calls;
+
+PROCEDURE StageName*(n: INTEGER): STRING;
+BEGIN RETURN ".ob-stage-" + STR(CHR(ORD("0") + n)) END StageName;
+
+(* ---- Host.Files ---- *)
+
+PROCEDURE Why(found: INTEGER): INTEGER;
+VAR reason: INTEGER;
+BEGIN
+  IF found = Disk.Found THEN reason := None
+  ELSIF (found = Disk.Missing) OR (found = Disk.NotDirectory) THEN reason := Missing
+  ELSE reason := InvalidPath
+  END;
+  RETURN reason
+END Why;
+
+PROCEDURE Refused(n: Disk.Node): INTEGER;
+VAR reason: INTEGER;
+BEGIN
+  IF n.kind = Disk.Directory THEN reason := IsDirectory
+  ELSIF n.kind = Disk.File THEN reason := None
+  ELSE reason := Unsupported
+  END;
+  RETURN reason
+END Refused;
+
+(* The lowest free place, so that a closed handle's place is used again. *)
+PROCEDURE Take(VAR h: Handle; node: Disk.Node; mode: INTEGER);
+VAR i: INTEGER;
+BEGIN
+  i := 0;
+  WHILE (slots[i].node # NIL) OR (stages[i].node # NIL) DO INC(i) END;
+  slots[i].node := node; slots[i].mode := mode; slots[i].pos := 0; Disk.Hold(node);
+  h.key := i + 1; INC(calls[Opens]); calls[LastSlot] := h.key
+END Take;
+
+PROCEDURE Enter(VAR h: Handle; path: STRING; mode: INTEGER): INTEGER;
+VAR dir, node: Disk.Node; name: STRING; reason: INTEGER;
+BEGIN
+  reason := Why(Disk.Resolve(path, mode # Exclusive, dir, name, node));
+  IF reason = None THEN
+    IF mode = Exclusive THEN reason := Exists ELSE reason := Refused(node) END;
+    IF (reason = None) & (mode = Truncating) THEN Disk.Resize(node, 0) END
+  ELSIF (reason = Missing) & (dir # NIL) & (mode # Reading) THEN
+    IF dir.sealed THEN reason := Denied
+    ELSE node := Disk.New(Disk.File); Disk.Attach(dir, name, node); reason := None
+    END
+  END;
+  IF reason = None THEN Take(h, node, mode) END;
+  RETURN reason
+END Enter;
+
+PROCEDURE OpenRead*(VAR h: Handle; path: STRING): INTEGER;
+BEGIN RETURN Enter(h, path, Reading) END OpenRead;
+
+PROCEDURE Create*(VAR h: Handle; path: STRING): INTEGER;
+BEGIN RETURN Enter(h, path, Exclusive) END Create;
+
+PROCEDURE OpenTruncate*(VAR h: Handle; path: STRING): INTEGER;
+BEGIN RETURN Enter(h, path, Truncating) END OpenTruncate;
+
+PROCEDURE OpenAppend*(VAR h: Handle; path: STRING): INTEGER;
+BEGIN RETURN Enter(h, path, Appending) END OpenAppend;
+
+PROCEDURE ReadSome*(VAR h: Handle; VAR bytes: ARRAY OF BYTE; start, count: INTEGER; VAR moved, reason: INTEGER): INTEGER;
+VAR status: INTEGER;
+BEGIN
+  INC(calls[Reads]); moved := 0; reason := None;
+  IF failReads OR (calls[Reads] = failAt) THEN status := Failed; reason := Denied
+  ELSE
+    IF count > 512 THEN count := 512 END;
+    IF (maxRead > 0) & (count > maxRead) THEN count := maxRead END;
+    moved := Disk.Read(slots[h.key - 1].node, slots[h.key - 1].pos, bytes, start, count);
+    INC(slots[h.key - 1].pos, moved);
+    IF moved = 0 THEN status := End ELSE status := Ok END
+  END;
+  RETURN status
+END ReadSome;
+
+PROCEDURE WriteSome*(VAR h: Handle; bytes: ARRAY OF BYTE; start, count: INTEGER; VAR moved, reason: INTEGER): INTEGER;
+VAR status, i: INTEGER;
+BEGIN
+  INC(calls[WritesMade]); moved := 0; reason := None; status := Ok; i := h.key - 1;
+  IF count > 512 THEN count := 512 END;
+  IF fault = NoProgress THEN moved := 0
+  ELSIF fault = TooMany THEN moved := count + 1
+  ELSIF fault = BytesAndFailure THEN moved := 1; status := Failed
+  ELSE
+    IF maxWrite > 0 THEN moved := maxWrite
+    ELSIF maxWrite = 0 THEN moved := 512
+    ELSIF calls[WritesMade] = 2 THEN moved := 2
+    ELSE moved := 1
+    END;
+    IF moved > count THEN moved := count END;
+    IF (budget >= 0) & (moved > budget) THEN moved := budget END;
+    IF moved = 0 THEN status := NoSpace; reason := StorageFull
+    ELSE
+      IF budget >= 0 THEN DEC(budget, moved) END;
+      IF slots[i].mode = Appending THEN slots[i].pos := slots[i].node.size END;
+      Disk.Write(slots[i].node, slots[i].pos, bytes, start, moved);
+      INC(slots[i].pos, moved)
+    END
+  END;
+  IF stages[i].synced = 1 THEN stages[i].synced := 0 END;
+  IF (reason # None) & (stages[i].synced = 0) THEN stages[i].synced := -reason END;
+  RETURN status
+END WriteSome;
+
+(* The handle is gone even when the close fails. *)
+PROCEDURE Close*(VAR h: Handle): INTEGER;
+VAR reason: INTEGER;
+BEGIN
+  INC(calls[Closes]);
+  ASSERT(slots[h.key - 1].node # NIL);
+  Disk.Release(slots[h.key - 1].node); slots[h.key - 1].node := NIL;
+  IF failCloses THEN reason := Other ELSE reason := None END;
+  RETURN reason
+END Close;
+
+(* Counts an operation and tells whether it is to fail. *)
+PROCEDURE Asked(op: INTEGER): INTEGER;
+VAR reason: INTEGER;
+BEGIN
+  INC(calls[7 + op]);
+  IF opFault = op THEN reason := opReason ELSE reason := None END;
+  RETURN reason
+END Asked;
+
+PROCEDURE Size*(VAR h: Handle; VAR size: INTEGER): INTEGER;
+VAR reason: INTEGER;
+BEGIN
+  reason := Asked(1);
+  IF opFault = 8 THEN size := -5
+  ELSIF reason = None THEN size := slots[h.key - 1].node.size
+  END;
+  RETURN reason
+END Size;
+
+PROCEDURE Seek*(VAR h: Handle; offset: INTEGER): INTEGER;
+VAR reason: INTEGER;
+BEGIN
+  reason := Asked(2);
+  IF offset < 0 THEN reason := InvalidLimit
+  ELSIF slots[h.key - 1].mode = Appending THEN reason := WrongMode
+  ELSIF reason = None THEN slots[h.key - 1].pos := offset
+  END;
+  RETURN reason
+END Seek;
+
+PROCEDURE Truncate*(VAR h: Handle; length: INTEGER): INTEGER;
+VAR reason, mode: INTEGER;
+BEGIN
+  reason := Asked(3); mode := slots[h.key - 1].mode;
+  IF length < 0 THEN reason := InvalidLimit
+  ELSIF (mode = Reading) OR (mode = Appending) THEN reason := WrongMode
+  ELSE
+    IF stages[h.key - 1].synced = 1 THEN stages[h.key - 1].synced := 0 END;
+    IF reason = None THEN Disk.Resize(slots[h.key - 1].node, length) END
+  END;
+  RETURN reason
+END Truncate;
+
+PROCEDURE Sync*(VAR h: Handle): INTEGER;
+VAR reason, i: INTEGER;
+BEGIN
+  reason := Asked(4); i := h.key - 1;
+  IF slots[i].mode = Reading THEN reason := WrongMode
+  ELSIF stages[i].node # NIL THEN
+    IF stages[i].synced < 0 THEN reason := -stages[i].synced
+    ELSIF reason = None THEN stages[i].synced := 1
+    ELSE stages[i].synced := -reason
+    END
+  END;
+  RETURN reason
+END Sync;
+
+(* The path names an entry: no separator at the end, and not . or .. *)
+PROCEDURE Named(path: STRING): BOOLEAN;
+VAR i, first: INTEGER;
+BEGIN
+  first := 0;
+  FOR i := 0 TO LEN(path) - 1 DO IF path[i] = "/" THEN first := i + 1 END END;
+  RETURN (first < LEN(path))
+    & ~((path[first] = ".") & ((first = LEN(path) - 1) OR ((first = LEN(path) - 2) & (path[first + 1] = "."))))
+END Named;
+
+PROCEDURE Remove*(path: STRING): INTEGER;
+VAR reason: INTEGER; dir, node: Disk.Node; name: STRING;
+BEGIN
+  reason := Asked(5);
+  IF ~Named(path) THEN reason := InvalidPath
+  ELSIF reason = None THEN
+    reason := Why(Disk.Resolve(path, FALSE, dir, name, node));
+    IF reason = None THEN
+      IF node.kind = Disk.Directory THEN reason := IsDirectory
+      ELSIF dir.sealed THEN reason := Denied
+      ELSE Disk.Detach(dir, name)
+      END
+    END
+  END;
+  RETURN reason
+END Remove;
+
+(* Puts node at name in dir in one step. *)
+PROCEDURE Place(from: Disk.Node; old: STRING; node, dir: Disk.Node; name: STRING);
+BEGIN
+  Disk.Hold(node); Disk.Detach(from, old);
+  IF Disk.Lookup(dir, name) # NIL THEN Disk.Detach(dir, name) END;
+  Disk.Attach(dir, name, node); Disk.Release(node)
+END Place;
+
+PROCEDURE Rename*(from, to: STRING; replace: BOOLEAN): INTEGER;
+VAR reason, there: INTEGER; dir, node, into, other: Disk.Node; name, last: STRING;
+BEGIN
+  reason := Asked(6);
+  IF ~Named(from) OR ~Named(to) THEN reason := InvalidPath
+  ELSIF reason = None THEN
+    reason := Why(Disk.Resolve(from, FALSE, dir, name, node));
+    IF reason = None THEN
+      there := Disk.Resolve(to, FALSE, into, last, other);
+      IF into = NIL THEN reason := Missing
+      ELSIF (there = Disk.Found) & ~replace THEN reason := Exists
+      ELSIF dir.sealed OR into.sealed THEN reason := Denied
+      ELSIF (there = Disk.Found) & (other.kind = Disk.Directory) THEN reason := IsDirectory
+      ELSIF node # other THEN Place(dir, name, node, into, last)
+      END
+    END
+  END;
+  RETURN reason
+END Rename;
+
+(* A stage is a new file beside the target. A name that is taken is passed over. *)
+PROCEDURE CreateStage*(VAR ticket: Stage; VAR h: Handle; path: STRING): INTEGER;
+VAR reason, n, found: INTEGER; dir, node: Disk.Node; name: STRING;
+BEGIN
+  IF ~Named(path) THEN reason := InvalidPath
+  ELSIF fault = NoStage THEN reason := Unsupported
+  ELSE
+    found := Disk.Resolve(path, FALSE, dir, name, node); reason := Why(found);
+    IF found = Disk.Found THEN
+      IF node.kind = Disk.Link THEN reason := None ELSE reason := Refused(node) END
+    ELSIF (found = Disk.Missing) & (dir # NIL) THEN reason := None
+    END;
+    IF (reason = None) & dir.sealed THEN reason := Denied END;
+    IF reason = None THEN
+      n := 0;
+      WHILE Disk.Lookup(dir, StageName(n)) # NIL DO INC(n) END;
+      node := Disk.New(Disk.File); Disk.Attach(dir, StageName(n), node);
+      Take(h, node, Staging); ticket.key := h.key;
+      Disk.Hold(node); Disk.Hold(dir);
+      stages[h.key - 1].dir := dir; stages[h.key - 1].node := node;
+      stages[h.key - 1].name := StageName(n); stages[h.key - 1].target := name;
+      stages[h.key - 1].synced := 0
+    END
+  END;
+  RETURN reason
+END CreateStage;
+
+(* The stage is still the file that CreateStage made. *)
+PROCEDURE Owned(i: INTEGER): BOOLEAN;
+VAR e: Disk.Entry;
+BEGIN
+  e := Disk.Lookup(stages[i].dir, stages[i].name);
+  RETURN (e # NIL) & (e.node = stages[i].node)
+END Owned;
+
+PROCEDURE Forget(i: INTEGER);
+BEGIN
+  Disk.Release(stages[i].node); Disk.Release(stages[i].dir);
+  stages[i].node := NIL; stages[i].dir := NIL; stages[i].synced := 0
+END Forget;
+
+PROCEDURE Install*(VAR ticket: Stage; VAR publication: INTEGER): INTEGER;
+VAR reason, i: INTEGER; e: Disk.Entry;
+BEGIN
+  INC(calls[Installs]); i := ticket.key - 1; publication := NotPublished; reason := None;
+  e := Disk.Lookup(stages[i].dir, stages[i].target);
+  IF fault = Nothing THEN publication := 0
+  ELSIF (fault = NotInstalled) OR ~Owned(i) THEN reason := Other
+  ELSIF (e # NIL) & (e.node.kind = Disk.Directory) THEN reason := IsDirectory
+  ELSE
+    Place(stages[i].dir, stages[i].name, stages[i].node, stages[i].dir, stages[i].target);
+    IF fault = InDoubt THEN reason := Other; publication := Unknown
+    ELSIF fault = Contradiction THEN reason := Denied; publication := Published
+    ELSE publication := Published; Forget(i)
+    END
+  END;
+  RETURN reason
+END Install;
+
+PROCEDURE InstallDurable*(VAR ticket: Stage; VAR publication, directoryReason: INTEGER): INTEGER;
+VAR reason, i, flushed: INTEGER;
+BEGIN
+  flushed := Asked(7); i := ticket.key - 1; publication := NotPublished; directoryReason := None;
+  IF stages[i].synced = 1 THEN
+    reason := Install(ticket, publication);
+    IF publication = Published THEN directoryReason := flushed END
+  ELSE
+    INC(calls[Installs]);
+    IF stages[i].synced < 0 THEN reason := -stages[i].synced ELSE reason := WrongMode END
+  END;
+  RETURN reason
+END InstallDurable;
+
+(* Removes the stage if it is still the one that CreateStage made. *)
+PROCEDURE Cleanup*(VAR ticket: Stage): INTEGER;
+VAR reason, i: INTEGER;
+BEGIN
+  INC(calls[Cleanups]); i := ticket.key - 1; ASSERT(stages[i].node # NIL); reason := None;
+  IF Disk.Lookup(stages[i].dir, stages[i].name) = NIL THEN reason := Missing
+  ELSIF (fault = NoCleanup) OR ~Owned(i) THEN reason := Denied
+  ELSE Disk.Detach(stages[i].dir, stages[i].name)
+  END;
+  Forget(i);
+  RETURN reason
+END Cleanup;
+
+(* Nothing is open and nothing is asked for. *)
+PROCEDURE Quiet*(): BOOLEAN;
+VAR i: INTEGER; quiet: BOOLEAN;
+BEGIN
+  quiet := Calls(Stages) = 0;
+  FOR i := 0 TO Slots - 1 DO quiet := quiet & (slots[i].node = NIL) END;
+  RETURN quiet & (calls[Opens] = calls[Closes])
+END Quiet;
+
+BEGIN
+  budget := -1
+END Host.Files.

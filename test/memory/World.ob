@@ -1,0 +1,31 @@
+MODULE World;
+IMPORT Disk, D := Host.Directories, H := Host.Files;
+
+(* The part of the fixtures that no Oberon program can make, in memory. *)
+PROCEDURE Special(path: STRING; kind: INTEGER);
+VAR n: Disk.Node;
+BEGIN n := Disk.Put(path, kind) END Special;
+
+PROCEDURE Files*;
+VAR why: INTEGER; h: H.Handle; n: Disk.Node;
+BEGIN
+  Special("pipe", Disk.Pipe); Disk.PutLink("link", "abc"); Disk.PutLink("copy-link", "abc");
+  Disk.PutLink("ops/link", "keep"); Disk.PutLink("ops/hop", "keep"); Disk.PutLink("ops/over", "keep");
+  Disk.PutLink("ops/dangling", "nowhere");
+  why := D.Create("ops/sealed"); ASSERT(H.Create(h, "ops/sealed/file") = 0);
+  n := Disk.At("ops/sealed/file"); Disk.Write(n, 0, "s"::bytes, 0, 1); ASSERT(H.Close(h) = 0);
+  n := Disk.At("ops/sealed"); n.sealed := TRUE
+END Files;
+
+PROCEDURE Directories*;
+VAR n: Disk.Node; e: Disk.Entry;
+BEGIN
+  Special("pipe", Disk.Pipe); Disk.PutLink("hollow", "empty");
+  Disk.PutLink("tree/src/back", ".."); Disk.PutLink("tree/broken", "missing");
+  Special("bad", Disk.Directory); Special("bad/x", Disk.File);
+  n := Disk.At("bad"); e := n.entries; e.unreadable := TRUE
+END Directories;
+
+PROCEDURE Leftover*(): BOOLEAN;
+BEGIN RETURN ~H.Quiet() OR (D.Live() # 0) END Leftover;
+END World.

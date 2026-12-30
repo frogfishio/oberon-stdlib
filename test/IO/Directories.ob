@@ -1,0 +1,24 @@
+MODULE IO.Directories;
+IMPORT IO;
+
+(* A part of IO.Directories that exists only in the tests. *)
+PROCEDURE Idle*(): BOOLEAN;
+BEGIN RETURN head = NIL END Idle;
+
+PROCEDURE CheckPaths*;
+BEGIN
+  ASSERT(~Valid("", FALSE) & ~Valid("", TRUE) & ~Valid("a\0b", FALSE) & ~Valid("a\0b", TRUE));
+  ASSERT(Valid("a", TRUE) & Valid("a/b", TRUE) & Valid("/a", TRUE) & Valid("..a", TRUE) & Valid(".a", TRUE) & Valid("...", TRUE));
+  ASSERT(Valid(".", FALSE) & Valid("..", FALSE) & Valid("a/", FALSE) & Valid("a/..", FALSE) & Valid("/", FALSE));
+  ASSERT(~Valid(".", TRUE) & ~Valid("..", TRUE) & ~Valid("a/", TRUE) & ~Valid("a/.", TRUE) & ~Valid("a/..", TRUE) & ~Valid("/", TRUE))
+END CheckPaths;
+
+PROCEDURE CheckLastIdentity*(path: STRING);
+VAR c, d: Cursor; saved: INTEGER;
+BEGIN
+  saved := last; last := Maximum - 1;
+  ASSERT(Open(c, path) = IO.Ok); ASSERT(c.id = Maximum);
+  ASSERT((Open(d, path) = IO.Failed) & (Reason(d) = TooLarge));
+  ASSERT(Close(c) = IO.Ok); last := saved; ASSERT(Idle())
+END CheckLastIdentity;
+END IO.Directories.

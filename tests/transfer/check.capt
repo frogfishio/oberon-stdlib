@@ -1,5 +1,5 @@
-;; One exact-transfer algorithm (IO.Transfer) across scripted, memory, ring,
-;; counting and file providers, as tests/transfer/check.py checks it.
+;; One exact-transfer algorithm (IO.Transfer) across scripted, memory, ring
+;; and counting providers. test/run.sh tests it on files, in Oberon alone.
 ;;
 ;; The oracle below is ported from check.py, which wrote it from IO-TESTS.md
 ;; and IO-TRANSFER-TESTS.md. It is first checked against the literal spec
@@ -10,9 +10,7 @@
 ;;   models stdlib: P     the oracle against the spec tables, the vectors
 ;;                        generated, the IO status names; reads only
 ;;   native stdlib: P scratch: S gritpack: G [compiler: C]
-;;                        check.py: the deterministic Host.Files fault binding
-;;   provided stdlib: P scratch: S gritpack: G [compiler: C]
-;;                        check.py --provided: the real Host.Files
+;;                        the heap-free client replays the vectors
 module Oberon::TransferCheck.
 
 use Oberon::Suite.
@@ -493,15 +491,10 @@ oracleVectors stdlib: Path -> Result[Generated] [
 ;; The test package's own src.
 src workspace: Suite::Workspace -> Text [ ret (Suite::suiteName workspace: workspace) append: "/src". ].
 
-stage workspace: Suite::Workspace host: bool -> Result[i32] [
+stage workspace: Suite::Workspace -> Result[i32] [
   try Suite::addBoth workspace: workspace.
   counting := try FileTree::join root: (workspace suite) relative: "counting".
   try Suite::addPackage workspace: workspace from: counting as: "counting".
-  host ifFalse: [
-    ;; The deterministic Linux Host.Files test binding of the files suite.
-    try Suite::copy workspace: workspace root: (workspace stdlib) relative: "tests/files/profile/HostFiles.ob"
-      to: ((Suite::stdlibName workspace: workspace) append: "/src/HostFiles.ob").
-  ].
   ret Ok { v: 0 }.
 ].
 
@@ -515,22 +508,6 @@ graph workspace: Suite::Workspace required: List[Text] -> Result[Suite::Graph] [
   try Suite::require that: (missing isEmpty) else: ("Gritpack did not resolve " append: (missing join: ", ")).
   ret Ok { v: g }.
 ].
-
-;; The bytes (k + 1) * 17 mod 256 for k below n.
-stream n: i32 -> Octets [
-  out := Octets fromHex: "".
-  bytes := (out ifOk: [ :o | o ] ifFail: [ :e | Octets fromUtf8: "" ]).
-  k := 0.
-  [ k < n ] whileTrue: [
-    v := (k + 1) * 17.
-    bytes := bytes append: (Octets fromU8: (v - ((v / 256) * 256))).
-    k := k + 1.
-  ].
-  ret bytes.
-].
-
-frame cut: i32 -> Octets [ whole := (Octets fromHex: "0003414243") ifOk: [ :o | o ] ifFail: [ :e | Octets fromUtf8: "" ].
-  ret whole sliceFrom: 0 to: cut. ].
 
 replay workspace: Suite::Workspace generated: Generated -> Result[i32] [
   count := ((generated where) count).
@@ -575,70 +552,8 @@ corrupted workspace: Suite::Workspace generated: Generated -> Result[i32] [
   ret Ok { v: 0 }.
 ].
 
-;; The file provider client needs the heap for paths.
-files workspace: Suite::Workspace host: bool rustc: Option[Path] -> Result[i32] [
-  dir := src workspace: workspace.
-  sources := try FileTree::entries root: (workspace root) prefix: dir excludedRoot: (List empty: Text).
-  (sources select: [ :e | ((e kind) = #file) & ((e path) endsWith: ".ob") ]) forEach: [ :e |
-    parts := (e path) splitOn: "/".
-    name := parts at: (parts count) - 1.
-    ((name = "Script.ob") | (name = "Frame.ob")) ifFalse: [ try Suite::drop workspace: workspace relative: (e path) ].
-  ].
-  try Suite::copy workspace: workspace root: (workspace suite) relative: "FileCases.ob" to: (dir append: "/FileCases.ob").
-  try Suite::copy workspace: workspace root: (workspace suite) relative: (host ifTrue: [ "FileHost.ob" ] ifFalse: [ "FileFaults.ob" ])
-    to: (dir append: "/Main.ob").
-  fileGraph := try graph workspace: workspace required: #( "Main", "IO.Files", "IO.Transfer", "Frame", "FileCases" ).
-  try Suite::requireProvider graph: fileGraph provider: "Host.Files" supplied: host.
-  flags := List empty: Text.
-  host ifFalse: [
-    ;; host.rs, built as a static archive by the declared rustc the entry was given
-    ;; (coordinator ruling: entry contract), linked into the client.
-    source := try FileTree::join root: (workspace stdlib) relative: "tests/files/profile/host.rs".
-    flags := try Suite::rustFixture workspace: workspace rustc: rustc source: source.
-  ].
-  try createDirectories root: (workspace root) relativePath: "fixtures" mode: 493.
-  work := try Suite::path workspace: workspace relative: "fixtures".
-  try Suite::writeOctets workspace: workspace relative: "fixtures/stream" content: (stream n: 10).
-  cut := 0.
-  [ cut < 6 ] whileTrue: [
-    try Suite::writeOctets workspace: workspace relative: ("fixtures/frame-" append: (Text from: cut))
-      content: (frame cut: cut).
-    cut := cut + 1.
-  ].
-  try Suite::writeOctets workspace: workspace relative: "fixtures/two-frames" content: ((frame cut: 5) append: (frame cut: 5)).
-  #( "", "-O" ) forEach: [ :opt |
-    args := #( "--heap-stats" ) inject: flags into: [ :all :f | all push: f ].
-    (opt isEmpty) ifFalse: [ args := args push: opt ].
-    program := try Suite::build workspace: workspace flags: args out: "transfer-test" timeout: 300s.
-    o := observeProcess program: program args: (List empty: Text) directory: work timeout: 60s
-      stdoutLimit: 16MiB stderrLimit: 16MiB.
-    stderr := ((o stderr) utf8Lossy).
-    ((stderr trimmed) isEmpty) ifFalse: [ report text: (stderr trimmed) ].
-    try Suite::require that: (((Suite::exitOf o: o) = 0) & (Suite::clean stderr: stderr))
-      else: stderr.
-    expected := #( "written", "range" ).
-    payloads := ((List empty: Octets) push: ((stream n: 4) append: (stream n: 4))) push: (stream n: 6).
-    host ifFalse: [
-      expected := (expected push: "resumed") push: "faulted".
-      payloads := (payloads push: (stream n: 8)) push: (stream n: 2).
-    ].
-    i := 0.
-    [ i < (expected count) ] whileTrue: [
-      name := expected at: i.
-      seen := try readFileOctets root: work relativePath: name maxBytes: 1MiB.
-      try Suite::require that: (((seen content) hex) = ((payloads at: i) hex))
-        else: ((name append: " holds ") append: ((seen content) hex)).
-      try Suite::drop workspace: workspace relative: ("fixtures/" append: name).
-      i := i + 1.
-    ].
-  ].
-  mode := host ifTrue: [ "real Host.Files" ] ifFalse: [ "the deterministic Host.Files fault binding" ].
-  report text: (("File provider passed with " append: mode) append: " at both optimization levels").
-  ret Ok { v: 0 }.
-].
-
-inside workspace: Suite::Workspace host: bool generated: Generated rustc: Option[Path] -> Result[Text] [
-  try stage workspace: workspace host: host.
+inside workspace: Suite::Workspace generated: Generated -> Result[Text] [
+  try stage workspace: workspace.
   try Suite::write workspace: workspace relative: ((src workspace: workspace) append: "/Vectors.ob") content: (generated source).
   g := try graph workspace: workspace required: #( "Main", "IO.Transfer", "IO.Memory", "IO.Buffered",
     "Counting", "Script", "Frame", "Vectors" ).
@@ -649,14 +564,13 @@ inside workspace: Suite::Workspace host: bool generated: Generated rustc: Option
   (workspace compiler) ifSome: [ :c | ] ifNone: [ ret Ok { v: "passed, without a compiler" } ].
   try replay workspace: workspace generated: generated.
   try corrupted workspace: workspace generated: generated.
-  try files workspace: workspace host: host rustc: rustc.
   ret Ok { v: "passed" }.
 ].
 
-run stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] host: bool rustc: Option[Path] -> Result[Text] [
+run stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
   generated := try oracleVectors stdlib: stdlib.
   w := try Suite::open stdlib: stdlib suite: "transfer" scratch: scratch gritpack: gritpack compiler: compiler.
-  ret Suite::close workspace: w outcome: (inside workspace: w host: host generated: generated rustc: rustc).
+  ret Suite::close workspace: w outcome: (inside workspace: w generated: generated).
 ].
 
 ;; --- entries ------------------------------------------------------------------------------
@@ -666,10 +580,6 @@ export models stdlib: Path -> Result[Text] [
   ret Ok { v: "passed" }.
 ].
 
-export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] rustc: Path -> Result[Text] [
-  ret run stdlib: stdlib scratch: scratch gritpack: gritpack compiler: compiler host: false rustc: Some { v: rustc }.
-].
-
-export provided stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
-  ret run stdlib: stdlib scratch: scratch gritpack: gritpack compiler: compiler host: true rustc: None.
+export native stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
+  ret run stdlib: stdlib scratch: scratch gritpack: gritpack compiler: compiler.
 ].

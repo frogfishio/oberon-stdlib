@@ -1,0 +1,7 @@
+MODULE Main;
+IMPORT D := IO.DirectoriesTest;
+
+(* All tests in one process, for a run with --heap-stats. *)
+PROCEDURE main*(): INTEGER;
+BEGIN D.Everything; RETURN 0 END main;
+END Main.

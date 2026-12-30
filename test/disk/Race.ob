@@ -1,0 +1,40 @@
+MODULE Race;
+IMPORT IO, F := IO.Files, D := IO.Directories, Text;
+
+(* Two writers and a reader, each a process of its own, on one file.
+   run.sh starts them. *)
+CONST Size = 4096;
+
+(* 41 for the writer that made the file exclusive, 42 for the other one. *)
+PROCEDURE Writer*(letter: STRING): INTEGER;
+VAR f: F.File; report: F.Report; value, seen: BYTES; i, code: INTEGER;
+BEGIN
+  value := Text.Encode(letter);
+  FOR i := 1 TO 12 DO value := value + value END;
+  IF F.Create(f, "exclusive") = IO.Ok THEN
+    ASSERT(F.Close(f) = IO.Ok); code := 41
+  ELSE ASSERT(F.Reason(f) = F.Exists); code := 42
+  END;
+  FOR i := 1 TO 40 DO
+    ASSERT(F.Replace("target", value, report) = IO.Ok);
+    ASSERT(report.publication = F.Published);
+    ASSERT(F.ReadAll("target", Size, seen, report) = IO.Ok);
+    ASSERT(LEN(seen) = Size)
+  END;
+  RETURN code
+END Writer;
+
+(* Until the file done is there, target is always one whole version. *)
+PROCEDURE Reader*(): INTEGER;
+VAR seen: BYTES; report: F.Report; i, why: INTEGER; done: BOOLEAN;
+BEGIN
+  REPEAT
+    ASSERT(D.CheckExists("done", done, why) = IO.Ok);
+    ASSERT(F.ReadAll("target", Size, seen, report) = IO.Ok); ASSERT(LEN(seen) = Size);
+    ASSERT((seen[0] = ORD("x")) OR (seen[0] = ORD("a")) OR (seen[0] = ORD("b")));
+    FOR i := 1 TO Size - 1 DO ASSERT(seen[i] = seen[0]) END
+  UNTIL done;
+  ASSERT(seen[0] # ORD("x"));
+  RETURN 0
+END Reader;
+END Race.

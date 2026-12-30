@@ -1,0 +1,221 @@
+MODULE Disk;
+
+(* A small file system in memory for tests: files, directories, symbolic
+   links, a named pipe and a directory that refuses changes. Host.Files and
+   Host.Directories of this folder work on it, so a test sees the same tree
+   through both. Only what the tests need is here. There is one user and no
+   time. An unlinked file lives until its last handle is closed. *)
+CONST
+  File* = 1; Directory* = 2; Link* = 3; Pipe* = 4;
+  Found* = 0; Missing* = 3; NotDirectory* = 20; Loop* = 40;
+  BlockSize = 4096;
+TYPE
+  Block = POINTER TO RECORD data: ARRAY BlockSize OF BYTE; next: Block END;
+  Node* = POINTER TO NodeRecord;
+  Entry* = POINTER TO EntryRecord;
+  EntryRecord = RECORD
+    name*: STRING; node*: Node; unreadable*: BOOLEAN; (* the name is not UTF-8 *)
+    next*: Entry
+  END;
+  NodeRecord = RECORD
+    kind*, size*, links*, opens*: INTEGER;
+    sealed*: BOOLEAN; (* a directory that takes and gives up no entry *)
+    target*: STRING; parent: Node; entries*: Entry;
+    blocks: Block
+  END;
+VAR root*: Node;
+
+PROCEDURE Drop(n: Node);
+VAR b: Block;
+BEGIN
+  IF (n.links = 0) & (n.opens = 0) THEN
+    WHILE n.blocks # NIL DO b := n.blocks; n.blocks := b.next; FREE(b) END;
+    FREE(n)
+  END
+END Drop;
+
+PROCEDURE Hold*(n: Node);
+BEGIN INC(n.opens) END Hold;
+
+PROCEDURE Release*(n: Node);
+BEGIN DEC(n.opens); Drop(n) END Release;
+
+PROCEDURE Lookup*(dir: Node; name: STRING): Entry;
+VAR e: Entry;
+BEGIN
+  e := dir.entries;
+  WHILE (e # NIL) & (e.name # name) DO e := e.next END;
+  RETURN e
+END Lookup;
+
+(* The last component of a path stays apart, so that a caller can make,
+   remove or replace it: dir and name say where it is or would be. For a
+   path that ends in the root, . or .. there is no name. *)
+PROCEDURE Resolve*(path: STRING; follow: BOOLEAN; VAR dir: Node; VAR name: STRING; VAR node: Node): INTEGER;
+VAR rest, part: STRING; at: Node; e: Entry; result, hops: INTEGER; more, slash: BOOLEAN;
+
+  PROCEDURE Split;
+  VAR i: INTEGER; tail: STRING;
+  BEGIN
+    i := 0; part := "";
+    WHILE (i < LEN(rest)) & (rest[i] = "/") DO INC(i) END;
+    WHILE (i < LEN(rest)) & (rest[i] # "/") DO part := part + STR(rest[i]); INC(i) END;
+    slash := i < LEN(rest);
+    WHILE (i < LEN(rest)) & (rest[i] = "/") DO INC(i) END;
+    more := i < LEN(rest);
+    WHILE i < LEN(rest) DO tail := tail + STR(rest[i]); INC(i) END;
+    rest := tail
+  END Split;
+
+BEGIN
+  rest := path; at := root; result := Found; hops := 0; name := ""; dir := NIL; node := root;
+  Split;
+  WHILE (result = Found) & (part # "") DO
+    IF (part = ".") OR (part = "..") THEN
+      IF part = ".." THEN at := at.parent END;
+      node := at; dir := NIL; name := ""; Split
+    ELSE
+      e := Lookup(at, part);
+      IF e = NIL THEN
+        result := Missing; node := NIL;
+        IF more THEN dir := NIL; name := "" ELSE dir := at; name := part END
+      ELSIF (e.node.kind = Link) & (more OR slash OR follow) THEN
+        INC(hops);
+        IF hops > 40 THEN result := Loop
+        ELSE
+          IF more THEN rest := e.node.target + "/" + rest
+          ELSIF slash THEN rest := e.node.target + "/"
+          ELSE rest := e.node.target
+          END;
+          Split
+        END
+      ELSIF (more OR slash) & (e.node.kind # Directory) THEN result := NotDirectory
+      ELSE
+        dir := at; name := part; node := e.node;
+        IF more THEN at := e.node; Split ELSE part := "" END
+      END
+    END
+  END;
+  RETURN result
+END Resolve;
+
+PROCEDURE Attach*(dir: Node; name: STRING; n: Node);
+VAR e, last: Entry;
+BEGIN
+  ASSERT((name # "") & (Lookup(dir, name) = NIL));
+  NEW(e); e.name := name; e.node := n; INC(n.links);
+  IF n.kind = Directory THEN n.parent := dir END;
+  IF dir.entries = NIL THEN dir.entries := e
+  ELSE
+    last := dir.entries;
+    WHILE last.next # NIL DO last := last.next END;
+    last.next := e
+  END
+END Attach;
+
+PROCEDURE Detach*(dir: Node; name: STRING);
+VAR e, before: Entry; n: Node;
+BEGIN
+  e := dir.entries; before := NIL;
+  WHILE e.name # name DO before := e; e := e.next END;
+  IF before = NIL THEN dir.entries := e.next ELSE before.next := e.next END;
+  n := e.node; FREE(e); DEC(n.links); Drop(n)
+END Detach;
+
+PROCEDURE New*(kind: INTEGER): Node;
+VAR n: Node;
+BEGIN NEW(n); n.kind := kind; RETURN n END New;
+
+(* Puts a new node at a path whose directory exists. *)
+PROCEDURE Put*(path: STRING; kind: INTEGER): Node;
+VAR dir, n: Node; name: STRING;
+BEGIN
+  ASSERT(Resolve(path, FALSE, dir, name, n) = Missing); ASSERT(dir # NIL);
+  n := New(kind); Attach(dir, name, n);
+  RETURN n
+END Put;
+
+PROCEDURE At*(path: STRING): Node;
+VAR dir, n: Node; name: STRING;
+BEGIN
+  IF Resolve(path, FALSE, dir, name, n) # Found THEN n := NIL END;
+  RETURN n
+END At;
+
+PROCEDURE PutLink*(path, target: STRING);
+VAR n: Node;
+BEGIN n := Put(path, Link); n.target := target END PutLink;
+
+(* Moves an entry behind the back of the module under test. *)
+PROCEDURE Move*(from, to: STRING);
+VAR dir, into, n, none: Node; name, last: STRING;
+BEGIN
+  ASSERT(Resolve(from, FALSE, dir, name, n) = Found);
+  ASSERT(Resolve(to, FALSE, into, last, none) = Missing);
+  Hold(n); Detach(dir, name); Attach(into, last, n); Release(n)
+END Move;
+
+PROCEDURE BlockAt(n: Node; index: INTEGER): Block;
+VAR b: Block; i: INTEGER;
+BEGIN
+  IF n.blocks = NIL THEN NEW(n.blocks) END;
+  b := n.blocks;
+  FOR i := 1 TO index DO
+    IF b.next = NIL THEN NEW(b.next) END;
+    b := b.next
+  END;
+  RETURN b
+END BlockAt;
+
+PROCEDURE Read*(n: Node; pos: INTEGER; VAR dst: ARRAY OF BYTE; start, count: INTEGER): INTEGER;
+VAR i: INTEGER; b: Block;
+BEGIN
+  IF pos >= n.size THEN count := 0 ELSIF count > n.size - pos THEN count := n.size - pos END;
+  FOR i := 0 TO count - 1 DO
+    IF (i = 0) OR ((pos + i) MOD BlockSize = 0) THEN b := BlockAt(n, (pos + i) DIV BlockSize) END;
+    dst[start + i] := b.data[(pos + i) MOD BlockSize]
+  END;
+  RETURN count
+END Read;
+
+(* Cuts or extends. What is beyond the size is always zero. *)
+PROCEDURE Resize*(n: Node; size: INTEGER);
+VAR i: INTEGER; b: Block;
+BEGIN
+  FOR i := size TO n.size - 1 DO
+    IF (i = size) OR (i MOD BlockSize = 0) THEN b := BlockAt(n, i DIV BlockSize) END;
+    b.data[i MOD BlockSize] := 0
+  END;
+  n.size := size
+END Resize;
+
+PROCEDURE Write*(n: Node; pos: INTEGER; src: ARRAY OF BYTE; start, count: INTEGER);
+VAR i: INTEGER; b: Block;
+BEGIN
+  FOR i := 0 TO count - 1 DO
+    IF (i = 0) OR ((pos + i) MOD BlockSize = 0) THEN b := BlockAt(n, (pos + i) DIV BlockSize) END;
+    b.data[(pos + i) MOD BlockSize] := src[start + i]
+  END;
+  IF pos + count > n.size THEN n.size := pos + count END
+END Write;
+
+PROCEDURE Empty(dir: Node);
+BEGIN
+  WHILE dir.entries # NIL DO
+    IF dir.entries.node.kind = Directory THEN Empty(dir.entries.node) END;
+    Detach(dir, dir.entries.name)
+  END
+END Empty;
+
+(* Frees the whole tree. No handle may be open. *)
+PROCEDURE Clear*;
+BEGIN
+  IF root # NIL THEN Empty(root); FREE(root); root := NIL END
+END Clear;
+
+PROCEDURE Reset*;
+BEGIN Clear; root := New(Directory); root.links := 1; root.parent := root END Reset;
+
+BEGIN
+  Reset
+END Disk.

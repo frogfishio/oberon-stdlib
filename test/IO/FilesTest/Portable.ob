@@ -1,0 +1,179 @@
+MODULE IO.FilesTest;
+IMPORT IO, World, Fixtures, Replay, MemoryReplay, HD := Host.Directories, F := IO.Files, M := IO.Memory.Lines, L := IO.Files.Lines, Text;
+
+PROCEDURE Document(path: STRING; fixture: INTEGER);
+VAR r: L.Reader;
+BEGIN
+  ASSERT(L.Open(r, path) = IO.Ok);
+  Replay.Check(r, fixture); ASSERT(L.ReadStatus(r) = IO.End);
+  ASSERT(L.Close(r) = IO.Ok)
+END Document;
+
+PROCEDURE Registry;
+VAR files: ARRAY 63 OF F.File; readers: ARRAY 63 OF L.Reader;
+    f: F.File; r: L.Reader; i, k: INTEGER;
+BEGIN
+  FOR i := 0 TO 62 DO
+    ASSERT(F.OpenRead(files[i], "empty") = IO.Ok);
+    ASSERT(L.Open(readers[i], "empty") = IO.Ok)
+  END;
+  FOR i := 0 TO 62 DO
+    k := (i * 31) MOD 63;
+    f := files[k]; r := readers[k];
+    ASSERT(F.Close(files[k]) = IO.Ok); ASSERT(L.Close(readers[k]) = IO.Ok);
+    ASSERT(F.OpenRead(files[k], "empty") = IO.Ok); ASSERT(L.Open(readers[k], "empty") = IO.Ok);
+    ASSERT(F.Close(f) = IO.Closed); ASSERT(L.Close(r) = IO.Closed)
+  END;
+  FOR i := 62 TO 0 BY -1 DO
+    ASSERT(F.Reason(files[i]) = F.None); ASSERT(L.Status(readers[i]) = L.Start);
+    ASSERT(F.Close(files[i]) = IO.Ok); ASSERT(L.Close(readers[i]) = IO.Ok)
+  END
+END Registry;
+
+PROCEDURE CopyCases;
+VAR r: F.CopyReport;
+BEGIN
+  ASSERT(F.Copy("missing", "copied", -1, r) = IO.Failed);
+  ASSERT((r.source.reason = F.InvalidLimit) & (r.bytes = 0));
+  ASSERT(F.Copy("missing", "copied", 1, r) = IO.Failed);
+  ASSERT((r.source.reason = F.Missing) & (r.destination.publication = F.NotPublished));
+  ASSERT(F.Copy("abc", "", 3, r) = IO.Failed);
+  ASSERT((r.destination.reason = F.InvalidPath) & (r.source.closeReason = F.None));
+  ASSERT(F.Copy("empty", "copied", 0, r) = IO.Ok);
+  ASSERT((r.bytes = 0) & (r.destination.publication = F.Published));
+  ASSERT(F.Copy("abc", "copied", 2, r) = IO.Failed);
+  ASSERT((r.source.reason = F.TooLarge) & (r.destination.publication = F.NotPublished));
+  Contents("copied", Text.Encode(""));
+  ASSERT(F.Copy("binary", "copied", 4, r) = IO.Ok);
+  ASSERT((r.bytes = 4) & (r.destination.publication = F.Published));
+  ASSERT(F.Copy("copied", "copied", 4, r) = IO.Ok);
+  ASSERT(F.Copy("pattern-4097", "copy-link", 4097, r) = IO.Ok);
+  ASSERT((r.bytes = 4097) & (r.source.reason = F.None))
+END CopyCases;
+
+(* The same loop on the same bytes in memory. run.sh makes MemoryReplay from
+   Replay by changing the reader and nothing else. *)
+PROCEDURE InMemory(path: STRING; fixture: INTEGER);
+VAR r: M.Reader; data: BYTES; report: F.Report;
+BEGIN
+  ASSERT(F.ReadAll(path, 1000010, data, report) = IO.Ok);
+  M.Init(r, data); MemoryReplay.Check(r, fixture); M.Clear(r)
+END InMemory;
+
+PROCEDURE LineCases;
+BEGIN
+  Document("café config", 2); Document("limits", 12); Document("invalid", 15); Document("huge", 18);
+  InMemory("café config", 2); InMemory("limits", 12); InMemory("invalid", 15); InMemory("huge", 18)
+END LineCases;
+
+PROCEDURE PrivateCases;
+BEGIN
+  F.CheckReasons; F.CheckCodes; F.CheckOutcomes; F.CheckIndex;
+  F.CheckLastIdentity("abc", "never"); F.CheckLastPosition("abc")
+END PrivateCases;
+
+(* The directory holds these names and no others. names ends each with a comma. *)
+PROCEDURE Holds(dir, names: STRING);
+VAR h: HD.Handle; name: STRING; ended: BOOLEAN; i, n, wanted, found, at: INTEGER;
+BEGIN
+  wanted := 0; n := 0; FOR i := 0 TO LEN(names) - 1 DO IF names[i] = "," THEN INC(wanted) END END;
+  ASSERT(HD.Open(h, dir) = 0); ASSERT(HD.Next(h, name, ended) = 0);
+  WHILE ~ended DO
+    IF (name # ".") & (name # "..") THEN
+      INC(n); found := 0;
+      at := Text.FindFrom("," + names, "," + name + ",", 0);
+      WHILE at >= 0 DO INC(found); at := Text.FindFrom("," + names, "," + name + ",", at + 1) END;
+      ASSERT(found = 1)
+    END;
+    ASSERT(HD.Next(h, name, ended) = 0)
+  END;
+  ASSERT(HD.Close(h) = 0); ASSERT(n = wanted)
+END Holds;
+
+PROCEDURE KindOf(path: STRING): INTEGER;
+VAR kind, size: INTEGER;
+BEGIN ASSERT(HD.Inspect(path, kind, size) = 0); RETURN kind END KindOf;
+
+(* What the management operations leave: what was written, what moved (a link
+   as a link, a file over a link) and what a refusal left alone. *)
+PROCEDURE OperationsLeft;
+BEGIN
+  Holds("ops", "dir,keep,sealed,resized,sought,cut,synced,durable,durable-empty,hopped,over,");
+  Holds("ops/dir", "inner,"); Holds("ops/sealed", "file,");
+  Contents("ops/dir/inner", Text.Encode("in")); Contents("ops/sealed/file", Text.Encode("s"));
+  Contents("ops/keep", Text.Encode("keep")); Contents("ops/resized", Text.Encode("abcd"));
+  Contents("ops/sought", Text.Encode("aXcd\0\0Y")); Contents("ops/cut", Text.Encode("ab\0\0\0\0Z\0\0"));
+  Contents("ops/synced", Text.Encode("ss")); Contents("ops/durable", Text.Encode("d3!"));
+  Contents("ops/durable-empty", Text.Encode("")); Contents("ops/over", Text.Encode("C"));
+  ASSERT((KindOf("ops/keep") = 1) & (KindOf("ops/over") = 1) & (KindOf("ops/hopped") = 3))
+END OperationsLeft;
+
+(* The tests changed none of the files that they only read. *)
+PROCEDURE Untouched;
+BEGIN
+  Contents("abc", Text.Encode("abc")); Contents("empty", Text.Encode("")); Contents("other", Text.Encode("z"));
+  Contents("three", Text.Encode("a\nb\nc\n")); Contents("café config", Text.Encode("name=café\r\nport=443"));
+  Contents("binary", BYTES("00 FF 0D 0A"::hex)); Contents("invalid", BYTES("61 E2 82 0A FF 0A 7A 0A"::hex));
+  ReadMatrix; LineCases
+END Untouched;
+
+(* Nothing is open, on either side of the host's interface. *)
+PROCEDURE Settled;
+BEGIN ASSERT(F.Idle()); ASSERT(~World.Leftover()) END Settled;
+
+PROCEDURE ReplaceTarget;
+VAR report: F.Report; value: BYTES; f: F.File;
+BEGIN
+  ASSERT(F.OpenRead(f, "missing") = IO.Failed); ASSERT(F.Reason(f) = F.Missing);
+  value := Text.Encode("a\0b"); ASSERT(F.Replace("target", value, report) = IO.Ok);
+  ASSERT(report.publication = F.Published); Contents("target", value)
+END ReplaceTarget;
+
+(* All of it in one directory, on any host. The fixtures must be there. *)
+PROCEDURE Portable*;
+BEGIN
+  PrivateCases; Registry; CopyCases; Contents("copied", BYTES("00 FF 0D 0A"::hex));
+  ASSERT(KindOf("copy-link") = 1); Contents("abc", Text.Encode("abc"));
+  Modes; Sizes; StaleFiles; StaleLines; Positions; Staged; Busy;
+  Contents("stale-old", Text.Encode("")); Contents("stale-new", Text.Encode("n"));
+  Contents("positioned", Text.Encode("1231")); Contents("staged", Text.Encode("s"));
+  Contents("staged-empty", Text.Encode("")); Contents("busy", Text.Encode("abcd"));
+  Operations; OperationsLeft; TextFiles; ReplaceTarget; LineCases; Untouched; Settled
+END Portable;
+
+PROCEDURE TestPrivate*;
+BEGIN Fixtures.Files; PrivateCases; Settled END TestPrivate;
+
+PROCEDURE TestRegistry*;
+BEGIN Fixtures.Files; Registry; Settled END TestRegistry;
+
+PROCEDURE TestCopy*;
+BEGIN Fixtures.Files; CopyCases; Untouched; Settled END TestCopy;
+
+PROCEDURE TestModes*;
+BEGIN Fixtures.Files; Modes; Untouched; Settled END TestModes;
+
+PROCEDURE TestSizes*;
+BEGIN Fixtures.Files; Sizes; Untouched; Settled END TestSizes;
+
+PROCEDURE TestStaleCopies*;
+BEGIN Fixtures.Files; StaleFiles; StaleLines; Untouched; Settled END TestStaleCopies;
+
+PROCEDURE TestPositions*;
+BEGIN Fixtures.Files; Positions; Settled END TestPositions;
+
+PROCEDURE TestStaged*;
+BEGIN Fixtures.Files; Staged; Settled END TestStaged;
+
+PROCEDURE TestBusy*;
+BEGIN Fixtures.Files; Busy; Settled END TestBusy;
+
+PROCEDURE TestOperations*;
+BEGIN Fixtures.Files; Operations; OperationsLeft; Untouched; Settled END TestOperations;
+
+PROCEDURE TestDocuments*;
+BEGIN Fixtures.Files; TextFiles; ReplaceTarget; Settled END TestDocuments;
+
+PROCEDURE TestLines*;
+BEGIN Fixtures.Files; LineCases; Settled END TestLines;
+END IO.FilesTest.

@@ -1,0 +1,120 @@
+MODULE IO.Files;
+IMPORT IO, H := Host.Files;
+
+(* A part of IO.Files that exists only in the tests. It sees what the module
+   keeps to itself. IO.FilesTest calls these procedures. *)
+
+(* No file and no replacement is left in the registries. *)
+PROCEDURE Idle*(): BOOLEAN;
+VAR i: INTEGER; idle: BOOLEAN;
+BEGIN
+  idle := pending = NIL;
+  FOR i := 0 TO LEN(roots) - 1 DO idle := idle & (roots[i] = NIL) END;
+  RETURN idle
+END Idle;
+
+(* The numbers of Host.Files on the left, those of the interface on the right. *)
+PROCEDURE CheckReasons*;
+VAR i: INTEGER;
+BEGIN
+  FOR i := 0 TO 13 DO ASSERT(Why(i) = i) END;
+  ASSERT(Why(14) = CrossDevice); ASSERT(CrossDevice = 16); ASSERT(InvalidUTF8 = 14);
+  ASSERT((Why(15) = Other) & (Why(16) = Other) & (Why(99) = Other));
+  ASSERT((Why(-1) = Other) & (Why(MaxId) = Other) & (Why(-MaxId - 1) = Other))
+END CheckReasons;
+
+PROCEDURE CheckCodes*;
+BEGIN
+  ASSERT((FromHost(0) = IO.Ok) & (FromHost(1) = IO.End) & (FromHost(3) = IO.WouldBlock));
+  ASSERT((FromHost(4) = IO.NoSpace) & (FromHost(5) = IO.Closed) & (FromHost(6) = IO.Failed));
+  ASSERT(FromHost(8) = IO.NoProgress);
+  (* A refused range was checked before the call, so 7 breaks the contract as well. *)
+  ASSERT((FromHost(2) = IO.ProviderError) & (FromHost(7) = IO.ProviderError));
+  ASSERT((FromHost(9) = IO.ProviderError) & (FromHost(-1) = IO.ProviderError) & (FromHost(MaxId) = IO.ProviderError))
+END CheckCodes;
+
+(* One answer of the host against the rules for a transfer of four bytes. *)
+PROCEDURE Answer(writing: BOOLEAN; given, moved, said, status, n, reason: INTEGER; latched, known: BOOLEAN);
+VAR p: Entry; got, count: INTEGER;
+BEGIN
+  NEW(p); p.writable := writing; p.positioned := TRUE; p.position := 10; p.reason := said; count := moved;
+  got := Outcome(p, 4, given, count);
+  ASSERT((got = status) & (count = n) & (p.reason = reason));
+  ASSERT((p.terminal # IO.Ok) = latched);
+  IF latched THEN ASSERT((p.terminal = status) & (p.cause = reason)) END;
+  ASSERT(p.positioned = known);
+  IF known THEN ASSERT(p.position = 10 + n) END;
+  FREE(p)
+END Answer;
+
+PROCEDURE CheckOutcomes*;
+VAR w: INTEGER; writing: BOOLEAN;
+BEGIN
+  FOR w := 0 TO 1 DO
+    writing := w = 1;
+    Answer(writing, IO.Ok, 1, None, IO.Ok, 1, None, FALSE, TRUE);
+    Answer(writing, IO.Ok, 4, None, IO.Ok, 4, None, FALSE, TRUE);
+    Answer(writing, IO.Ok, 0, None, IO.NoProgress, 0, Other, TRUE, TRUE);
+    Answer(writing, IO.Ok, 5, None, IO.ProviderError, 0, Other, TRUE, FALSE);
+    Answer(writing, IO.Ok, -1, None, IO.ProviderError, 0, Other, TRUE, FALSE);
+    Answer(writing, IO.Failed, 0, Denied, IO.Failed, 0, Denied, TRUE, TRUE);
+    Answer(writing, IO.Failed, 0, None, IO.Failed, 0, Other, TRUE, TRUE);
+    Answer(writing, IO.Failed, 0, 99, IO.Failed, 0, Other, TRUE, TRUE);
+    Answer(writing, IO.Failed, 1, Denied, IO.ProviderError, 0, Other, TRUE, FALSE);
+    Answer(writing, IO.WouldBlock, 0, None, IO.WouldBlock, 0, None, FALSE, TRUE);
+    Answer(writing, IO.WouldBlock, 1, None, IO.ProviderError, 0, Other, TRUE, FALSE);
+    Answer(writing, IO.InvalidRange, 0, None, IO.ProviderError, 0, Other, TRUE, FALSE)
+  END;
+  Answer(FALSE, IO.End, 0, None, IO.End, 0, None, TRUE, TRUE);
+  Answer(TRUE, IO.End, 0, None, IO.ProviderError, 0, Other, TRUE, FALSE);
+  Answer(TRUE, IO.NoSpace, 0, None, IO.NoSpace, 0, StorageFull, FALSE, TRUE);
+  Answer(FALSE, IO.NoSpace, 0, None, IO.ProviderError, 0, Other, TRUE, FALSE)
+END CheckOutcomes;
+
+(* Eight entries in one root, so that they hang below each other. Every one is
+   removed first once, and the others must still be found. *)
+PROCEDURE CheckIndex*;
+VAR p: Entry; ids: ARRAY 8 OF INTEGER; first, i, k: INTEGER; f: File;
+BEGIN
+  ASSERT(Idle());
+  ids[0] := 32; ids[1] := 64; ids[2] := 96; ids[3] := 128; ids[4] := 160; ids[5] := 2080; ids[6] := 1056;
+  ids[7] := MaxId - 31;
+  FOR first := 0 TO 7 DO
+    FOR i := 0 TO 7 DO NEW(p); p.id := ids[i]; Insert(roots[0], ids[i] DIV 32, p) END;
+    FOR k := 0 TO 7 DO
+      i := (first + k) MOD 8; f.id := ids[i];
+      p := Lookup(f); ASSERT((p # NIL) & (p.id = ids[i]));
+      ASSERT(RemoveEntry(roots[0], ids[i] DIV 32, ids[i]) = p); FREE(p);
+      ASSERT(Lookup(f) = NIL); ASSERT(RemoveEntry(roots[0], ids[i] DIV 32, ids[i]) = NIL);
+      FOR i := k + 1 TO 7 DO f.id := ids[(first + i) MOD 8]; p := Lookup(f); ASSERT((p # NIL) & (p.id = f.id)) END
+    END;
+    ASSERT(Idle())
+  END
+END CheckIndex;
+
+(* An identity is never given twice, so the last one ends the service. path
+   names a file that can be read, fresh one that does not exist. *)
+PROCEDURE CheckLastIdentity*(path, fresh: STRING);
+VAR f, g: File; r: Replacement; report: Report; saved, reason: INTEGER; h: H.Handle;
+BEGIN
+  saved := last; last := MaxId - 1;
+  ASSERT(BeginReplace(r, f, fresh, report) = IO.Failed);
+  ASSERT((report.stage = Open) & (report.reason = Other) & (report.publication = NotPublished));
+  ASSERT(OpenRead(f, path) = IO.Ok); ASSERT(f.id = MaxId);
+  ASSERT((OpenRead(g, path) = IO.Failed) & (Reason(g) = Other));
+  ASSERT((Create(g, fresh) = IO.Failed) & (Reason(g) = Other));
+  reason := H.OpenRead(h, fresh); ASSERT(reason = Missing);
+  ASSERT(Close(f) = IO.Ok); last := saved; ASSERT(Idle())
+END CheckLastIdentity;
+
+(* A place that no INTEGER can hold becomes unknown. It does not trap. *)
+PROCEDURE CheckLastPosition*(path: STRING);
+VAR f: File; p: Entry; data: ARRAY 1 OF BYTE; n, at: INTEGER;
+BEGIN
+  ASSERT(OpenRead(f, path) = IO.Ok); p := Lookup(f); p.position := MaxId - 1;
+  ASSERT((ReadSome(f, data, 0, 1, n) = IO.Ok) & (n = 1)); ASSERT(Position(f, at) & (at = MaxId));
+  ASSERT((ReadSome(f, data, 0, 1, n) = IO.Ok) & (n = 1)); ASSERT(~Position(f, at));
+  ASSERT(Seek(f, 0) = IO.Ok); ASSERT(Position(f, at) & (at = 0));
+  ASSERT(Close(f) = IO.Ok)
+END CheckLastPosition;
+END IO.Files.

@@ -1,0 +1,12 @@
+MODULE Main;
+IMPORT Disk, F := IO.FilesTest, D := IO.DirectoriesTest, T := IO.FileTransferTest, Fixtures;
+
+(* All tests in one process and one tree, for a run with --heap-stats: no
+   record may be left at the end. oberon test runs each test on its own. *)
+PROCEDURE main*(): INTEGER;
+BEGIN
+  Fixtures.Files; F.Everything; T.Run; T.FaultRun; Disk.Reset;
+  Fixtures.Directories; D.Everything; Disk.Clear;
+  RETURN 0
+END main;
+END Main.
