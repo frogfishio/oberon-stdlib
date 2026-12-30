@@ -1,0 +1,112 @@
+;; What the checks of files and transfers share. It keeps to what Captain 0.6.0
+;; knows, which has no `try`, no `collect:`, no bytes and no 64-bit numbers, and
+;; ends with 0 for a returned `Fail`. So a check that fails here ends the whole
+;; run with 1 and its reason, and one that passed says so at its very end.
+module Oberon::Plain.
+
+export struct Said { ok: bool, code: i32, out: Text, err: Text }.
+
+export place at: Text -> Path [ (Path parse: at) ifOk: [ :p | ret p ] ifFail: [ :e | ]. ret "/not-a-path"#path. ].
+
+;; Run a program and give what it did. It may take ten minutes.
+export run program: Text args: List[Text] -> Said [
+  o := exec program: (place at: program) args: args timeout: 10min stdoutLimit: 64MiB stderrLimit: 16MiB checkExit: false.
+  ret Said { ok: (o success), code: (o exitCode), out: (o stdout), err: (o stderr) }.
+].
+
+;; End the run with 1 and this reason.
+export stop why: Text -> Text [
+  o := exec program: "sh"#path args: #( "-c", "printf '%s\\n' \"$1\" >&2; exit 1", "sh", why ) checkExit: true.
+  ret "".
+].
+
+;; A check that must hold.
+export need that: bool else: Text -> Text [
+  that ifFalse: [ x := stop why: else ].
+  ret "".
+].
+
+;; Run a program that must end with 0, and give what it wrote.
+export must program: Text args: List[Text] -> Text [
+  s := run program: program args: args.
+  (s ok) ifFalse: [
+    x := stop why: ((((program append: " ") append: (args join: " ")) append: ": ") append: (((s out) append: (s err)) trimmed)).
+  ].
+  ret (s out).
+].
+
+;; Run lines of shell, where $1, $2 and so on are `args`.
+export shell lines: Text args: List[Text] -> Text [
+  all := #( "-ec", lines, "sh" ).
+  args forEach: [ :a | all := all push: a ].
+  ret must program: "sh" args: all.
+].
+
+export has names: List[Text] name: Text -> bool [
+  names forEach: [ :n | (n = name) ifTrue: [ ret true ] ].
+  ret false.
+].
+
+;; --- bytes -----------------------------------------------------------------------
+
+;; Bytes are a text here, each as a backslash and three octal digits. That is
+;; what `printf` takes and what `od -b` gives, so files with any content are
+;; written and read by those two and never by an Oberon program.
+
+digit d: i32 -> Text [ ret Text from: d. ].
+
+export byte v: i32 -> Text [
+  ret (("\\" append: (digit d: (v / 64))) append: (digit d: ((v / 8) - ((v / 64) * 8)))) append: (digit d: (v - ((v / 8) * 8))).
+].
+
+export repeat bytes: Text times: i32 -> Text [
+  out := "". power := bytes. n := times.
+  [ n > 0 ] whileTrue: [
+    ((n - ((n / 2) * 2)) = 1) ifTrue: [ out := out append: power ].
+    n := n / 2.
+    (n > 0) ifTrue: [ power := power append: power ].
+  ].
+  ret out.
+].
+
+;; (i * times + plus) mod 256 for i below n.
+export series n: i32 times: i32 plus: i32 -> Text [
+  out := "". i := 0.
+  [ i < n ] whileTrue: [
+    v := (i * times) + plus.
+    out := out append: (byte v: (v - ((v / 256) * 256))).
+    i := i + 1.
+  ].
+  ret out.
+].
+
+
+octal of: Text -> Text [
+  (of endsWith: "\\") ifTrue: [ ret (of append: "\n") replace: "\\\n" with: "" ].
+  ret of.
+].
+
+;; The bytes of a text in UTF-8, without a 0 byte.
+export bytes text: Text -> Text [
+  ret octal of: (shell lines: "printf %s \"$1\" | od -An -v -b | tr -s ' \\n' '\\\\\\\\'" args: #( text )).
+].
+
+;; The bytes of a file, which must be a file and not a link.
+export bytes file: Text -> Text [
+  ret octal of: (shell lines: "[ -f \"$1\" ] && [ ! -L \"$1\" ] || { echo \"$1 is no regular file\" >&2; exit 1; }; od -An -v -b \"$1\" | tr -s ' \\n' '\\\\\\\\'" args: #( file )).
+].
+
+;; Write a new file with these bytes. `work` holds the octal text for a moment.
+export write file: Text bytes: Text work: Text -> Text [
+  octal := work append: "/octal".
+  x := createFileText path: (place at: octal) content: bytes.
+  ret shell lines: "[ ! -e \"$1\" ] && printf \"$(cat \"$2\")\" > \"$1\"; rm \"$2\"" args: #( file, octal ).
+].
+
+export holds file: Text bytes: Text -> Text [
+  seen := bytes file: file.
+  ret need that: (seen = bytes) else: (((file append: " holds other bytes: ") append: (Text from: ((seen size) / 4))) append: ((" of them, expected " append: (Text from: ((bytes size) / 4))))).
+].
+
+;; A list with its type, so that it can be written on the spot, and joined.
+export row of: List[Text] by: Text -> Text [ ret of join: by. ].

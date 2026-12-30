@@ -8,6 +8,8 @@ VAR code: INTEGER; what: STRING;
 BEGIN
   what := Host.Arg(1);
   IF what = "files" THEN Fixtures.Files; F.Portable; T.Run
+  (* check.capt has made the same files, and compares the bytes afterwards *)
+  ELSIF what = "given" THEN F.Portable; T.Run
   ELSIF what = "directories" THEN Fixtures.Directories; D.Portable
   ELSIF what = "unreadable" THEN D.Unreadable
   ELSIF what = "reader" THEN code := Race.Reader()

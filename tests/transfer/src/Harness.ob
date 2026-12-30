@@ -2,7 +2,7 @@ MODULE Harness;
 IMPORT IO, Bytes, S := Script;
 
 (* Runs one generated vector through the scripted provider. Expected values
-   come from check.py. Requests are checked against the suffix rule computed
+   come from check.capt. Requests are checked against the suffix rule computed
    here from the script, independently of IO.Transfer. *)
 CONST Read* = 1; Write* = 2; Range* = 0; Whole* = 1; Max = 64;
 VAR status, count: ARRAY Max OF INTEGER; items: INTEGER;
@@ -74,7 +74,7 @@ BEGIN
   RETURN ok
 END R;
 
-(* Status by position in check.py's NAMES list, so the encoding does not
+(* Status by position in check.capt's NAMES list, so the encoding does not
    depend on the numeric values in IO. Position 11 is an unknown code. *)
 PROCEDURE Status(i: INTEGER): INTEGER;
 VAR s: INTEGER;
