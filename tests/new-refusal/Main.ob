@@ -5,11 +5,12 @@ IMPORT A := Arena, P := Path, IO, F := IO.Files, L := IO.Files.Lines,
 PROCEDURE ChildRefusal;
 VAR child: C.Child; outcome: C.Outcome; args: ARRAY 1 OF STRING;
 BEGIN
+  args[0] := "true"; (* env finds it, in /bin or in /usr/bin *)
   Refusal.On(1);
-  ASSERT(C.Start(child, "/bin/true", args, 0) = C.Exhausted);
+  ASSERT(C.Start(child, "/usr/bin/env", args, 1) = C.Exhausted);
   ASSERT(~C.Active(child)); ASSERT(Refusal.Spawns() = 0);
   ASSERT(C.Wait(child, 0, outcome) = C.Inactive);
-  ASSERT(C.Start(child, "/bin/true", args, 0) = C.Ok);
+  ASSERT(C.Start(child, "/usr/bin/env", args, 1) = C.Ok);
   ASSERT(C.Active(child)); ASSERT(Refusal.Spawns() = 1);
   ASSERT(C.Wait(child, 10000, outcome) = C.Ok);
   ASSERT(C.Succeeded(outcome)); ASSERT(~C.Active(child))
