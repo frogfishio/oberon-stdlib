@@ -1,320 +1,238 @@
-;; The publication review of IO.Files on Linux, which no Oberon program can do
-;; alone: this program watches the client (src/Main.ob) from outside while
-;; it waits at a label. It reads the descriptors' offsets in /proc, moves a
-;; directory away, puts a foreign file in the place of the unfinished one,
-;; gives that a second name, and has the client rename across two devices. It
-;; needs writes allowed in /dev/shm, the second device.
+;; IO.Files seen from outside: what no Oberon program can say about itself.
+;; test/run.sh builds the programs and starts this one.
 ;;
-;; Everything else about IO.Files is tested by test/run.sh, in Oberon alone.
+;;   bytes program: P work: W
+;;       Makes the files that the tests read, starts the tests of test/ in
+;;       them (test/disk/Main.ob), and then compares every byte that the
+;;       library wrote. The library neither makes a file here nor checks one.
+;;   publication program: P work: W other: O
+;;       Watches a program (src/Main.ob) while it waits at a label: reads the
+;;       offsets of its open files from the system, moves a directory away,
+;;       puts a foreign file in the place of the unfinished one, gives that a
+;;       second name, and has it rename to another device. O is a directory on
+;;       that device.
 ;;
-;;   publication stdlib: P scratch: S gritpack: G compiler: C
+;; W and O must be empty directories, absolute and without links in their path.
+;; It runs with Captain 0.6.0 and later: see tests/plain.
 module Oberon::FilesCheck.
 
-use Oberon::Suite.
-use Std::FileTree.
-use Std::Files.
-use Std::Programs.
+use Oberon::Plain.
 
-;; --- octets ----------------------------------------------------------------------
+;; --- the files that the tests read --------------------------------------------------
 
-none set: Text -> Octets [ ret Octets fromUtf8: "". ].
+struct File { name: Text, bytes: Text }.
 
-byte v: i32 -> Octets [ ret Octets fromU8: v. ].
+file name: Text bytes: Text -> File [ ret File { name: name, bytes: bytes }. ].
+file name: Text text: Text -> File [ ret File { name: name, bytes: (Plain::bytes text: text) }. ].
 
-modulo a: i32 by: i32 -> i32 [ ret a - ((a / by) * by). ].
-
-;; `octets` n times over.
-repeat octets: Octets times: i32 -> Octets [
-  out := none set: "".
-  power := octets.
-  n := times.
-  [ n > 0 ] whileTrue: [
-    ((modulo a: n by: 2) = 1) ifTrue: [ out := out append: power ].
-    power := power append: power.
-    n := n / 2.
-  ].
+;; Bytes given as numbers.
+bytes numbers: List[i32] -> Text [
+  out := "".
+  numbers forEach: [ :n | out := out append: (Plain::byte v: n) ].
   ret out.
 ].
 
-;; (i * times + plus) mod 256 for i below n.
-series n: i32 times: i32 plus: i32 -> Octets [
-  out := none set: "".
-  i := 0.
-  [ i < n ] whileTrue: [
-    out := out append: (byte v: (modulo a: ((i * times) + plus) by: 256)).
-    i := i + 1.
+pattern size: i32 -> Text [ ret Plain::series n: size times: 7 plus: 3. ].
+sizes set: Text -> List[i32] [ ret #( 0, 1, 511, 512, 513, 4095, 4096, 4097 ). ].
+many letter: Text times: i32 -> Text [ ret Plain::repeat bytes: (Plain::bytes text: letter) times: times. ].
+
+;; Files that the tests only read. They must be the same afterwards.
+given set: Text -> List[File] [
+  smile := Plain::bytes text: "🙂".
+  end := Plain::bytes text: "\r\n".
+  xs := many letter: "x" times: 511.
+  t := List empty: File.
+  t := t push: (file name: "abc" text: "abc").
+  t := t push: (file name: "empty" text: "").
+  t := t push: (file name: "other" text: "z").
+  t := t push: (file name: "three" text: "a\nb\nc\n").
+  t := t push: (file name: "café config" text: "name=café\r\nport=443").
+  t := t push: (file name: "invalid" bytes: (bytes numbers: #( 97, 226, 130, 10, 255, 10, 122, 10 ))).
+  t := t push: (file name: "binary" bytes: (bytes numbers: #( 0, 255, 13, 10 ))).
+  t := t push: (file name: "cross" bytes: (xs append: smile)).
+  t := t push: (file name: "unfinished" bytes: (xs append: (bytes numbers: #( 240, 159, 153 )))).
+  t := t push: (file name: "exact" bytes: (((many letter: "a" times: 512) append: (many letter: "b" times: 512)) append: (many letter: "c" times: 1))).
+  t := t push: (file name: "split" bytes: ((xs append: end) append: (many letter: "y" times: 1))).
+  ;; CR after 4095 bytes ends a block of 512. One byte too many on line three
+  ;; must leave the last, unfinished line alone.
+  limits := "".
+  #( 4095, 4096, 4097 ) forEach: [ :n | limits := (limits append: (many letter: "x" times: n)) append: end ].
+  t := t push: (file name: "limits" bytes: (limits append: (many letter: "y" times: 4096))).
+  t := t push: (file name: "huge" bytes: (((Plain::bytes text: "a\n") append: (many letter: "x" times: 1000000)) append: (bytes numbers: #( 10, 255, 10, 98, 10 )))).
+  (sizes set: "") forEach: [ :n | t := t push: (file name: ("pattern-" append: (Text from: n)) bytes: (pattern size: n)) ].
+  t := t push: (file name: "ops/keep" text: "keep").
+  t := t push: (file name: "ops/dir/inner" text: "in").
+  t := t push: (file name: "ops/sealed/file" text: "s").
+  t := t push: (file name: "stream" bytes: (Plain::series n: 10 times: 17 plus: 17)).
+  frame := bytes numbers: #( 0, 3, 65, 66, 67 ).
+  cut := "". k := 0.
+  #( 0, 3, 65, 66, 67 ) forEach: [ :b |
+    t := t push: (file name: ("frame-" append: (Text from: k)) bytes: cut).
+    cut := cut append: (Plain::byte v: b). k := k + 1.
   ].
-  ret out.
+  t := t push: (file name: "frame-5" bytes: frame).
+  ret t push: (file name: "two-frames" bytes: (frame append: frame)).
 ].
 
-hexOf octets: Octets -> Text [ ret ((octets sha256) hex). ].
-
-;; --- the review -----------------------------------------------------------------------
-
-struct Handshake { replaced: Text, linked: Text }.
-
-octetsAt root: Path relative: Text -> Result[Octets] [
-  f := try readFileOctets root: root relativePath: relative maxBytes: 16MiB.
-  ret Ok { v: (f content) }.
+;; What the tests write with the library, on any host.
+written set: Text -> List[File] [
+  t := List empty: File.
+  #( "created", "new-truncate", "stale-old", "staged-empty", "ops/durable-empty" ) forEach: [ :n | t := t push: (file name: n text: "") ].
+  t := t push: (file name: "appended" text: "abcd").
+  t := t push: (file name: "busy" text: "abcd").
+  t := t push: (file name: "stale-new" text: "n").
+  t := t push: (file name: "staged" text: "s").
+  t := t push: (file name: "positioned" text: "1231").
+  t := t push: (file name: "document" bytes: ((Plain::bytes text: "café🙂") append: (bytes numbers: #( 0, 13, 10 )))).
+  t := t push: (file name: "target" bytes: (bytes numbers: #( 97, 0, 98 ))).
+  t := t push: (file name: "copied" bytes: (bytes numbers: #( 0, 255, 13, 10 ))).
+  t := t push: (file name: "copy-link" bytes: (pattern size: 4097)).
+  #( 0, 1, 4095, 4096, 4097 ) forEach: [ :n | t := t push: (file name: ("out-" append: (Text from: n)) bytes: (pattern size: n)) ].
+  t := t push: (file name: "ops/resized" text: "abcd").
+  t := t push: (file name: "ops/sought" bytes: (bytes numbers: #( 97, 88, 99, 100, 0, 0, 89 ))).
+  t := t push: (file name: "ops/cut" bytes: (bytes numbers: #( 97, 98, 0, 0, 0, 0, 90, 0, 0 ))).
+  t := t push: (file name: "ops/synced" text: "ss").
+  t := t push: (file name: "ops/durable" text: "d3!").
+  t := t push: (file name: "ops/over" text: "C").
+  t := t push: (file name: "range" bytes: (Plain::series n: 6 times: 17 plus: 17)).
+  ret t push: (file name: "written" bytes: (Plain::repeat bytes: (Plain::series n: 4 times: 17 plus: 17) times: 2)).
 ].
 
-holdsAt root: Path relative: Text content: Octets -> Result[i32] [
-  seen := try octetsAt root: root relative: relative.
-  ret Suite::require that: ((hexOf octets: seen) = (hexOf octets: content)) else: (relative append: " does not hold the expected bytes").
+;; Everything below a directory, one path on each line, sorted.
+tree work: Text -> List[Text] [
+  ret (((Plain::shell lines: "cd \"$1\"; find . ! -name . | sed 's/^..//'" args: #( work )) lines) sorted).
 ].
 
-writeAt root: Path relative: Text content: Text -> Result[i32] [
-  try createFileOctets root: root relativePath: relative content: (Octets fromUtf8: content) mode: 420.
-  ret Ok { v: 0 }.
+;; Exactly these names, whatever their order.
+exactly names: List[Text] wanted: List[Text] what: Text -> Text [
+  ret Plain::need that: (((names sorted) join: "\n") = ((wanted sorted) join: "\n"))
+    else: ((what append: " holds ") append: (names join: ", ")).
 ].
 
-namesAt root: Path relative: Text -> Result[List[Text]] [
-  dir := try FileTree::join root: root relative: relative.
-  ret Ok { v: ((listDirectory path: dir maxEntries: 10000) collect: [ :d | (d name) ]) }.
-].
-
-;; the stage(): the one entry of `relative` besides `out`, a
-;; regular file and not a link. Gives its path beneath `root`.
-staged root: Path relative: Text -> Result[Text] [
-  dir := try FileTree::join root: root relative: relative.
-  others := (listDirectory path: dir maxEntries: 10000) reject: [ :d | (d name) = "out" ].
-  try Suite::require that: ((others count) = 1) else: (relative append: "/ must hold one entry besides out").
-  entry := others at: 0.
-  try Suite::require that: ((entry kind) = #file) else: ((relative append: "/") append: ((entry name) append: " is not a regular file")).
-  ret Ok { v: ((relative append: "/") append: (entry name)) }.
-].
-
-;; the pause(): the program prints `label` on a line of its own
-;; within 15 s and nothing more. `read` is how much of its output came before.
-pause program: RunningProgram label: Text read: i32 -> Result[i32] [
-  line := Octets fromUtf8: (label append: "\n").
-  out := try awaitOutput program: program text: (label append: "\n") timeout: 15s after: read.
-  fresh := out sliceFrom: read to: (out count).
-  try Suite::require that: ((fresh hex) = (line hex)) else: ((label append: ": the program printed ") append: (fresh utf8Lossy)).
-  ret Ok { v: (out count) }.
-].
-
-plus program: RunningProgram -> void [ sendTo program: program content: (Octets fromUtf8: "+"). ].
-
-;; The value of a digit string in `base` (8 or 10), as int(text, base), as an
-;; i64. Anything but digits of that base, an empty field or a value past
-;; 2^63 - 1 fails: nothing is truncated to 32 bits.
-natural text: Text base: i32 -> Result[i64] [
-  (text isEmpty) ifTrue: [ ret Fail { err: (Suite::problem why: "empty numeric field") } ].
-  limit := ((4611686018427387903 as: i64) * (2 as: i64)) + (1 as: i64).
-  b := base as: i64.
-  value := 0 as: i64.
-  (text characters) forEach: [ :d |
-    digit := (d codePoints) at: 0.
-    ((digit < 48) | (digit >= (48 + base))) ifTrue: [
-      ret Fail { err: (Suite::problem why: ((("not a base-" append: (Text from: base)) append: " number: ") append: text)) } ].
-    n := (digit - 48) as: i64.
-    (value > ((limit - n) / b)) ifTrue: [ ret Fail { err: (Suite::problem why: ("past 2^63 - 1: " append: text)) } ].
-    value := (value * b) + n.
+export bytes program: Text work: Text -> Text [
+  tree := work append: "/files".
+  x := Plain::shell lines: "umask 022; mkdir \"$1\"; cd \"$1\"; mkdir collision leak orphans opfaults ops ops/dir ops/sealed; mkfifo pipe; ln -s abc link; ln -s abc copy-link; for n in link hop over; do ln -s keep ops/$n; done; ln -s nowhere ops/dangling"
+    args: #( tree ).
+  before := given set: "".
+  before forEach: [ :f | x := Plain::write file: ((tree append: "/") append: (f name)) bytes: (f bytes) work: work ].
+  x := Plain::write file: (tree append: "/target") bytes: (Plain::bytes text: "old") work: work.
+  x := Plain::shell lines: "cd \"$1\"; chmod 500 ops/sealed; umask 022; \"$2\" given 2> \"$3/said\" || { cat \"$3/said\" >&2; exit 1; }; chmod 700 ops/sealed; grep -q 'live_records=0$' \"$3/said\" || { cat \"$3/said\" >&2; exit 1; }"
+    args: #( tree, program, work ).
+  names := #( "collision", "leak", "orphans", "opfaults", "ops", "ops/dir", "ops/sealed", "pipe", "link", "ops/hopped" ).
+  before forEach: [ :f |
+    x := Plain::holds file: ((tree append: "/") append: (f name)) bytes: (f bytes).
+    names := names push: (f name).
   ].
-  ret Ok { v: value }.
-].
-
-;; the position(proc, path, expected): the descriptors of the
-;; running program that are `relative` beneath `work` (each /proc/<pid>/fd link
-;; followed, as fd.samefile does), not opened O_PATH, must be exactly one, at
-;; offset `expected` (its fdinfo `pos`).
-position program: RunningProgram work: Path relative: Text expected: i64 -> Result[i32] [
-  pid := ((programState program: program) pid)
-    ifSome: [ :v | v ] ifNone: [ ret Fail { err: (Suite::problem why: "the publication program has no pid") } ].
-  base := "/proc/" append: (Text from: pid).
-  fdDir := try Path parse: (base append: "/fd").
-  infoDir := try Path parse: (base append: "/fdinfo").
-  target := try observePath root: work relativePath: relative follow: true.
-  oPath := 2097152 as: i64.
-  matches := List empty: i64.
-  (listDirectory path: fdDir maxEntries: 4096) forEach: [ :e |
-    seen := observePath root: fdDir relativePath: (e name) follow: true.
-    seen ifOk: [ :st |
-      (((st identity) = (target identity)) & ((st device) = (target device))) ifTrue: [
-        info := try readFileOctets root: infoDir relativePath: (e name) maxBytes: 64KiB.
-        flags := 0 as: i64.
-        pos := (0 - 1) as: i64.
-        (((info content) utf8Lossy) splitOn: "\n") forEach: [ :line |
-          parts := line splitOn: ":".
-          ((parts count) >= 2) ifTrue: [
-            key := ((parts at: 0) trimmed).
-            val := ((parts at: 1) trimmed).
-            (key = "flags") ifTrue: [ flags := try natural text: val base: 8 ].
-            (key = "pos") ifTrue: [
-              ;; fdinfo's pos is a 64-bit offset: parse it whole, never through i32.
-              pos := try natural text: val base: 10.
-            ].
-          ].
-        ].
-        bit := (flags / oPath) - ((flags / (oPath * (2 as: i64))) * (2 as: i64)).
-        (bit = (0 as: i64)) ifTrue: [ matches := matches push: pos ].
-      ].
-    ] ifFail: [ :x | ].
+  after := written set: "".
+  after forEach: [ :f |
+    x := Plain::holds file: ((tree append: "/") append: (f name)) bytes: (f bytes).
+    names := names push: (f name).
   ].
-  exact := ((matches count) = 1) ifTrue: [ (matches at: 0) = expected ] ifFalse: [ false ].
-  try Suite::require that: exact
-    else: ((((relative append: ": descriptor offsets ") append: ((matches collect: [ :m | Text from: m ]) join: ", ")) append: ", expected ") append: (Text from: expected)).
-  ret Ok { v: 0 }.
+  x := exactly names: (tree work: tree) wanted: names what: "the directory".
+  x := Plain::shell lines: "cd \"$1\"; [ \"$(readlink link)\" = abc ]; [ \"$(readlink ops/hopped)\" = keep ]; [ -p pipe ]" args: #( tree ).
+  ret ((("passed: " append: (Text from: (after count))) append: " files written by the library and ") append: (Text from: (before count)))
+    append: " files read by it hold the right bytes".
 ].
 
-;; Each filesystem transition while the program waits at a label.
-handshakes work: Path program: RunningProgram payload: Octets -> Result[Handshake] [
-  read := try pause program: program label: "offsets" read: 0.
-  stage := try staged root: work relative: "parent".
-  before := try observePath root: work relativePath: stage.
-  try position program: program work: work relative: "old" expected: (1 as: i64).
-  try position program: program work: work relative: stage expected: (8192 as: i64).
-  try holdsAt root: work relative: stage content: (payload sliceFrom: 0 to: 8192).
-  ;; (parent/"out").read_bytes() == b"old": parent/out is still the link, it
-  ;; leads to old, and old holds "old".
-  link := try observePath root: work relativePath: "parent/out".
-  try Suite::require that: ((link kind) = #Link) else: "parent/out was replaced before FinishReplace".
-  through := try observePath root: work relativePath: "parent/out" follow: true.
-  oldState := try observePath root: work relativePath: "old".
-  try Suite::require that: (((through identity) = (oldState identity)) & ((through device) = (oldState device)))
-    else: "parent/out does not lead to old".
-  try holdsAt root: work relative: "old" content: (Octets fromUtf8: "old").
-  plus program: program.
-  read := try pause program: program label: "closed" read: read.
-  try holdsAt root: work relative: stage content: payload.
-  link := try observePath root: work relativePath: "parent/out".
-  try Suite::require that: ((link kind) = #Link) else: "parent/out is no longer a link".
-  try movePath root: work relativePath: "parent" destination: "moved" mode: #Exclusive.
-  try createDirectories root: work relativePath: "parent" mode: 493.
-  try writeAt root: work relative: "parent/out" content: "decoy".
-  plus program: program.
-  read := try pause program: program label: "swap/out" read: read.
-  out := try observePath root: work relativePath: "moved/out".
-  try Suite::require that: (((out identity) = (before identity)) & ((out kind) = #File))
-    else: "moved/out is not the staged file".
-  try holdsAt root: work relative: "moved/out" content: payload.
-  ;; st_mode & 0o777 == 0o600 under the program's umask 022.
-  try Suite::require that: ((modulo a: (out mode) by: 512) = 384) else: "moved/out is not mode 600".
-  try holdsAt root: work relative: "parent/out" content: (Octets fromUtf8: "decoy").
-  try holdsAt root: work relative: "old" content: (Octets fromUtf8: "old").
-  replaced := try staged root: work relative: "swap".
-  try movePath root: work relativePath: replaced destination: "saved" mode: #Exclusive.
-  try writeAt root: work relative: replaced content: "foreign".
-  plus program: program.
-  read := try pause program: program label: "links/out" read: read.
-  linked := try staged root: work relative: "links".
-  try linkFile root: work relativePath: linked destination: "extra".
-  plus program: program.
-  read := try pause program: program label: "install" read: read.
-  try createDirectories root: work relativePath: "directory" mode: 493.
-  try writeAt root: work relative: "directory/child" content: "old".
-  plus program: program.
-  ret Ok { v: Handshake { replaced: replaced, linked: linked } }.
+;; --- the review of a publication ------------------------------------------------------
+
+;; Start the program with its input and output in files, so that it runs on
+;; while this one acts. It ends when nobody holds its input any more.
+start work: Text program: Text io: Text -> Text [
+  ret Plain::shell lines: "cd \"$1\"; mkfifo \"$3/in\"; umask 022; ( exec 3<>\"$3/in\"; \"$2\" <&3 3<&- >\"$3/out\" 2>\"$3/err\" & echo $! > \"$3/pid\"; code=0; wait $! || code=$?; echo $code > \"$3/code\" ) >/dev/null 2>&1 </dev/null &"
+    args: #( work, program, io ).
 ].
 
-;; What the work directory holds once the program has exited 0.
-afterwards work: Path other: Path shake: Handshake body: Octets -> Result[i32] [
-  try holdsAt root: work relative: (shake replaced) content: (Octets fromUtf8: "foreign").
-  try holdsAt root: work relative: "saved" content: (none set: "").
-  linked := try observePath root: work relativePath: (shake linked).
-  extra := try observePath root: work relativePath: "extra".
-  try Suite::require that: (((linked identity) = (extra identity)) & ((linked links) = 2))
-    else: ((shake linked) append: " and extra are not one file with two names").
-  #( "denied/out", "swap/out", "links/out", "keep", "directory/child" ) forEach: [ :n |
-    try holdsAt root: work relative: n content: (Octets fromUtf8: "old").
-  ].
-  try holdsAt root: work relative: "append" content: (Octets fromUtf8: "oldld").
-  try holdsAt root: work relative: "zero" content: (none set: "").
-  try holdsAt root: work relative: "target" content: body.
-  try holdsAt root: other relative: "source" content: body.
-  try holdsAt root: other relative: "cross" content: (Octets fromUtf8: "cross").
-  shm := try observePath root: work relativePath: "shm".
-  try Suite::require that: ((shm kind) = #Link) else: "shm is no longer a link".
-  listed := try namesAt root: work relative: "".
-  wanted := "source shm denied links swap parent directory old target zero keep append empty moved saved extra" splitOn: " ".
-  try Suite::require that: (((listed count) = (wanted count)) & ((listed reject: [ :n | wanted includes: n ]) isEmpty))
-    else: ("the work directory holds " append: (listed join: ", ")).
-  #( "denied", "parent", "moved" ) forEach: [ :d |
-    inner := try namesAt root: work relative: d.
-    try Suite::require that: (((inner count) = 1) & ((inner at: 0) = "out")) else: ((d append: "/ holds ") append: (inner join: ", ")).
-  ].
-  ret Ok { v: 0 }.
+;; Wait until the program has written exactly these labels, at most 15 seconds.
+pause io: Text labels: Text -> Text [
+  ret Plain::shell lines: "i=0; while [ \"$(tr '\\n' ' ' < \"$1/out\" 2>/dev/null)\" != \"$2 \" ]; do i=$((i+1)); if [ $i -gt 150 ] || [ -e \"$1/code\" ]; then echo \"no label at the end of: $2\" >&2; cat \"$1/out\" \"$1/err\" >&2; kill \"$(cat \"$1/pid\")\" 2>/dev/null; exit 1; fi; sleep 0.1; done"
+    args: #( io, labels ).
 ].
 
-;; the exercise() in `work`, with `other` on another device.
-exerciseIn work: Path other: Path program: Path -> Result[i32] [
-  payload := series n: 16387 times: 17 plus: 9.
-  block := series n: 256 times: 1 plus: 0.
-  body := (repeat octets: block times: 4096) append: (Octets fromUtf8: "thirteenbytes").
-  try Suite::require that: ((body count) = 1048589) else: "the body is not 1048589 bytes".
-  try createFileOctets root: other relativePath: "source" content: body mode: 420.
-  there := try observePath root: other relativePath: "source".
-  here := try observePath root: work relativePath: "".
-  try Suite::require that: ((there device) != (here device)) else: "/dev/shm is on the workspace's device".
-  try createLink root: work relativePath: "source" target: ((Text from: other) append: "/source").
-  ;; shm leads to the other device for the cross-device Rename.
-  try createFileOctets root: other relativePath: "cross" content: (Octets fromUtf8: "cross") mode: 420.
-  try createLink root: work relativePath: "shm" target: (Text from: other).
-  #( "denied", "links", "swap", "parent" ) forEach: [ :d | try createDirectories root: work relativePath: d mode: 493 ].
-  #( "denied/out", "links/out", "swap/out", "old", "target", "zero", "keep", "append" ) forEach: [ :n |
-    try writeAt root: work relative: n content: "old".
-  ].
-  try writeAt root: work relative: "empty" content: "".
-  try createLink root: work relativePath: "parent/out" target: "../old".
-  try setPathMode root: work relativePath: "denied" mode: 320.
-  ;; umask=0o022; stdin, stdout and stderr are pipes.
-  p := startProgram program: program args: (List empty: Text) directory: work
-    stdoutLimit: 16MiB stderrLimit: 16MiB umask: 18.
-  shake := handshakes work: work program: p payload: payload.
-  shook := shake ifOk: [ :v | true ] ifFail: [ :e | false ].
-  ended := shook ifTrue: [ finishProgram program: p timeout: 25s ] ifFalse: [ stopProgram program: p grace: 1s ].
-  after := shook
-    ifTrue: [
-      ((Suite::exitOf o: ended) = 0)
-        ifTrue: [ shake ifOk: [ :h | afterwards work: work other: other shake: h body: body ] ifFail: [ :e | Fail { err: e } ] ]
-        ifFalse: [ Fail { err: (Suite::problem why: ("publication failed: " append: (Suite::said o: ended))) } ] ]
-    ifFalse: [ Ok { v: 0 } ].
-  ;; finally: (work/"denied").chmod(0o700), and what the program wrote to stderr.
-  restored := setPathMode root: work relativePath: "denied" mode: 448.
-  err := ((ended stderr) utf8Lossy).
-  ((err trimmed) isEmpty) ifFalse: [ report text: (err trimmed) ].
-  try shake.
-  try after.
-  try restored.
-  ret Suite::require that: (Suite::clean stderr: err) else: ("publication leaked records: " append: err).
+go io: Text -> Text [ ret Plain::shell lines: "printf + > \"$1/in\"" args: #( io ). ].
+
+;; The program must have the file open once with this access, r or w, at this offset.
+;; Linux tells it in /proc, where a descriptor made with O_PATH does not count.
+;; macOS tells it with lsof, where the second descriptor, by which the library
+;; knows its unfinished file again, is one for reading.
+position io: Text file: Text access: Text expected: i32 -> Text [
+  linux := "for d in /proc/$pid/fd/*; do if [ \"$d\" -ef \"$2\" ]; then i=/proc/$pid/fdinfo/${d##*/}; f=$(awk '/^flags/{print $2}' $i); [ $(( 0$f & 010000000 )) != 0 ] || awk '/^pos/{print $2}' $i; fi; done".
+  mac := "lsof -a -p $pid -o -o0 -F ao \"$2\" | awk -v want=\"a$3\" '/^a/{have=$0} /^o0t/{if (have == want) print substr($0, 4)}'".
+  lines := ((("pid=$(cat \"$1/pid\"); if [ -d /proc/self/fdinfo ]; then " append: linux) append: "; else ") append: mac) append: "; fi".
+  seen := (((Plain::shell lines: lines args: #( io, file, access )) trimmed) replace: "\n" with: ", ").
+  ret Plain::need that: (seen = (Text from: expected))
+    else: ((((file append: " is open at ") append: seen) append: ", expected ") append: (Text from: expected)).
 ].
 
-;; tempfile.TemporaryDirectory() and TemporaryDirectory(dir="/dev/shm"), removed afterwards.
-exercise workspace: Suite::Workspace program: Path -> Result[i32] [
-  made := try createTemporaryDirectory root: (workspace root) prefix: "publication-".
-  shm := try Path parse: "/dev/shm".
-  other := try createTemporaryDirectory root: shm prefix: "tmp".
-  outcome := exerciseIn work: (made path) other: (other path) program: program.
-  removed := removeTree root: shm relativePath: (other relativePath) maxEntries: 100 maxDepth: 4.
-  try outcome.
-  try removed.
-  ret outcome.
+;; The one entry of a directory besides `out`: a file and not a link.
+staged directory: Text -> Text [
+  ret ((Plain::shell lines: "cd \"$1\"; set -- $(ls -A | grep -v '^out$'); [ $# = 1 ] && [ -f \"$1\" ] && [ ! -L \"$1\" ] || { echo \"not one unfinished file: $*\" >&2; exit 1; }; printf %s \"$PWD/$1\""
+    args: #( directory )) trimmed).
 ].
 
-publication workspace: Suite::Workspace -> Result[i32] [
-  #( "", "-O" ) forEach: [ :opt |
-    flags := (opt isEmpty) ifTrue: [ #( "--heap-stats" ) ] ifFalse: [ #( "--heap-stats", opt ) ].
-    program := try Suite::build workspace: workspace flags: flags out: "publication" timeout: 120s.
-    try exercise workspace: workspace program: program.
-    report text: (("Publication, offsets, refusal, cross-device copy and cross-device Rename passed with flags [" append: opt) append: "]").
-  ].
-  ret Ok { v: 0 }.
-].
+put file: Text text: Text -> Text [ ret Plain::shell lines: "printf %s \"$2\" > \"$1\"" args: #( file, text ). ].
 
-;; --- entries ------------------------------------------------------------------------------
-
-inside workspace: Suite::Workspace -> Result[Text] [
-  try Suite::addBoth workspace: workspace.
-  try Suite::initialise workspace: workspace.
-  graph := try Suite::capture workspace: workspace.
-  try Suite::requireProvider graph: graph provider: "Host.Files" supplied: true.
-  try publication workspace: workspace.
-  ret Ok { v: "passed" }.
-].
-
-export publication stdlib: Path scratch: Path gritpack: Path compiler: Option[Path] -> Result[Text] [
-  compiler ifSome: [ :c | ] ifNone: [ ret Fail { err: (Suite::problem why: "publication requires a compiler") } ].
-  w := try Suite::open stdlib: stdlib suite: "files" scratch: scratch gritpack: gritpack compiler: compiler.
-  ret Suite::close workspace: w outcome: (inside workspace: w).
+export publication program: Text work: Text other: Text -> Text [
+  w := work append: "/work". io := work append: "/io".
+  old := Plain::bytes text: "old".
+  payload := Plain::series n: 16387 times: 17 plus: 9.
+  ;; 1048589 bytes, more than a buffer and no multiple of one.
+  body := (Plain::repeat bytes: (Plain::series n: 256 times: 1 plus: 0) times: 4096) append: (Plain::bytes text: "thirteenbytes").
+  x := Plain::shell lines: "umask 022; mkdir \"$1\" \"$2\"; cd \"$1\"; [ \"$(df -P . | awk 'END{print $1}')\" != \"$(df -P \"$3\" | awk 'END{print $1}')\" ] || { echo 'both directories are on one device' >&2; exit 1; }; ln -s \"$3/source\" source; ln -s \"$3\" shm; mkdir denied links swap parent; for n in denied/out links/out swap/out old target zero keep append; do printf old > $n; done; : > empty; ln -s ../old parent/out; chmod 500 denied; printf cross > \"$3/cross\""
+    args: #( w, io, other ).
+  x := Plain::write file: (other append: "/source") bytes: body work: work.
+  x := start work: w program: program io: io.
+  x := pause io: io labels: "offsets".
+  stage := staged directory: (w append: "/parent").
+  x := position io: io file: (w append: "/old") access: "r" expected: 1.
+  x := position io: io file: stage access: "w" expected: 8192.
+  x := Plain::holds file: stage bytes: (Plain::series n: 8192 times: 17 plus: 9).
+  ;; parent/out is still the link that leads to old, and old is unchanged.
+  same := "[ -L \"$1/parent/out\" ] && [ \"$1/parent/out\" -ef \"$1/old\" ]".
+  x := Plain::shell lines: same args: #( w ).
+  x := Plain::holds file: (w append: "/old") bytes: old.
+  x := go io: io.
+  x := pause io: io labels: "offsets closed".
+  x := Plain::holds file: stage bytes: payload.
+  x := Plain::shell lines: same args: #( w ).
+  ;; Another directory takes the name while the library publishes into the first.
+  number := Plain::shell lines: "ls -di \"$1\" | awk '{print $1}'" args: #( stage ).
+  x := Plain::shell lines: "cd \"$1\"; mv parent moved; mkdir parent; printf decoy > parent/out" args: #( w ).
+  x := go io: io.
+  x := pause io: io labels: "offsets closed swap/out".
+  out := w append: "/moved/out".
+  x := Plain::holds file: out bytes: payload.
+  x := Plain::need that: ((Plain::shell lines: "ls -di \"$1\" | awk '{print $1}'" args: #( out )) = number) else: "moved/out is not the unfinished file".
+  x := Plain::shell lines: "case $(ls -l \"$1\") in -rw-------*) ;; *) ls -l \"$1\" >&2; exit 1 ;; esac" args: #( out ).
+  x := Plain::holds file: (w append: "/parent/out") bytes: (Plain::bytes text: "decoy").
+  x := Plain::holds file: (w append: "/old") bytes: old.
+  ;; A foreign file in the place of the unfinished one.
+  replaced := staged directory: (w append: "/swap").
+  x := Plain::shell lines: "mv \"$1\" \"$2/saved\"" args: #( replaced, w ).
+  x := put file: replaced text: "foreign".
+  x := go io: io.
+  x := pause io: io labels: "offsets closed swap/out links/out".
+  linked := staged directory: (w append: "/links").
+  x := Plain::shell lines: "ln \"$1\" \"$2/extra\"" args: #( linked, w ).
+  x := go io: io.
+  x := pause io: io labels: "offsets closed swap/out links/out install".
+  x := Plain::shell lines: "cd \"$1\"; mkdir directory; printf old > directory/child" args: #( w ).
+  x := go io: io.
+  x := Plain::shell lines: "i=0; while [ ! -s \"$1/code\" ]; do i=$((i+1)); if [ $i -gt 250 ]; then echo 'the program does not end' >&2; kill \"$(cat \"$1/pid\")\"; exit 1; fi; sleep 0.1; done; chmod 700 \"$2/denied\"; [ \"$(cat \"$1/code\")\" = 0 ] && grep -q 'live_records=0$' \"$1/err\" || { cat \"$1/err\" >&2; exit 1; }"
+    args: #( io, w ).
+  ;; What is there now.
+  x := Plain::holds file: replaced bytes: (Plain::bytes text: "foreign").
+  x := Plain::shell lines: "[ \"$1\" -ef \"$2/extra\" ]" args: #( linked, w ).
+  #( "denied/out", "swap/out", "links/out", "keep", "directory/child", "old" ) forEach: [ :n | x := Plain::holds file: ((w append: "/") append: n) bytes: old ].
+  #( "zero", "saved", "extra", "empty" ) forEach: [ :n | x := Plain::holds file: ((w append: "/") append: n) bytes: "" ].
+  x := Plain::holds file: (w append: "/append") bytes: (Plain::bytes text: "oldld").
+  x := Plain::holds file: (w append: "/target") bytes: body.
+  x := Plain::holds file: (other append: "/source") bytes: body.
+  x := Plain::holds file: (other append: "/cross") bytes: (Plain::bytes text: "cross").
+  x := Plain::shell lines: "[ -L \"$1/shm\" ]" args: #( w ).
+  names := #( "source", "shm", "denied", "denied/out", "links", "links/out", "swap", "swap/out", "parent", "parent/out",
+    "directory", "directory/child", "old", "target", "zero", "keep", "append", "empty", "moved", "moved/out", "saved", "extra" ).
+  names := (names push: (replaced replace: (w append: "/") with: "")) push: (linked replace: (w append: "/") with: "").
+  x := exactly names: (tree work: w) wanted: names what: "the directory".
+  ret "passed: offsets, a moved directory, a swapped file, a second name, a copy from and a rename to another device".
 ].
