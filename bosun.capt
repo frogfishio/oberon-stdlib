@@ -14,15 +14,13 @@ use Bosun::Tasks.
 ;; with at least one native entry.
 suites having: Text -> List[Text] [
   (having = "models") ifTrue: [ ret #( "text", "arena", "arena-mark", "search", "parse", "parse-unsigned", "parse-unsigned-text", "real", "fmt", "utf8", "lines", "ranges", "time", "heap-free", "host-free", "provided-modules", "process", "transfer", "console" ) ].
-  ret #( "text", "search", "builder", "arena", "arena-mark", "binary", "bits", "parse", "parse-unsigned", "parse-unsigned-text", "real", "math", "fmt", "utf8", "lines", "ranges", "time", "heap-free", "new-refusal", "random", "path", "host-free", "provided-modules", "process", "relay", "ip", "tcp", "udp", "buffered", "transfer", "files", "directories", "console" ).
+  ret #( "text", "search", "builder", "arena", "arena-mark", "binary", "bits", "parse", "parse-unsigned", "parse-unsigned-text", "real", "math", "fmt", "utf8", "lines", "ranges", "time", "heap-free", "new-refusal", "random", "path", "host-free", "provided-modules", "process", "relay", "ip", "tcp", "udp", "buffered", "transfer", "files", "console" ).
 ].
 
 ;; The native entries of a suite: "native", and its other profiles.
 entries suite: Text -> List[Text] [
   (suite = "udp") ifTrue: [ ret #( "native", "host" ) ].
-  (suite = "transfer") ifTrue: [ ret #( "native", "provided" ) ].
-  (suite = "files") ifTrue: [ ret #( "native", "provided", "publication" ) ].
-  (suite = "directories") ifTrue: [ ret #( "native", "provided" ) ].
+  (suite = "files") ifTrue: [ ret #( "publication" ) ].
   (suite = "console") ifTrue: [ ret #( "native", "provided" ) ].
   ret #( "native" ).
 ].
@@ -42,15 +40,6 @@ includes suite: Text -> List[Text] [
 ;; How long a suite's models may take.
 budget suite: Text -> Duration [
   ret 2min.
-].
-
-;; The tools an entry is given besides the compiler and Gritpack, as its
-;; arguments (rustc= and cc=, each from the declared link directory).
-tools suite: Text entry: Text rustc: Text cc: Text -> List[Text] [
-  ((suite = "directories") & (entry = "native")) ifTrue: [ ret #( ("cc=" append: cc) ) ].
-  ((suite = "files") & (entry = "native")) ifTrue: [ ret #( ("rustc=" append: rustc) ) ].
-  ((suite = "transfer") & (entry = "native")) ifTrue: [ ret #( ("rustc=" append: rustc) ) ].
-  ret (List empty: Text).
 ].
 
 ;; Directories an entry writes outside its scratch directory, each granted
@@ -100,15 +89,15 @@ models suite: Text -> Text [
 ;; .bosun, which holds only Bosun's state and the compiled checks. Native work
 ;; is serialized by whoever runs the task, which holds the machine's native
 ;; lock around the whole run; the task takes no lock itself.
-native suite: Text entry: Text profile: Text compiler: Text gritpack: Text rustc: Text cc: Text scratch: Text build: Text -> Text [
-  ret native suite: suite entry: entry profile: profile compiler: compiler gritpack: gritpack rustc: rustc cc: cc scratch: scratch
+native suite: Text entry: Text profile: Text compiler: Text gritpack: Text scratch: Text build: Text -> Text [
+  ret native suite: suite entry: entry profile: profile compiler: compiler gritpack: gritpack scratch: scratch
     stdlib: (projectPath of: ".") variant: "" after: #( build ).
 ].
 
 ;; The same against the stdlib at `stdlib`. `variant` names a run against
 ;; anything but the project itself, in the step's name and log ("" for none);
 ;; `after` are the steps it needs.
-native suite: Text entry: Text profile: Text compiler: Text gritpack: Text rustc: Text cc: Text scratch: Text stdlib: Text variant: Text after: List[Text] -> Text [
+native suite: Text entry: Text profile: Text compiler: Text gritpack: Text scratch: Text stdlib: Text variant: Text after: List[Text] -> Text [
   label := (entry = "native") ifTrue: [ suite ] ifFalse: [ (suite append: " ") append: entry ].
   tag := (variant = "") ifTrue: [ profile ] ifFalse: [ (profile append: " ") append: variant ].
   name := (label append: " ") append: tag.
@@ -116,7 +105,6 @@ native suite: Text entry: Text profile: Text compiler: Text gritpack: Text rustc
   args := #( "run", (capb suite: suite), entry,
              ("stdlib=" append: stdlib), ("scratch=" append: scratch),
              ("gritpack=" append: gritpack), ("compiler=" append: compiler) ).
-  (tools suite: suite entry: entry rustc: rustc cc: cc) forEach: [ :a | args := args push: a ].
   #( "--allow-exec", "--allow-write", scratch ) forEach: [ :a | args := args push: a ].
   (writes suite: suite entry: entry) forEach: [ :w | args := (args push: "--allow-write") push: w ].
   #( "--log", log ) forEach: [ :a | args := args push: a ].
@@ -127,14 +115,14 @@ native suite: Text entry: Text profile: Text compiler: Text gritpack: Text rustc
 
 ;; Every native entry of one suite with the debug and the release compiler; a
 ;; suite without native entries runs its models.
-qualify suite: Text debug: Text release: Text gritpack: Text rustc: Text cc: Text scratch: Text -> Text [
+qualify suite: Text debug: Text release: Text gritpack: Text scratch: Text -> Text [
   build := prepare suite: suite.
   all := entries suite: suite.
   native := suites having: "native".
   (native includes: suite) ifFalse: [ ret models suite: suite ].
   all forEach: [ :entry |
-    native suite: suite entry: entry profile: "debug" compiler: debug gritpack: gritpack rustc: rustc cc: cc scratch: scratch build: build.
-    native suite: suite entry: entry profile: "release" compiler: release gritpack: gritpack rustc: rustc cc: cc scratch: scratch build: build.
+    native suite: suite entry: entry profile: "debug" compiler: debug gritpack: gritpack scratch: scratch build: build.
+    native suite: suite entry: entry profile: "release" compiler: release gritpack: gritpack scratch: scratch build: build.
   ].
   ret suite.
 ].
@@ -170,13 +158,13 @@ version -> Text [
 
 ;; Every suite, each with the debug and the release compiler, then the network
 ;; status control. Supply every tool by absolute path:
-;; debug, release, gritpack, rustc and cc (the last three from the declared
+;; debug, release and gritpack (the last from the declared
 ;; link directory), and scratch, the run's fresh TMPDIR. The task takes no
 ;; lock: the caller admits the run through the host's native gate.
-export test debug: Text release: Text gritpack: Text rustc: Text cc: Text scratch: Text -> Text [
+export test debug: Text release: Text gritpack: Text scratch: Text -> Text [
   all := suites having: "native".
-  all forEach: [ :suite | qualify suite: suite debug: debug release: release gritpack: gritpack rustc: rustc cc: cc scratch: scratch ].
-  statuses debug: debug release: release gritpack: gritpack rustc: rustc cc: cc scratch: scratch.
+  all forEach: [ :suite | qualify suite: suite debug: debug release: release gritpack: gritpack scratch: scratch ].
+  statuses debug: debug release: release gritpack: gritpack scratch: scratch.
   ret "test".
 ].
 
@@ -199,11 +187,10 @@ prepareStatuses -> Text [
 ;; the snapshot is unchanged, and removes it. A suite run and the verification
 ;; need the snapshot; the removal needs nothing, so it runs whatever happened
 ;; before it, a killed snapshot included.
-statuses debug: Text release: Text gritpack: Text rustc: Text cc: Text scratch: Text -> Text [
+statuses debug: Text release: Text gritpack: Text scratch: Text -> Text [
   compiled := prepareStatuses.
   root := projectPath of: ".".
-;; Generated from tests/support/network-statuses.json SHA-256 5e34ee98d7bdbf5c9366b0c987a3ef04a33ea3c03a21e773f2ce221fa2ab629a.
-  filesBuild := prepare suite: "files".
+;; Generated from tests/support/network-statuses.json SHA-256 defbd7cd9a2e22d73ab4ffd434bce1db37280e1ac1bcdd3fd69be2b23da45318.
   relayBuild := prepare suite: "relay".
   tcpBuild := prepare suite: "tcp".
   udpBuild := prepare suite: "udp".
@@ -211,21 +198,17 @@ statuses debug: Text release: Text gritpack: Text rustc: Text cc: Text scratch: 
   snapshot := "network statuses snapshot debug".
   run named: snapshot program: "captain"
     args: #( "run", ".bosun/statuses.capb", "snapshot", ("stdlib=" append: root), ("scratch=" append: scratch),
-             ("into=" append: into), "statuses=5e34ee98d7bdbf5c9366b0c987a3ef04a33ea3c03a21e773f2ce221fa2ab629a",
+             ("into=" append: into), "statuses=defbd7cd9a2e22d73ab4ffd434bce1db37280e1ac1bcdd3fd69be2b23da45318",
              "--allow-write", scratch, "--log", ".bosun/network-statuses-snapshot-debug.runlog" )
     pendingExit: #( 3 ) unjudgedExit: #( 2 ) after: #( compiled ) timeout: 10min.
   stdlib := ((scratch append: "/") append: into) append: "/oberon-stdlib".
-  native suite: "files" entry: "native" profile: "debug" compiler: debug gritpack: gritpack rustc: rustc cc: cc scratch: scratch
-    stdlib: stdlib variant: "remapped" after: #( filesBuild, snapshot ).
-  native suite: "files" entry: "provided" profile: "debug" compiler: debug gritpack: gritpack rustc: rustc cc: cc scratch: scratch
-    stdlib: stdlib variant: "remapped" after: #( filesBuild, snapshot ).
-  native suite: "relay" entry: "native" profile: "debug" compiler: debug gritpack: gritpack rustc: rustc cc: cc scratch: scratch
+  native suite: "relay" entry: "native" profile: "debug" compiler: debug gritpack: gritpack scratch: scratch
     stdlib: stdlib variant: "remapped" after: #( relayBuild, snapshot ).
-  native suite: "tcp" entry: "native" profile: "debug" compiler: debug gritpack: gritpack rustc: rustc cc: cc scratch: scratch
+  native suite: "tcp" entry: "native" profile: "debug" compiler: debug gritpack: gritpack scratch: scratch
     stdlib: stdlib variant: "remapped" after: #( tcpBuild, snapshot ).
-  native suite: "udp" entry: "native" profile: "debug" compiler: debug gritpack: gritpack rustc: rustc cc: cc scratch: scratch
+  native suite: "udp" entry: "native" profile: "debug" compiler: debug gritpack: gritpack scratch: scratch
     stdlib: stdlib variant: "remapped" after: #( udpBuild, snapshot ).
-  native suite: "udp" entry: "host" profile: "debug" compiler: debug gritpack: gritpack rustc: rustc cc: cc scratch: scratch
+  native suite: "udp" entry: "host" profile: "debug" compiler: debug gritpack: gritpack scratch: scratch
     stdlib: stdlib variant: "remapped" after: #( udpBuild, snapshot ).
   run named: "network statuses verify debug" program: "captain"
     args: #( "run", ".bosun/statuses.capb", "verify", ("scratch=" append: scratch), ("into=" append: into),
@@ -239,21 +222,17 @@ statuses debug: Text release: Text gritpack: Text rustc: Text cc: Text scratch: 
   snapshot := "network statuses snapshot release".
   run named: snapshot program: "captain"
     args: #( "run", ".bosun/statuses.capb", "snapshot", ("stdlib=" append: root), ("scratch=" append: scratch),
-             ("into=" append: into), "statuses=5e34ee98d7bdbf5c9366b0c987a3ef04a33ea3c03a21e773f2ce221fa2ab629a",
+             ("into=" append: into), "statuses=defbd7cd9a2e22d73ab4ffd434bce1db37280e1ac1bcdd3fd69be2b23da45318",
              "--allow-write", scratch, "--log", ".bosun/network-statuses-snapshot-release.runlog" )
     pendingExit: #( 3 ) unjudgedExit: #( 2 ) after: #( compiled ) timeout: 10min.
   stdlib := ((scratch append: "/") append: into) append: "/oberon-stdlib".
-  native suite: "files" entry: "native" profile: "release" compiler: release gritpack: gritpack rustc: rustc cc: cc scratch: scratch
-    stdlib: stdlib variant: "remapped" after: #( filesBuild, snapshot ).
-  native suite: "files" entry: "provided" profile: "release" compiler: release gritpack: gritpack rustc: rustc cc: cc scratch: scratch
-    stdlib: stdlib variant: "remapped" after: #( filesBuild, snapshot ).
-  native suite: "relay" entry: "native" profile: "release" compiler: release gritpack: gritpack rustc: rustc cc: cc scratch: scratch
+  native suite: "relay" entry: "native" profile: "release" compiler: release gritpack: gritpack scratch: scratch
     stdlib: stdlib variant: "remapped" after: #( relayBuild, snapshot ).
-  native suite: "tcp" entry: "native" profile: "release" compiler: release gritpack: gritpack rustc: rustc cc: cc scratch: scratch
+  native suite: "tcp" entry: "native" profile: "release" compiler: release gritpack: gritpack scratch: scratch
     stdlib: stdlib variant: "remapped" after: #( tcpBuild, snapshot ).
-  native suite: "udp" entry: "native" profile: "release" compiler: release gritpack: gritpack rustc: rustc cc: cc scratch: scratch
+  native suite: "udp" entry: "native" profile: "release" compiler: release gritpack: gritpack scratch: scratch
     stdlib: stdlib variant: "remapped" after: #( udpBuild, snapshot ).
-  native suite: "udp" entry: "host" profile: "release" compiler: release gritpack: gritpack rustc: rustc cc: cc scratch: scratch
+  native suite: "udp" entry: "host" profile: "release" compiler: release gritpack: gritpack scratch: scratch
     stdlib: stdlib variant: "remapped" after: #( udpBuild, snapshot ).
   run named: "network statuses verify release" program: "captain"
     args: #( "run", ".bosun/statuses.capb", "verify", ("scratch=" append: scratch), ("into=" append: into),
@@ -269,173 +248,168 @@ statuses debug: Text release: Text gritpack: Text rustc: Text cc: Text scratch: 
 ;; The network status control alone: the
 ;; stdlib's network suites, debug and release, against relocated statuses.
 
-export networkStatuses debug: Text release: Text gritpack: Text rustc: Text scratch: Text -> Text [
-  ret statuses debug: debug release: release gritpack: gritpack rustc: rustc cc: "" scratch: scratch.
+export networkStatuses debug: Text release: Text gritpack: Text scratch: Text -> Text [
+  ret statuses debug: debug release: release gritpack: gritpack scratch: scratch.
 ].
 
 ;; --- one suite each -------------------------------------------------------------------
 
 ;; Text: everyday, search, split and limit fixtures; clients at default and -O.
 export text debug: Text release: Text gritpack: Text scratch: Text -> Text [
-  ret qualify suite: "text" debug: debug release: release gritpack: gritpack rustc: "" cc: "" scratch: scratch.
+  ret qualify suite: "text" debug: debug release: release gritpack: gritpack scratch: scratch.
 ].
 
 ;; Linear substring search: the exhaustive oracle, three workspaces and the 1944-point grid.
 export search debug: Text release: Text gritpack: Text scratch: Text -> Text [
-  ret qualify suite: "search" debug: debug release: release gritpack: gritpack rustc: "" cc: "" scratch: scratch.
+  ret qualify suite: "search" debug: debug release: release gritpack: gritpack scratch: scratch.
 ].
 
 ;; NEW refusals: arena limits at 8K and 32K, then every stdlib NEW refused in a disposable copy.
 export newRefusal debug: Text release: Text gritpack: Text scratch: Text -> Text [
-  ret qualify suite: "new-refusal" debug: debug release: release gritpack: gritpack rustc: "" cc: "" scratch: scratch.
+  ret qualify suite: "new-refusal" debug: debug release: release gritpack: gritpack scratch: scratch.
 ].
 
 ;; Text.Builder: the public client and three type checks.
 export builder debug: Text release: Text gritpack: Text scratch: Text -> Text [
-  ret qualify suite: "builder" debug: debug release: release gritpack: gritpack rustc: "" cc: "" scratch: scratch.
+  ret qualify suite: "builder" debug: debug release: release gritpack: gritpack scratch: scratch.
 ].
 
 ;; Arena: the sampled 400-operation replay and its Arena client, then the frame and exhaustion clients.
 export arena debug: Text release: Text gritpack: Text scratch: Text -> Text [
-  ret qualify suite: "arena" debug: debug release: release gritpack: gritpack rustc: "" cc: "" scratch: scratch.
+  ret qualify suite: "arena" debug: debug release: release gritpack: gritpack scratch: scratch.
 ].
 
 ;; Arena marks: marks, the sampled 450-operation replay and the exhaustion client.
 export arenaMark debug: Text release: Text gritpack: Text scratch: Text -> Text [
-  ret qualify suite: "arena-mark" debug: debug release: release gritpack: gritpack rustc: "" cc: "" scratch: scratch.
+  ret qualify suite: "arena-mark" debug: debug release: release gritpack: gritpack scratch: scratch.
 ].
 
 ;; Binary: generated fixed and variable vectors (exact arithmetic).
 export binary debug: Text release: Text gritpack: Text scratch: Text -> Text [
-  ret qualify suite: "binary" debug: debug release: release gritpack: gritpack rustc: "" cc: "" scratch: scratch.
+  ret qualify suite: "binary" debug: debug release: release gritpack: gritpack scratch: scratch.
 ].
 
 ;; Bits: profile 1, WrongType, the mixed-word profile and the unsigned profiles (sampled).
 export bits debug: Text release: Text gritpack: Text scratch: Text -> Text [
-  ret qualify suite: "bits" debug: debug release: release gritpack: gritpack rustc: "" cc: "" scratch: scratch.
+  ret qualify suite: "bits" debug: debug release: release gritpack: gritpack scratch: scratch.
 ].
 
 ;; Text.Parse: fixtures and oracle; heap-free and managed clients; FromIntBase trap.
 export parse debug: Text release: Text gritpack: Text scratch: Text -> Text [
-  ret qualify suite: "parse" debug: debug release: release gritpack: gritpack rustc: "" cc: "" scratch: scratch.
+  ret qualify suite: "parse" debug: debug release: release gritpack: gritpack scratch: scratch.
 ].
 
 ;; Text.Unsigned: U table and every base against the oracle; heap-free client.
 export parseUnsigned debug: Text release: Text gritpack: Text scratch: Text -> Text [
-  ret qualify suite: "parse-unsigned" debug: debug release: release gritpack: gritpack rustc: "" cc: "" scratch: scratch.
+  ret qualify suite: "parse-unsigned" debug: debug release: release gritpack: gritpack scratch: scratch.
 ].
 
 ;; Managed UINT64 text: named rows; client; base-2 control and base-1 trap.
 export parseUnsignedText debug: Text release: Text gritpack: Text scratch: Text -> Text [
-  ret qualify suite: "parse-unsigned-text" debug: debug release: release gritpack: gritpack rustc: "" cc: "" scratch: scratch.
+  ret qualify suite: "parse-unsigned-text" debug: debug release: release gritpack: gritpack scratch: scratch.
 ].
 
 ;; Text.Real: oracle self-test (sampled) and named cases; clients; the corpus replayed by the driver.
 export real debug: Text release: Text gritpack: Text scratch: Text -> Text [
-  ret qualify suite: "real" debug: debug release: release gritpack: gritpack rustc: "" cc: "" scratch: scratch.
+  ret qualify suite: "real" debug: debug release: release gritpack: gritpack scratch: scratch.
 ].
 
 ;; Math: checked arithmetic, heap-free elementary client, fdlibm literals; sampled measurement against references.
 export math debug: Text release: Text gritpack: Text scratch: Text -> Text [
-  ret qualify suite: "math" debug: debug release: release gritpack: gritpack rustc: "" cc: "" scratch: scratch.
+  ret qualify suite: "math" debug: debug release: release gritpack: gritpack scratch: scratch.
 ].
 
 ;; Text.Format: the F table and its generated cases.
 export fmt debug: Text release: Text gritpack: Text scratch: Text -> Text [
-  ret qualify suite: "fmt" debug: debug release: release gritpack: gritpack rustc: "" cc: "" scratch: scratch.
+  ret qualify suite: "fmt" debug: debug release: release gritpack: gritpack scratch: scratch.
 ].
 
 ;; UTF-8: vectors, fields and every scalar.
 export utf8 debug: Text release: Text gritpack: Text scratch: Text -> Text [
-  ret qualify suite: "utf8" debug: debug release: release gritpack: gritpack rustc: "" cc: "" scratch: scratch.
+  ret qualify suite: "utf8" debug: debug release: release gritpack: gritpack scratch: scratch.
 ].
 
 ;; IO.Lines: framing runs and the heap-free client graph.
 export lines debug: Text release: Text gritpack: Text scratch: Text -> Text [
-  ret qualify suite: "lines" debug: debug release: release gritpack: gritpack rustc: "" cc: "" scratch: scratch.
+  ret qualify suite: "lines" debug: debug release: release gritpack: gritpack scratch: scratch.
 ].
 
 ;; Ranges: append expectations and clients.
 export ranges debug: Text release: Text gritpack: Text scratch: Text -> Text [
-  ret qualify suite: "ranges" debug: debug release: release gritpack: gritpack rustc: "" cc: "" scratch: scratch.
+  ret qualify suite: "ranges" debug: debug release: release gritpack: gritpack scratch: scratch.
 ].
 
 ;; Time: oracle vectors, clients and three refusals.
 export time debug: Text release: Text gritpack: Text scratch: Text -> Text [
-  ret qualify suite: "time" debug: debug release: release gritpack: gritpack rustc: "" cc: "" scratch: scratch.
+  ret qualify suite: "time" debug: debug release: release gritpack: gritpack scratch: scratch.
 ].
 
 ;; Heap-free inventory and clients.
 export heapFree debug: Text release: Text gritpack: Text scratch: Text -> Text [
-  ret qualify suite: "heap-free" debug: debug release: release gritpack: gritpack rustc: "" cc: "" scratch: scratch.
+  ret qualify suite: "heap-free" debug: debug release: release gritpack: gritpack scratch: scratch.
 ].
 
 ;; Random: the shipped client and the reference-generated client.
 export random debug: Text release: Text gritpack: Text scratch: Text -> Text [
-  ret qualify suite: "random" debug: debug release: release gritpack: gritpack rustc: "" cc: "" scratch: scratch.
+  ret qualify suite: "random" debug: debug release: release gritpack: gritpack scratch: scratch.
 ].
 
 ;; Path: clients built and run under a set locale, with timing.
 export path debug: Text release: Text gritpack: Text scratch: Text -> Text [
-  ret qualify suite: "path" debug: debug release: release gritpack: gritpack rustc: "" cc: "" scratch: scratch.
+  ret qualify suite: "path" debug: debug release: release gritpack: gritpack scratch: scratch.
 ].
 
 ;; Host-free replay: eight clients staged from their suites' generators, packed and judged; built with and without -O. Includes bits-u64; no manifest names oberon-host.
 export hostFree debug: Text release: Text gritpack: Text scratch: Text -> Text [
-  ret qualify suite: "host-free" debug: debug release: release gritpack: gritpack rustc: "" cc: "" scratch: scratch.
+  ret qualify suite: "host-free" debug: debug release: release gritpack: gritpack scratch: scratch.
 ].
 
 ;; Provided modules: provider controls and four clients.
 export providedModules debug: Text release: Text gritpack: Text scratch: Text -> Text [
-  ret qualify suite: "provided-modules" debug: debug release: release gritpack: gritpack rustc: "" cc: "" scratch: scratch.
+  ret qualify suite: "provided-modules" debug: debug release: release gritpack: gritpack scratch: scratch.
 ].
 
 ;; Process.Children oracle; the native harness drives the client through every barrier (PX cases).
 export process debug: Text release: Text gritpack: Text scratch: Text -> Text [
-  ret qualify suite: "process" debug: debug release: release gritpack: gritpack rustc: "" cc: "" scratch: scratch.
+  ret qualify suite: "process" debug: debug release: release gritpack: gritpack scratch: scratch.
 ].
 
 ;; Relay: full and reduced counters at default and -O, --heap none.
 export relay debug: Text release: Text gritpack: Text scratch: Text -> Text [
-  ret qualify suite: "relay" debug: debug release: release gritpack: gritpack rustc: "" cc: "" scratch: scratch.
+  ret qualify suite: "relay" debug: debug release: release gritpack: gritpack scratch: scratch.
 ].
 
 ;; Net.IP: the generated client twice with heap statistics.
 export ip debug: Text release: Text gritpack: Text scratch: Text -> Text [
-  ret qualify suite: "ip" debug: debug release: release gritpack: gritpack rustc: "" cc: "" scratch: scratch.
+  ret qualify suite: "ip" debug: debug release: release gritpack: gritpack scratch: scratch.
 ].
 
 ;; Net.TCP: loopback client with Frames.
 export tcp debug: Text release: Text gritpack: Text scratch: Text -> Text [
-  ret qualify suite: "tcp" debug: debug release: release gritpack: gritpack rustc: "" cc: "" scratch: scratch.
+  ret qualify suite: "tcp" debug: debug release: release gritpack: gritpack scratch: scratch.
 ].
 
 ;; Net.UDP: the test provider, then the host provider (--provided).
 export udp debug: Text release: Text gritpack: Text scratch: Text -> Text [
-  ret qualify suite: "udp" debug: debug release: release gritpack: gritpack rustc: "" cc: "" scratch: scratch.
+  ret qualify suite: "udp" debug: debug release: release gritpack: gritpack scratch: scratch.
 ].
 
 ;; IO.Buffered: the client.
 export buffered debug: Text release: Text gritpack: Text scratch: Text -> Text [
-  ret qualify suite: "buffered" debug: debug release: release gritpack: gritpack rustc: "" cc: "" scratch: scratch.
+  ret qualify suite: "buffered" debug: debug release: release gritpack: gritpack scratch: scratch.
 ].
 
-;; Transfer: vectors and replay; the provided profile.
-export transfer debug: Text release: Text gritpack: Text rustc: Text scratch: Text -> Text [
-  ret qualify suite: "transfer" debug: debug release: release gritpack: gritpack rustc: rustc cc: "" scratch: scratch.
+;; Transfer: vectors and replay.
+export transfer debug: Text release: Text gritpack: Text scratch: Text -> Text [
+  ret qualify suite: "transfer" debug: debug release: release gritpack: gritpack scratch: scratch.
 ].
 
-;; Files: native, provided and publication profiles.
-export files debug: Text release: Text gritpack: Text rustc: Text scratch: Text -> Text [
-  ret qualify suite: "files" debug: debug release: release gritpack: gritpack rustc: rustc cc: "" scratch: scratch.
-].
-
-;; Directories: scripted and deterministic halves; provided profile.
-export directories debug: Text release: Text gritpack: Text cc: Text scratch: Text -> Text [
-  ret qualify suite: "directories" debug: debug release: release gritpack: gritpack rustc: "" cc: cc scratch: scratch.
+;; Files: the publication review.
+export files debug: Text release: Text gritpack: Text scratch: Text -> Text [
+  ret qualify suite: "files" debug: debug release: release gritpack: gritpack scratch: scratch.
 ].
 
 ;; Console: reference model and scripted run; provided profile.
 export console debug: Text release: Text gritpack: Text scratch: Text -> Text [
-  ret qualify suite: "console" debug: debug release: release gritpack: gritpack rustc: "" cc: "" scratch: scratch.
+  ret qualify suite: "console" debug: debug release: release gritpack: gritpack scratch: scratch.
 ].

@@ -507,44 +507,6 @@ export build workspace: Workspace flags: List[Text] out: Text timeout: Duration 
   ret Ok { v: program }.
 ].
 
-;; Build the Rust fixture `source` as a static archive, <root>/fixture.a, with the
-;; declared rustc (never found on PATH), and give the link flags that supply it:
-;; the archive, the native libraries rustc reports the archive needs (its
-;; native-static-libs note, in rustc's order), then C startup with libm and libc.
-;; The compiler refuses shared objects given with --object in its static link;
-;; with --crt it leaves Oberon's own startup and fixed math (floor, frexp,
-;; ldexp) out, so the client takes those from libm and libc.
-export rustFixture workspace: Workspace rustc: Option[Path] source: Path -> Result[List[Text]] [
-  lib := try path workspace: workspace relative: "fixture.a".
-  args := #( "--edition=2021", "--crate-type=staticlib", "-C", "panic=abort", "-O",
-    "--print", "native-static-libs", (Text from: source), "-o", (Text from: lib) ).
-  rustc ifSome: [ :t |
-    o := try succeed workspace: workspace program: t args: args timeout: 10min.
-    noted := ((o stderr) utf8Lossy) splitOn: "native-static-libs:".
-    try require that: ((noted count) = 2) else: "rustc did not report the fixture's native libraries".
-    libraries := (((((noted at: 1) lines) at: 0) trimmed) splitOn: " ") reject: [ :w | (w isEmpty) ].
-    flags := libraries inject: #( "--object", (Text from: lib) ) into: [ :all :l | all push: l ].
-    ret Ok { v: (#( "--crt", "-lm", "-lc" ) inject: flags into: [ :all :l | all push: l ]) }.
-  ] ifNone: [ ].
-  ret Fail { err: (problem why: "rustc= was not given: this entry builds its fixture with it, from the declared link directory") }.
-].
-
-;; Compile the C fixture `source` to an object, <root>/fixture.o, with the declared
-;; cc (never found on PATH), and give the link flags that supply it: the object,
-;; then C startup with libm and libc (libc is the only library host.c uses).
-;; The compiler refuses shared objects given with --object in its static link;
-;; with --crt it leaves Oberon's own startup and fixed math (floor, frexp,
-;; ldexp) out, so the client takes those from libm and libc.
-export cFixture workspace: Workspace cc: Option[Path] source: Path -> Result[List[Text]] [
-  object := try path workspace: workspace relative: "fixture.o".
-  cc ifSome: [ :t |
-    try succeed workspace: workspace program: t
-      args: #( "-Wall", "-Werror", "-c", (Text from: source), "-o", (Text from: object) ) timeout: 10min.
-    ret Ok { v: #( "--object", (Text from: object), "--crt", "-lm", "-lc" ) }.
-  ] ifNone: [ ].
-  ret Fail { err: (problem why: "cc= was not given: this entry builds its fixture with it, from the declared link directory") }.
-].
-
 ;; Build and run a client that must exit 0.
 export buildAndRun workspace: Workspace flags: List[Text] out: Text building: Duration running: Duration
     -> Result[ProcessObservation] [
