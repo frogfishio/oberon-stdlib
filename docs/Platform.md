@@ -145,7 +145,7 @@ Use fresh or closed Listener and Stream variables. Copies alias the same acquisi
 | `Net.TCP.ShutdownWrite` | `TCP.ShutdownWrite(s)` | End local writes while continuing to read. |
 | `Net.TCP.Close` | `TCP.Close(s)` | Release the stream and its registrations. |
 | `Net.TCP.Watch` | `TCP.Watch(events, s, TCP.Readable, 1)` | Borrow a Host.Events set. Use a unique positive token. |
-| `Net.TCP.Modify` | `TCP.Modify(events, s, TCP.Both, 1)` | Change interest to Readable, Writable or Both. |
+| `Net.TCP.Modify` | `TCP.Modify(events, s, TCP.Both, 1)` | Change interest to Readable, Writable or Both. On macOS call it [seldom](#modify-on-macos). |
 | `Net.TCP.Unwatch` | `TCP.Unwatch(events, s)` | Remove interest and retain the stream. |
 | `Net.TCP.WatchListener` | `TCP.WatchListener(events, l, 2)` | Request readable notifications for acceptance. |
 | `Net.TCP.UnwatchListener` | `TCP.UnwatchListener(events, l)` | Remove interest and retain the listener. |
@@ -164,13 +164,16 @@ A Socket owns a binding on IO.Ok. A copied socket does not extend its lifetime. 
 | `Net.UDP.ReceiveFrom` | `UDP.ReceiveFrom(sock, buf, 0, LEN(buf), peer, n)` | IO.Ok and IO.Truncated publish the sender and copied count. Truncation consumes the datagram and discards the excess. Other outcomes give n = 0. |
 | `Net.UDP.Close` | `UDP.Close(sock)` | Release the binding. Stale identities give IO.Closed. |
 | `Net.UDP.Watch` | `UDP.Watch(events, sock, UDP.Readable, 3)` | Borrow a Host.Events set. Use a unique positive token. A socket that is in the set already gives IO.InvalidRange. |
-| `Net.UDP.Modify` | `UDP.Modify(events, sock, UDP.Both, 3)` | Change interest to Readable, Writable or Both. |
+| `Net.UDP.Modify` | `UDP.Modify(events, sock, UDP.Both, 3)` | Change interest to Readable, Writable or Both. On macOS call it [seldom](#modify-on-macos). |
 | `Net.UDP.Unwatch` | `UDP.Unwatch(events, sock)` | Remove interest and retain the socket. Close removes it too. |
 
-**macOS: call `Modify` seldom.** Seen with Oberon 1.4.0 and 1.4.2 on macOS: a connection or socket that is ready
-and gets a `Modify` after every wait is not reported, however often you wait, even if the interest really changes.
-So call `Modify` only when the interest changes, and take what is ready before you change it again. If `Modify` does
-not return `IO.Ok`, the resource may no longer be watched: call `Unwatch` and then `Watch`.
+## Modify on macOS
+
+This concerns `Net.TCP.Modify` and `Net.UDP.Modify` alike. Call them seldom. Seen with Oberon 1.4.0 and 1.4.2 on
+macOS: a connection or socket that is ready and gets a `Modify` after every wait is not reported, however often you
+wait, even if the interest really changes. So call `Modify` only when the interest changes, and take what is ready
+before you change it again. If `Modify` does not return `IO.Ok`, the resource may no longer be watched: call
+`Unwatch` and then `Watch`.
 
 ## Net.Status
 
