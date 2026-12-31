@@ -13,21 +13,22 @@ CONST
 (** Adds the connection to a set of Host.Events, which waits for many at once. `interest`: Readable, Writable or Both. `token`:
     a number above 0 of your own that the event brings back, another one for each connection. An event only says that it is
     worth trying: the call can still give IO.WouldBlock. IO.Ok. IO.InvalidRange for a wrong `interest` or `token`, and if the
-    connection is in the set already. IO.Closed if the set or the connection is not open. IO.Busy if `events` is open but no set.
-    IO.Failed if the system refuses. *)
+    connection is in the set already. IO.Closed if the set or the connection is not open. IO.Busy if `events` is open but no set,
+    and if `Finish` gave IO.Failed for the connection: it will never stand, so call `Close`. IO.Failed if the system refuses. *)
 PROCEDURE Watch*(VAR events: E.Handle; VAR stream: Stream; interest, token: INTEGER): INTEGER;
 BEGIN RETURN S.FromHost(E.Add(events, stream.handle, interest, token)) END Watch;
 
 (** Changes what the set waits for on this connection, or its token. IO.Ok. IO.InvalidRange if the connection is not in the set,
     or for a wrong `interest` or `token`. IO.Closed if the set or the connection is not open. IO.Busy if `events` is open but no
-    set. IO.Failed if the system refuses: then the connection may be out of the set, so call `Unwatch` and then `Watch`. On macOS
+    set, and if `Finish` gave IO.Failed for the connection: it will never stand, so call `Close`, which takes it out of the set
+    too. IO.Failed if the system refuses: then the connection may be out of the set, so call `Unwatch` and then `Watch`. On macOS
     a connection that is ready may not be told if this is called after every wait: call it only when the interest changes. *)
 PROCEDURE Modify*(VAR events: E.Handle; VAR stream: Stream; interest, token: INTEGER): INTEGER;
 BEGIN RETURN S.FromHost(E.Modify(events, stream.handle, interest, token)) END Modify;
 
-(** Takes the connection out of the set. It stays open. `Close` takes it out too. IO.Ok. IO.InvalidRange if the connection is not in
-    the set. IO.Closed if the set or the connection is not open. IO.Busy if `events` is open but no set. IO.Failed if the system
-    refuses. *)
+(** Takes the connection out of the set, also one for which `Finish` gave IO.Failed. It stays open. `Close` takes it out too.
+    IO.Ok. IO.InvalidRange if the connection is not in the set. IO.Closed if the set or the connection is not open. IO.Busy if
+    `events` is open but no set. IO.Failed if the system refuses. *)
 PROCEDURE Unwatch*(VAR events: E.Handle; VAR stream: Stream): INTEGER;
 BEGIN RETURN S.FromHost(E.Remove(events, stream.handle)) END Unwatch;
 

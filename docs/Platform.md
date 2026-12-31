@@ -144,8 +144,8 @@ Use fresh or closed Listener and Stream variables. Copies alias the same acquisi
 | `Net.TCP.WriteSome` | `TCP.WriteSome(s, buf, pos, left, n)` | Advance by n only. Retry the unsent suffix. |
 | `Net.TCP.ShutdownWrite` | `TCP.ShutdownWrite(s)` | End local writes while continuing to read. |
 | `Net.TCP.Close` | `TCP.Close(s)` | Release the stream and its registrations. |
-| `Net.TCP.Watch` | `TCP.Watch(events, s, TCP.Readable, 1)` | Borrow a Host.Events set. Use a unique positive token. |
-| `Net.TCP.Modify` | `TCP.Modify(events, s, TCP.Both, 1)` | Change interest to Readable, Writable or Both. On macOS call it [seldom](#modify-on-macos). |
+| `Net.TCP.Watch` | `TCP.Watch(events, s, TCP.Readable, 1)` | Borrow a Host.Events set. Use a unique positive token. IO.Busy after a failed Finish: close the stream. |
+| `Net.TCP.Modify` | `TCP.Modify(events, s, TCP.Both, 1)` | Change interest to Readable, Writable or Both. On macOS call it [seldom](#modify-on-macos). IO.Busy after a failed Finish: close the stream. |
 | `Net.TCP.Unwatch` | `TCP.Unwatch(events, s)` | Remove interest and retain the stream. |
 | `Net.TCP.WatchListener` | `TCP.WatchListener(events, l, 2)` | Request readable notifications for acceptance. |
 | `Net.TCP.UnwatchListener` | `TCP.UnwatchListener(events, l)` | Remove interest and retain the listener. |
@@ -172,8 +172,8 @@ A Socket owns a binding on IO.Ok. A copied socket does not extend its lifetime. 
 This concerns `Net.TCP.Modify` and `Net.UDP.Modify` alike. Call them seldom. Seen with Oberon 1.4.0 and 1.4.2 on
 macOS: a connection or socket that is ready and gets a `Modify` after every wait is not reported, however often you
 wait, even if the interest really changes. So call `Modify` only when the interest changes, and take what is ready
-before you change it again. If `Modify` does not return `IO.Ok`, the resource may no longer be watched: call
-`Unwatch` and then `Watch`.
+before you change it again. If `Modify` gives `IO.Failed`, the resource may no longer be watched: call `Unwatch` and
+then `Watch`. `IO.Busy` for a connection means that its `Finish` has failed: call `Close`.
 
 ## Net.Status
 
