@@ -167,6 +167,11 @@ A Socket owns a binding on IO.Ok. A copied socket does not extend its lifetime. 
 | `Net.UDP.Modify` | `UDP.Modify(events, sock, UDP.Both, 3)` | Change interest to Readable, Writable or Both. |
 | `Net.UDP.Unwatch` | `UDP.Unwatch(events, sock)` | Remove interest and retain the socket. Close removes it too. |
 
+**macOS: call `Modify` seldom.** Seen with Oberon 1.4.0 and 1.4.2 on macOS: a connection or socket that is ready
+and gets a `Modify` after every wait is not reported, however often you wait, even if the interest really changes.
+So call `Modify` only when the interest changes, and take what is ready before you change it again. If `Modify` does
+not return `IO.Ok`, the resource may no longer be watched: call `Unwatch` and then `Watch`.
+
 ## Net.Status
 
 Use these only at the checked host boundary. TCP and UDP callers already receive library statuses.
