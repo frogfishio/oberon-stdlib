@@ -130,6 +130,8 @@ BEGIN
   Make("tree/src/a.ob", "ab"::bytes); Blank("tree/src/lib/b.ob"); Make("tree/build/generated.ob", "four"::bytes);
   Make("tree/README", "1234567"::bytes); Blank("tree/.env"); Folder("empty");
   Folder("unicode"); Folder("unicode/é"); Blank("unicode/é/🙂");
+  Folder("paths"); Folder("paths/one"); Folder("paths/one/in"); Blank("paths/one/in/a");
+  Folder("paths/two"); Folder("paths/two/in"); Blank("paths/two/in/a");
   Folder("swap"); Folder("swap/src"); Folder("outside"); Make("outside/secret", "keep"::bytes);
   World.Directories
 END Directories;

@@ -58,6 +58,9 @@ BEGIN
   Limits(l,8,100,0); Count("tree",l,FALSE,0,D.PathLimit);
   Limits(l,8,2,7); Count("unicode",l,FALSE,2,D.None);
   Limits(l,8,2,6); Count("unicode",l,FALSE,1,D.PathLimit);
+  (* one/in/a and two/in/a: 8 bytes with the separators, whichever comes first, and the second starts from 0 again. *)
+  Limits(l,8,6,8); Count("paths",l,FALSE,6,D.None);
+  Limits(l,8,6,7); Count("paths",l,FALSE,2,D.PathLimit);
   Limits(l,9223372036854775807,9223372036854775807,9223372036854775807); Count("tree",l,FALSE,10,D.None)
 END Boundaries;
 END IO.DirectoriesTest.

@@ -8,14 +8,15 @@
 #   test/run.sh                    every part, one after the other
 #   test/run.sh disk               one part; several names run several
 #   test/run.sh -O memory          with options for oberon: -O, --heap native
-#   test/run.sh --filter TestCopy  only the unit tests with this in their name
+#   test/run.sh --filter TestCopy  only the unit tests with this in their name; without one it fails
 #   test/run.sh --list             the names of the parts
 #
 # Each part takes less than a minute, `each` one to two, and leaves nothing
 # behind.
 #
 #   memory    test/memory/Host replaces Host.Files and Host.Directories by a file
-#             system in memory that fails when a test asks for it
+#             system in memory that fails when a test asks for it. It also counts that
+#             ReadAll allocates as often when the host moves few bytes at once
 #   statuses  the same, while the statuses in IO have other numbers: a number of
 #             the host that the library passes on as its own fails here
 #   script    test/script/Host replaces Host.Directories by fixed answers
@@ -241,6 +242,22 @@ publication() {
   other=
 }
 
+# single: how often IO.Files.ReadAll allocates follows from the size of the file, and
+# not from how much the host moves at once. The same file, read in several ways.
+single() {
+  # shellcheck disable=SC2086
+  oberon build $options --heap-stats --quiet -o "$work/program" "$work/memory"
+  first=
+  for most in 512 100 3 1; do
+    "$work/program" $most 2> "$work/log" || { cat "$work/log" >&2; fail "ReadAll, $most bytes at once"; }
+    clean "$work/log"
+    count=$(sed -n 's/.* allocations=\([1-9][0-9]*\) .*/\1/p' "$work/log")
+    [ -n "$count" ] || { cat "$work/log" >&2; fail "ReadAll: no allocation was counted"; }
+    [ "${first:=$count}" = "$count" ] || fail "ReadAll allocates more or less often when the host moves $most bytes at once"
+  done
+  echo "ok  ReadAll allocates as often, however little the host moves at once"
+}
+
 # one HOST: all its tests in one process, which must free every record.
 one() {
   # shellcheck disable=SC2086
@@ -255,16 +272,19 @@ for host in $hosts; do
     command -v captain >/dev/null || { miss "$host: there is no captain on PATH"; whole=3; continue; } ;;
   esac
   case $host in
-    memory|statuses|script) package "$host"; one "$host" ;;
+    memory) package memory; one memory; single ;;
+    statuses|script) package "$host"; one "$host" ;;
     each)
+      found=no
       for h in memory script; do
         package "$h"
         # shellcheck disable=SC2086
         if [ -z "$filter" ]; then oberon test $options "$work/$h"
-        elif oberon test --list --filter "$filter" "$work/$h" 2>/dev/null | grep -q .; then oberon test $options --filter "$filter" "$work/$h"
+        elif oberon test --list --filter "$filter" "$work/$h" 2>/dev/null | grep -q .; then found=yes; oberon test $options --filter "$filter" "$work/$h"
         else echo "--  no such test in $h"
         fi
-      done ;;
+      done
+      [ -z "$filter" ] || [ $found = yes ] || fail "no test has $filter in its name" ;;
     disk) package disk; disk ;;
     bytes) package disk; bytes ;;
     publication) publication ;;

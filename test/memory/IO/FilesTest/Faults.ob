@@ -246,8 +246,9 @@ BEGIN
 END BusyCalls;
 
 PROCEDURE CopyFailures;
-VAR r: F.CopyReport;
+VAR r: F.CopyReport; opens, why: INTEGER;
 BEGIN
+  ASSERT(F.Copy("other", "copied", 1, r) = IO.Ok);
   H.Config(1, FALSE, FALSE); H.FailRead(2);
   ASSERT(F.Copy("abc", "copied", 3, r) = IO.Failed);
   ASSERT((r.source.stage = F.Read) & (r.destination.publication = F.NotPublished));
@@ -260,9 +261,52 @@ BEGIN
   ASSERT(F.Copy("abc", "copied", 3, r) = IO.NoSpace); ASSERT(r.bytes = 2);
   ASSERT((r.destination.stage = F.Write) & (r.destination.reason = F.StorageFull));
   ASSERT((r.destination.publication = F.NotPublished) & (r.source.stage = F.None));
-  H.Writes(0, -1, 0);
-  H.Config(0, FALSE, FALSE)
+  H.Writes(0, -1, 0); Contents("copied", Text.Encode("z"));
+  (* No new file can be made: the source is closed all the same. *)
+  opens := H.Calls(0);
+  ASSERT(F.Copy("abc", "no/such", 3, r) = IO.Failed);
+  Check(r.destination, F.Open, F.Missing, F.None, F.None, F.NotPublished);
+  Check(r.source, F.None, F.None, F.None, F.None, F.NotApplicable);
+  ASSERT((H.Calls(0) = opens + 1) & H.Quiet());
+  (* The source comes first of the two that are closed. If only that fails, nothing is put in place. *)
+  H.FailClose(1);
+  ASSERT((F.Copy("abc", "copied", 3, r) = IO.Failed) & (r.bytes = 3));
+  Check(r.source, F.Closing, F.Other, F.Other, F.None, F.NotApplicable);
+  Check(r.destination, F.None, F.None, F.None, F.None, F.NotPublished);
+  H.FailClose(0); ASSERT(H.Quiet()); Contents("copied", Text.Encode("z"));
+  (* The unfinished file cannot be removed after a failed write and a failed close, and after a failed read. *)
+  H.Writes(0, 2, H.NoCleanup); H.FailClose(2);
+  ASSERT(F.Copy("abc", "copied", 3, r) = IO.NoSpace);
+  Check(r.destination, F.Write, F.StorageFull, F.Other, F.Denied, F.NotPublished);
+  Check(r.source, F.None, F.None, F.None, F.None, F.NotApplicable);
+  H.FailClose(0); ASSERT(F.Remove(H.StageName(0), why) = IO.Ok);
+  H.Writes(0, -1, H.NoCleanup); H.FailRead(1);
+  ASSERT((F.Copy("abc", "copied", 3, r) = IO.Failed) & (r.bytes = 0));
+  Check(r.source, F.Read, F.Denied, F.None, F.None, F.NotApplicable);
+  Check(r.destination, F.Cleanup, F.Denied, F.None, F.Denied, F.NotPublished);
+  H.FailRead(0); ASSERT(F.Remove(H.StageName(0), why) = IO.Ok);
+  H.Writes(0, -1, 0); ASSERT(H.Quiet()); Contents("copied", Text.Encode("z"))
 END CopyFailures;
+
+(* A host that has nothing yet is no failure. The reader keeps what it has of the line and goes on. *)
+PROCEDURE BlockedLines;
+VAR r: L.Reader; line: STRING; at: INTEGER;
+BEGIN
+  line := "keep"; H.Config(1, FALSE, FALSE);
+  FOR at := 1 TO 7 DO   (* a\nb\nc\n and then the end *)
+    ASSERT(L.Open(r, "three") = IO.Ok); H.BlockRead(at);
+    IF at > 2 THEN Event(r, line, L.Ready, 1, -1, "a") END;
+    IF at > 4 THEN Event(r, line, L.Ready, 2, -1, "b") END;
+    IF at > 6 THEN Event(r, line, L.Ready, 3, -1, "c") END;
+    Event(r, line, L.WouldBlock, (at - 1) DIV 2, -1, "");
+    ASSERT((L.ReadStatus(r) = IO.WouldBlock) & (L.FileReason(r) = F.None));
+    IF at <= 2 THEN Event(r, line, L.Ready, 1, -1, "a"); ASSERT(L.ReadStatus(r) = IO.Ok) END;
+    IF at <= 4 THEN Event(r, line, L.Ready, 2, -1, "b") END;
+    IF at <= 6 THEN Event(r, line, L.Ready, 3, -1, "c") END;
+    Event(r, line, L.End, 3, -1, ""); ASSERT(L.Close(r) = IO.Ok)
+  END;
+  H.BlockRead(0); H.Config(0, FALSE, FALSE)
+END BlockedLines;
 
 (* Management operations. Calls: 8 sizes, 9 seeks, 10 truncations, 11 syncs,
    12 removals, 13 renames, 14 durable installations. Ops selects a fault:
@@ -481,7 +525,7 @@ END OperationFaults;
 PROCEDURE FaultCases;
 BEGIN
   H.Config(0, FALSE, FALSE); H.Writes(0, -1, 0); CopyFailures; OneByteReads;
-  ReadFailures; WriteFailures; ForcedReuse; StagedFailures; BusyCalls;
+  BlockedLines; ReadFailures; WriteFailures; ForcedReuse; StagedFailures; BusyCalls;
   OperationFaults;
   H.Config(0, FALSE, FALSE); H.Writes(0, -1, 0)
 END FaultCases;

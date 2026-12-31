@@ -1,12 +1,27 @@
 MODULE Main;
-IMPORT Disk, F := IO.FilesTest, D := IO.DirectoriesTest, T := IO.FileTransferTest, Fixtures;
+IMPORT Host, IO, Disk, H := Host.Files, Files := IO.Files, F := IO.FilesTest, D := IO.DirectoriesTest, T := IO.FileTransferTest,
+  Fixtures, P := Text.Parse, Text;
+
+(* Reads one file while the host moves at most `most` bytes at once, and nothing
+   else. run.sh compares how often two such runs allocate. *)
+PROCEDURE ReadOnce(most: INTEGER);
+VAR data: BYTES; report: Files.Report; reads: INTEGER;
+BEGIN
+  Fixtures.Files; H.Config(most, FALSE, FALSE); reads := H.Calls(H.Reads);
+  ASSERT((Files.ReadAll("pattern-4097", 4097, data, report) = IO.Ok) & (LEN(data) = 4097));
+  ASSERT(H.Calls(H.Reads) - reads > 4097 DIV most); Disk.Clear
+END ReadOnce;
 
 (* All tests in one process and one tree, for a run with --heap-stats: no
    record may be left at the end. oberon test runs each test on its own. *)
 PROCEDURE main*(): INTEGER;
+VAR most, at: INTEGER;
 BEGIN
-  Fixtures.Files; F.Everything; T.Run; T.FaultRun; Disk.Reset;
-  Fixtures.Directories; D.Everything; Disk.Clear;
+  IF Host.ArgCount() > 1 THEN ASSERT(Text.ParseInt(Host.Arg(1), most, at) = P.Ok); ReadOnce(most)
+  ELSE
+    Fixtures.Files; F.Everything; T.Run; T.FaultRun; Disk.Reset;
+    Fixtures.Directories; D.Everything; Disk.Clear
+  END;
   RETURN 0
 END main;
 END Main.

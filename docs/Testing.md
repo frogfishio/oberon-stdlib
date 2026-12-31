@@ -6,13 +6,13 @@ to the library itself.
 ## Unit tests of files and directories
 
 `IO.Files`, `IO.Directories` and `IO.FileTransfer` are tested by Oberon alone,
-so far run on macOS:
+run on macOS and Linux:
 
 ```sh
 test/run.sh                    # every part, about three minutes
 test/run.sh disk               # one part
 test/run.sh -O memory          # with options for oberon
-test/run.sh --filter TestCopy  # only the unit tests with this in their name
+test/run.sh --filter TestCopy  # only the unit tests with this in their name; without one it fails
 test/run.sh --list             # the names of the parts
 ```
 
@@ -23,7 +23,7 @@ A part takes about a minute or less, `each` somewhat more.
 
 | Part | What it does |
 |---|---|
-| `memory` | `test/memory/Host`: `Host.Files` and `Host.Directories` in Oberon, over a tree in memory. A test tells them to move few bytes, to run out of space, to fail or to break their contract, and counts the calls. |
+| `memory` | `test/memory/Host`: `Host.Files` and `Host.Directories` in Oberon, over a tree in memory. A test tells them to move few bytes, to run out of space, to fail or to break their contract, and counts the calls. It also shows that `ReadAll` allocates as often when the host moves few bytes at once. |
 | `statuses` | the same tests, while the statuses in `IO` have other numbers. A number of the host that the library passes on as its own fails here. |
 | `script` | `test/script/Host`: a `Host.Directories` that gives fixed answers |
 | `each` | the tests of `memory` and `script` again, each in a process of its own |

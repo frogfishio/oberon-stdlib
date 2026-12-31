@@ -3,12 +3,13 @@ IMPORT Disk;
 
 (* Host.Files for tests, on the tree of Disk. It keeps the contract of the
    built-in module of this name and fails on request: Config, Writes,
-   FailRead and Ops choose the failures, Calls counts what the module under
-   test asked for. One transfer moves at most 512 bytes. *)
+   FailRead, FailClose, BlockRead and Ops choose the failures, Calls counts
+   what the module under test asked for. One transfer moves at most 512
+   bytes. *)
 CONST
   NotPublished* = 1; Published* = 2; Unknown* = 3;
   (* What a transfer returns. *)
-  Ok = 0; End = 1; NoSpace = 4; Failed = 6;
+  Ok = 0; End = 1; WouldBlock = 3; NoSpace = 4; Failed = 6;
   (* Reasons. *)
   None = 0; InvalidPath = 1; InvalidLimit = 2; Missing = 3; Exists = 4; Denied = 5; IsDirectory = 6;
   WrongMode = 7; Inactive = 9; StorageFull = 11; Unsupported = 12; Other = 13;
@@ -37,7 +38,7 @@ VAR
     synced: INTEGER (* 0 not synced, 1 synced, else minus the first failure *)
   END;
   calls: ARRAY 15 OF INTEGER;
-  maxRead, failAt, maxWrite, budget, fault, opFault, opReason: INTEGER;
+  maxRead, failAt, blockAt, closeAt, maxWrite, budget, fault, opFault, opReason: INTEGER;
   failReads, failCloses: BOOLEAN;
 
 (* ---- What a test asks for ---- *)
@@ -51,6 +52,19 @@ PROCEDURE FailRead*(at: INTEGER);
 BEGIN
   IF at > 0 THEN failAt := calls[Reads] + at ELSE failAt := 0 END
 END FailRead;
+
+(* The read number at from now on has nothing yet. The one after it goes on. 0
+   for none. *)
+PROCEDURE BlockRead*(at: INTEGER);
+BEGIN
+  IF at > 0 THEN blockAt := calls[Reads] + at ELSE blockAt := 0 END
+END BlockRead;
+
+(* Only the close number at from now on fails. 0 for none. *)
+PROCEDURE FailClose*(at: INTEGER);
+BEGIN
+  IF at > 0 THEN closeAt := calls[Closes] + at ELSE closeAt := 0 END
+END FailClose;
 
 (* limit: the most bytes of one write, 0 for 512, and -1 for one byte, two
    and then one again. space: the bytes left on the disk, -1 for no end.
@@ -146,6 +160,7 @@ VAR status: INTEGER;
 BEGIN
   INC(calls[Reads]); moved := 0; reason := None;
   IF failReads OR (calls[Reads] = failAt) THEN status := Failed; reason := Denied
+  ELSIF calls[Reads] = blockAt THEN status := WouldBlock
   ELSE
     IF count > 512 THEN count := 512 END;
     IF (maxRead > 0) & (count > maxRead) THEN count := maxRead END;
@@ -192,7 +207,7 @@ BEGIN
   INC(calls[Closes]);
   ASSERT(slots[h.key - 1].node # NIL);
   Disk.Release(slots[h.key - 1].node); slots[h.key - 1].node := NIL;
-  IF failCloses THEN reason := Other ELSE reason := None END;
+  IF failCloses OR (calls[Closes] = closeAt) THEN reason := Other ELSE reason := None END;
   RETURN reason
 END Close;
 

@@ -76,6 +76,7 @@ BEGIN
   IF path = "tree" THEN node := 1 ELSIF path = "empty" THEN node := 5
   ELSIF path = "unicode" THEN node := 6 ELSIF path = "one" THEN node := 8
   ELSIF path = "deep" THEN node := 9 ELSIF path = "wide" THEN node := 10
+  ELSIF path = "paths" THEN node := 11
   ELSE why := 3
   END;
   IF why = 0 THEN Start(h,node,1) END;
@@ -118,12 +119,16 @@ BEGIN
     END
   ELSIF h.node = 10 THEN
     IF i <= 10000 THEN name := Text.FromInt(i) ELSE ended := TRUE END
+  ELSIF (h.node = 11) & (i = 2) THEN name := "two"; h.child := 12
   ELSIF (i > 1) OR (h.node = 5) THEN ended := TRUE
   ELSIF h.node = 3 THEN name := "b.ob"
   ELSIF h.node = 4 THEN name := "generated.ob"
   ELSIF h.node = 6 THEN name := "é"; h.child := 7
   ELSIF h.node = 7 THEN name := "🙂"
   ELSIF h.node = 8 THEN name := "child"; h.child := 5
+  ELSIF h.node = 11 THEN name := "one"; h.child := 12
+  ELSIF h.node = 12 THEN name := "in"; h.child := 13
+  ELSIF h.node = 13 THEN name := "a"
   ELSE name := "x"; IF h.depth < 10000 THEN h.child := 9 END
   END;
   RETURN why

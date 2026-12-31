@@ -39,6 +39,9 @@ BEGIN
   ASSERT((r.source.reason = F.Missing) & (r.destination.publication = F.NotPublished));
   ASSERT(F.Copy("abc", "", 3, r) = IO.Failed);
   ASSERT((r.destination.reason = F.InvalidPath) & (r.source.closeReason = F.None));
+  (* No new file can be made: the source is closed all the same, as Registry and the last count of records tell. *)
+  ASSERT(F.Copy("abc", "no/such", 3, r) = IO.Failed);
+  ASSERT((r.destination.stage = F.Open) & (r.destination.reason = F.Missing) & (r.source.stage = F.None));
   ASSERT(F.Copy("empty", "copied", 0, r) = IO.Ok);
   ASSERT((r.bytes = 0) & (r.destination.publication = F.Published));
   ASSERT(F.Copy("abc", "copied", 2, r) = IO.Failed);

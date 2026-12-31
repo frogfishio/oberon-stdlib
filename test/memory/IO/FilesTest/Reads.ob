@@ -135,7 +135,7 @@ PROCEDURE TestScriptedWrites*;
 BEGIN Fixtures.Files; WriteCases; TextFiles; TextFailures; WritesLeft; Settled END TestScriptedWrites;
 
 PROCEDURE TestReadFailures*;
-BEGIN Fixtures.Files; CopyFailures; OneByteReads; ReadFailures; Settled END TestReadFailures;
+BEGIN Fixtures.Files; CopyFailures; OneByteReads; BlockedLines; ReadFailures; Settled END TestReadFailures;
 
 PROCEDURE TestWriteFailures*;
 BEGIN Fixtures.Files; WriteFailures; Settled END TestWriteFailures;
