@@ -8,6 +8,9 @@ Version 1.x never removes a name and never changes what one does. See
 - `Net.UDP.Watch`, `Modify` and `Unwatch` put a UDP socket into a set of
   Host.Events, as those of `Net.TCP` do for a connection. So a program can wait
   for UDP messages and connections at once.
+- Tests that put a module of their own in the place of `Net/UDP.ob` stop with
+  "unknown field handle" until they replace the new `Net/UDP/Readiness.ob` too,
+  for example by a part `MODULE Net.UDP; END Net.UDP.` with nothing in it.
 
 ## 1.1.0
 
