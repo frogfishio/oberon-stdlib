@@ -119,7 +119,11 @@ compiler and once with the `release=` compiler. If you only have the released
 | `process` | the check reads the child processes from `/proc`. Its model runs with `bosun check`. |
 | `console`, entry `provided` | it writes to `/dev/full`. The entry `native` passes. |
 
-`bosun test` runs these two as well, so on macOS it ends with 1. Name the other
+With Oberon 1.2.0 `parse` and one of 16 builds of `hostFree` fail there too: that
+program, built with `-O`, does not
+link (`_memset_pattern16` is undefined). That is the compiler: 1.4.0 passes.
+
+`bosun test` runs all of these, so on macOS it ends with 1. Name the other
 suites instead. `relay`, `ip`, `buffered`, `tcp` and `udp` have not been tried on
 macOS yet.
 
