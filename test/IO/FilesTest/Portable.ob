@@ -35,7 +35,8 @@ VAR r: F.CopyReport;
 BEGIN
   ASSERT(F.Copy("missing", "copied", -1, r) = IO.Failed);
   ASSERT((r.source.reason = F.InvalidLimit) & (r.bytes = 0));
-  ASSERT(F.Copy("missing", "copied", 1, r) = IO.Failed);
+  (* The report of the last copy counted 77. Nothing is copied from a file that cannot be opened. *)
+  r.bytes := 77; ASSERT((F.Copy("missing", "copied", 1, r) = IO.Failed) & (r.bytes = 0));
   ASSERT((r.source.reason = F.Missing) & (r.destination.publication = F.NotPublished));
   ASSERT(F.Copy("abc", "", 3, r) = IO.Failed);
   ASSERT((r.destination.reason = F.InvalidPath) & (r.source.closeReason = F.None));

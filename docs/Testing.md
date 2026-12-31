@@ -12,7 +12,7 @@ run on macOS and Linux:
 test/run.sh                    # every part, about three minutes
 test/run.sh disk               # one part
 test/run.sh -O memory          # with options for oberon
-test/run.sh --filter TestCopy  # only the unit tests with this in their name; without one it fails
+test/run.sh --filter TestCopy  # only the unit tests with this in their name; it fails if no test has it
 test/run.sh --list             # the names of the parts
 ```
 

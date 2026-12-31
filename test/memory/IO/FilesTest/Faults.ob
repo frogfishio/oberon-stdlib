@@ -284,7 +284,13 @@ BEGIN
   ASSERT((F.Copy("abc", "copied", 3, r) = IO.Failed) & (r.bytes = 0));
   Check(r.source, F.Read, F.Denied, F.None, F.None, F.NotApplicable);
   Check(r.destination, F.Cleanup, F.Denied, F.None, F.Denied, F.NotPublished);
-  H.FailRead(0); ASSERT(F.Remove(H.StageName(0), why) = IO.Ok);
+  (* The read fails, and then closing the source too: the read stays the reason. *)
+  H.FailRead(0); ASSERT(F.Remove(H.StageName(0), why) = IO.Ok); H.Writes(0, -1, 0);
+  H.Config(1, FALSE, FALSE); H.FailRead(2); H.FailClose(1);
+  ASSERT((F.Copy("abc", "copied", 3, r) = IO.Failed) & (r.bytes = 1));
+  Check(r.source, F.Read, F.Denied, F.Other, F.None, F.NotApplicable);
+  Check(r.destination, F.None, F.None, F.None, F.None, F.NotPublished);
+  H.FailRead(0); H.FailClose(0); H.Config(0, FALSE, FALSE);
   H.Writes(0, -1, 0); ASSERT(H.Quiet()); Contents("copied", Text.Encode("z"))
 END CopyFailures;
 

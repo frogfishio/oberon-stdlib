@@ -8,7 +8,7 @@
 #   test/run.sh                    every part, one after the other
 #   test/run.sh disk               one part; several names run several
 #   test/run.sh -O memory          with options for oberon: -O, --heap native
-#   test/run.sh --filter TestCopy  only the unit tests with this in their name; without one it fails
+#   test/run.sh --filter TestCopy  only the unit tests with this in their name; it fails if no test has it
 #   test/run.sh --list             the names of the parts
 #
 # Each part takes less than a minute, `each` one to two, and leaves nothing
