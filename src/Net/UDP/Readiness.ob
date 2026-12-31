@@ -12,16 +12,22 @@ CONST
 
 (** Adds the socket to a set of Host.Events, which waits for many at once. `interest`: Readable, Writable or Both. `token`:
     a number above 0 of your own that the event brings back, another one for each socket. An event only says that it is
-    worth trying: the call can still give IO.WouldBlock. IO.Ok, IO.Closed, IO.Failed, or IO.InvalidRange, also if the socket is
-    in the set already. *)
+    worth trying: the call can still give IO.WouldBlock. IO.Ok. IO.InvalidRange for a wrong `interest` or `token`, and if the
+    socket is in the set already. IO.Closed if the set or the socket is not open. IO.Busy if `events` is open but no set.
+    IO.Failed if the system refuses. *)
 PROCEDURE Watch*(VAR events: E.Handle; VAR socket: Socket; interest, token: INTEGER): INTEGER;
 BEGIN RETURN S.FromHost(E.Add(events, socket.handle, interest, token)) END Watch;
 
-(** Changes what the set waits for on this socket, or its token. IO.InvalidRange if the socket is not in the set. *)
+(** Changes what the set waits for on this socket, or its token. IO.Ok. IO.InvalidRange if the socket is not in the set, or for a
+    wrong `interest` or `token`. IO.Closed if the set or the socket is not open. IO.Busy if `events` is open but no set. IO.Failed
+    if the system refuses: then the socket may be out of the set, so call `Unwatch` and then `Watch`. On macOS a socket that is
+    ready may not be told if this is called after every wait: call it only when the interest changes. *)
 PROCEDURE Modify*(VAR events: E.Handle; VAR socket: Socket; interest, token: INTEGER): INTEGER;
 BEGIN RETURN S.FromHost(E.Modify(events, socket.handle, interest, token)) END Modify;
 
-(** Takes the socket out of the set. It stays open. `Close` takes it out too. *)
+(** Takes the socket out of the set. It stays open. `Close` takes it out too. IO.Ok. IO.InvalidRange if the socket is not in
+    the set. IO.Closed if the set or the socket is not open. IO.Busy if `events` is open but no set. IO.Failed if the system
+    refuses. *)
 PROCEDURE Unwatch*(VAR events: E.Handle; VAR socket: Socket): INTEGER;
 BEGIN RETURN S.FromHost(E.Remove(events, socket.handle)) END Unwatch;
 
